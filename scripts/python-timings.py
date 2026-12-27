@@ -25,6 +25,7 @@ MODULE_TIMINGS and module paths. No test imports or individual case timings.
 """
 
 import argparse
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 import importlib.util
@@ -150,25 +151,30 @@ def read_run(run_id: int) -> dict[str, Decimal]:
     return samples
 
 
-def suggest(modules: list[str], table: dict[str, float], count: int) -> list[str]:
-    """Minimize the heaviest load, then the next heaviest, and so on."""
-    prefix = [0]
-    for name in modules:
-        prefix.append(prefix[-1] + round(table[name] * 10))
-
+def partition(size: int, count: int, load: Callable[[int, int], float]) -> list[int]:
+    """Where to cut `size` items into `count` contiguous parts, load(start, end) each: minimize the
+    heaviest load, then the next heaviest, and so on."""
     # For a fixed last shard, inserting its load into both sorted lists
     # preserves their order. Keep only the best partition of each prefix.
-    best: dict[int, tuple[list[int], list[int]]] = {0: ([], [])}
+    best: dict[int, tuple[list[float], list[int]]] = {0: ([], [])}
     for parts in range(1, count + 1):
         best = {
             end: min(
-                (sorted([*loads, prefix[end] - prefix[start]], reverse=True), [*starts, start])
+                (sorted([*loads, load(start, end)], reverse=True), [*starts, start])
                 for start, (loads, starts) in best.items() if start < end
             )
-            for end in range(parts, len(modules) + 1)
+            for end in range(parts, size + 1)
         }
-    _, starts = best[len(modules)]
-    return [modules[i] for i in starts[1:]]
+    _, starts = best[size]
+    return starts[1:]
+
+
+def suggest(modules: list[str], table: dict[str, float], count: int) -> list[str]:
+    """The cuts whose shards' sums are most even."""
+    prefix = [0]
+    for name in modules:
+        prefix.append(prefix[-1] + round(table[name] * 10))
+    return [modules[i] for i in partition(len(modules), count, lambda start, end: prefix[end] - prefix[start])]
 
 
 def far_off(recorded: float, measured: float) -> bool:

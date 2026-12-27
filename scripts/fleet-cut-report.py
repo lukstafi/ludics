@@ -5,7 +5,8 @@
 
 WORKFLOW is skill-scripts.yml or macos-weekly.yml. THE CAPS (skill-scripts.yml's header): a cap is at
 least max(5, ceil(1.5 x p90)) minutes, by the nearest rank. The rows are the checkout's cut list, or
---cuts, a list to try. The report ends with the most even list for that many rows, or for --rows.
+--cuts, a list to try. The report ends with the list for that many rows, or for --rows, whose p90s,
+read the same way, are the most even.
 
 HOW A ROW IS TIMED. One sample per run: its sections' times in that run, plus what the run's jobs took
 beside their sections; where one job ran exactly these sections, that job's whole time. So an unchanged
@@ -14,12 +15,14 @@ cut is read from its own jobs, and a tried one from the same runs as the current
 up the slowest runner of each. Of a section's attempts in one run, the slowest counts.
 
 WHICH JOBS COUNT. A green one, and one cancelled at the cap its own commit gave it: leaving that out
-would leave out the slowest runs. A section that such a job did not finish is not 0 s. It is charged
-its slowest time in the other runs, or what it had taken when that is more, and the row that has all of
-such a job's sections takes at least the job's whole time. A section that a run did not have, new
-since, is charged too; one that no run finished costs its record in the launcher's table, or that
-table's 60 s, and one that no run has is named. Any other job (failed, stopped before its cap, or
-before its first section) times nothing: its run is no sample for a row that needs a section of it.
+would leave out the slowest runs. A section that no attempt of a run finished is not 0 s. It is charged
+the slowest time in which any run finished it, or what it had taken when that is more, and a row that
+has all the sections such a job began takes at least the job's whole time. A section that a run's
+commit did not have is charged too. One that no run finished costs its record in the launcher's table,
+or that table's 60 s, and is named. Any other job (failed, or stopped before its cap) times nothing:
+its run is no sample for a row with a section of it that no other attempt timed. Which sections a job
+had that did not end green is read from the workflow and the suite at its own commit. A row without a
+sample is named, and is no comparison: exit 2, unless another row breaks the rule.
 
 --stale prints only what is wrong, for .github/workflows/recorded-times-weekly.yml: the rows that
 break the rule, then, on macos-weekly.yml, what is wrong with the launcher's table, whose seconds are
@@ -30,14 +33,16 @@ Boundary. Of a workflow it reads the fleet-worker job's name, matrix part list, 
 FLEET_WORKER_TEST_CUTS at their checked-in indentation (no general YAML); of the launcher suite its
 SECTIONS and the `"name") seconds=N ;;` arms; of a log the timestamped `--- NAME` and `--- Ns: NAME`
 lines. A green job without such a line, or with a name twice, is refused: gh leaves out a coloured log
-that is read without --allow-escape-sequences. --recent takes completed runs on main, and passes over
-one that started no launcher job. It writes nothing.
+that is read without --allow-escape-sequences. So is a job that did not end green and is no row of its
+commit's cuts, as when a pull request's merge commit has others. --recent takes completed runs on main,
+and passes over one that started no launcher job. It writes nothing.
 """
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import cache
 import importlib.util
 import json
 from pathlib import Path
@@ -99,8 +104,10 @@ def launcher(text: str, workflow: str) -> Launcher:
         return found[0]
 
     name = re.escape(one("name", r"^    name: (.+)$"))
-    for expression in (bash5.INDEX, bash5.TOTAL):
-        name = name.replace(re.escape(expression), "([0-9]+)")
+    for group, expression in (("part", bash5.INDEX), ("parts", bash5.TOTAL)):
+        if name.count(re.escape(expression)) != 1:
+            raise ValueError(f"want one {expression} in the name of {workflow}'s {JOB} job")
+        name = name.replace(re.escape(expression), f"(?P<{group}>[0-9]+)")
     parts = [int(part) for part in one("part", r"^        part: \[([0-9, ]+)\]$").split(",")]
     cuts = owed.cut_list(block, workflow, CUTS)
     if parts != list(range(len(parts))):
@@ -118,22 +125,38 @@ def rows_of(sections: list[str], cuts: list[str]) -> list[list[str]]:
 @dataclass
 class Run:
     """What one run timed."""
-    seconds: dict[str, float] = field(default_factory=dict)  # by section
-    cut_off: set[str] = field(default_factory=set)  # the sections whose seconds are up to the cap only
+    done: dict[str, float] = field(default_factory=dict)  # by section, of the attempts that finished it
+    partial: dict[str, float] = field(default_factory=dict)  # what one had taken as its job reached the cap
+    lost: set[str] = field(default_factory=set)  # the sections of untimed jobs that no other job timed
     jobs: list[tuple[list[str], float]] = field(default_factory=list)  # a green job's sections and whole time
     beside: list[float] = field(default_factory=list)  # what a green job took beside its sections
-    at_cap: list[tuple[set[str], float]] = field(default_factory=list)  # a capped job's sections and whole time
+    at_cap: list[tuple[set[str], float]] = field(default_factory=list)  # the sections a capped job began, and its whole time
     capped: list[str] = field(default_factory=list)
     untimed: list[str] = field(default_factory=list)
+
+    @property
+    def timed(self) -> bool:
+        return bool(self.jobs or self.at_cap)
 
 
 def stamp(text: str) -> float:
     return datetime.fromisoformat(text).timestamp()
 
 
-def cap_at(sha: str, workflow: str) -> int:
-    path = f"repos/{timings.REPO}/contents/{WORKFLOWS[workflow]}?ref={sha}"
-    return launcher(timings.gh("api", "-H", "Accept: application/vnd.github.raw", path), workflow).cap
+def suite_sections(text: str) -> list[str]:
+    sections = suitemap.section_names(text)
+    if not isinstance(sections, list):
+        raise ValueError(f"cannot read the sections of {owed.FLEET}")
+    return sections
+
+
+def at_commit(sha: str, workflow: str) -> tuple[int, list[list[str]]]:
+    """The cap and the rows of the launcher job at a commit."""
+    def read(path: str) -> str:
+        return timings.gh("api", "-H", "Accept: application/vnd.github.raw", f"repos/{timings.REPO}/contents/{path}?ref={sha}")
+
+    then = launcher(read(WORKFLOWS[workflow]), workflow)
+    return then.cap, rows_of(suite_sections(read(owed.FLEET)), then.cuts)
 
 
 def read_run(run_id: int, workflow: str, job_name: "re.Pattern[str]") -> Run:
@@ -142,56 +165,63 @@ def read_run(run_id: int, workflow: str, job_name: "re.Pattern[str]") -> Run:
         "api", "--paginate", "--slurp", f"repos/{timings.REPO}/actions/runs/{run_id}/jobs?filter=all&per_page=100"))
     run = Run()
     timed = []
+    read_commit = cache(at_commit)
     for job in (job for page in pages for job in page["jobs"]):
-        if not job_name.fullmatch(job["name"]) or job["conclusion"] == "skipped":
+        if not (named := job_name.fullmatch(job["name"])):
             continue
         seconds = stamp(job["completed_at"]) - stamp(job["started_at"]) if job["completed_at"] else 0
         if job["conclusion"] == "success":
-            timed.append((job, seconds))
-        elif job["conclusion"] in ("cancelled", "timed_out") and seconds >= 60 * cap_at(job["head_sha"], workflow):
-            timed.append((job, seconds))
+            timed.append((job, seconds, []))
+            continue
+        cap, rows = read_commit(job["head_sha"], workflow)
+        part = int(named["part"])
+        if int(named["parts"]) != len(rows) or part >= len(rows):
+            raise ValueError(f"run {run_id} job {job['id']}: {job['name']!r} is no row of the {len(rows)} at {job['head_sha']}")
+        if job["conclusion"] in ("cancelled", "timed_out") and seconds >= 60 * cap:
+            timed.append((job, seconds, rows[part]))
         else:
             run.untimed.append(f"{job['name']} ({job['conclusion'] or job['status']})")
+            run.lost.update(rows[part])
     with ThreadPoolExecutor(max_workers=4) as pool:
-        logs = list(pool.map(timings.job_log, [job["id"] for job, _ in timed]))
-    for (job, seconds), log in zip(timed, logs):
+        logs = list(pool.map(timings.job_log, [job["id"] for job, _, _ in timed]))
+    for (job, seconds, row), log in zip(timed, logs):
         ended = [(name, float(took)) for took, name in ENDED.findall(log)]
         names = [name for name, _ in ended]
         green = job["conclusion"] == "success"
         if len(set(names)) != len(names) or (green and not names):
             raise ValueError(f"run {run_id} job {job['id']}: no section times in its log, or one section's twice")
         for name, took in ended:
-            run.seconds[name] = max(took, run.seconds.get(name, 0))
+            run.done[name] = max(took, run.done.get(name, 0))
         if green:
             run.jobs.append((names, seconds))
             run.beside.append(max(0, seconds - sum(took for _, took in ended)))
             continue
         # The one that had begun and not ended. Its suite prints nothing else of this form.
         begun = [(match[1], match.start()) for match in BEGUN.finditer(log) if match[1] not in names]
-        if not names and not begun:
-            run.untimed.append(f"{job['name']} (at its cap, before a section)")
-            continue
+        ran = {*names, *(name for name, _ in begun)}
+        if not ran <= set(row):
+            raise ValueError(f"run {run_id} job {job['id']}: its log has sections that are not in its row at {job['head_sha']}")
         run.capped.append(job["name"])
-        run.at_cap.append(({*names, *(name for name, _ in begun)}, seconds))
+        run.at_cap.append((ran or set(row), seconds))
+        run.lost.difference_update(row)
         if begun:
             last = re.findall(timings.STAMP, log, re.M)[-1]
             name, at = begun[-1]
             took = stamp(last.strip()) - stamp(log[at:].split(" ", 1)[0])
-            run.seconds[name] = max(took, run.seconds.get(name, 0))
-            run.cut_off.add(name)
+            run.partial[name] = max(took, run.partial.get(name, 0))
+    run.lost.difference_update(run.done)
     return run
 
 
 def charges(sections: list[str], runs: list[Run], records: dict[str, int]) -> dict[str, float]:
     """What a section costs a run that did not finish it."""
-    return {name: max((run.seconds[name] for run in runs if name in run.seconds and name not in run.cut_off),
+    return {name: max((run.done[name] for run in runs if name in run.done),
                       default=float(records.get(name, UNMEASURED))) for name in sections}
 
 
 def cost(name: str, run: Run, charged: dict[str, float]) -> float:
     """The section's time in the run, with the charge where the run did not finish it."""
-    took = run.seconds.get(name, 0)
-    return took if name in run.seconds and name not in run.cut_off else max(took, charged[name])
+    return max(run.done.get(name, charged[name]), run.partial.get(name, 0))
 
 
 def samples(row: list[str], runs: list[Run], charged: dict[str, float]) -> list[float]:
@@ -199,30 +229,31 @@ def samples(row: list[str], runs: list[Run], charged: dict[str, float]) -> list[
     most = max(beside for run in runs for beside in run.beside)
     found: list[float] = []
     for run in runs:
-        # Of the sections this run lacks, one that another run has may be its untimed job's.
-        if run.untimed and any(name not in run.seconds and any(name in other.seconds for other in runs) for name in row):
+        if not run.lost.isdisjoint(row):
             continue
         whole = [seconds for names, seconds in run.jobs if names == row]
-        took = max(whole) if whole and not run.cut_off & set(row) else (
+        took = max(whole) if whole and run.partial.keys().isdisjoint(row) else (
             sum(cost(name, run, charged) for name in row) + max(run.beside, default=most))
         found.append(max([took, *(seconds for names, seconds in run.at_cap if names <= set(row))]))
     return found
 
 
-def print_rows(rows: list[list[str]], runs: list[Run], charged: dict[str, float], cap: int, over_only: bool = False) -> bool:
-    """A line per row; whether one breaks the rule."""
-    broken = False
+def print_rows(rows: list[list[str]], runs: list[Run], charged: dict[str, float], cap: int, over_only: bool = False) -> int:
+    """A line per row. The exit status: 3 when one breaks the rule, or 2 when one has no sample."""
+    broken = unknown = False
     for i, row in enumerate(rows):
         times = samples(row, runs, charged)
         if not times:
-            raise ValueError(f"row {i} of {len(rows)} has no sample in these runs")
+            print(f"row {i} of {len(rows)}: no sample in these runs ({shlex.quote(row[0])} to {shlex.quote(row[-1])})")
+            unknown = True
+            continue
         p90 = nearest_p90(times)
         over = minutes(p90) > cap
         broken |= over
         if over or not over_only:
             print(f"row {i} of {len(rows)}: p90 {p90:.0f} s, max {max(times):.0f} s ({len(times)} runs), needs {minutes(p90)} min,"
                   f" cap {cap}{': OVER ITS CAP' if over else ''} ({shlex.quote(row[0])} to {shlex.quote(row[-1])})")
-    return broken
+    return 3 if broken else 2 if unknown else 0
 
 
 def print_stale_records(records: dict[str, int], sections: list[str], run: Run) -> bool:
@@ -232,7 +263,7 @@ def print_stale_records(records: dict[str, int], sections: list[str], run: Run) 
         if name not in sections:
             print(f"{shlex.quote(name)}: recorded, and no section of the suite")
             found = True
-    took = {name: run.seconds[name] for name in sections if name in run.seconds and name not in run.cut_off}
+    took = {name: run.done[name] for name in sections if name in run.done}
     for name in (name for name in sections if name not in records):
         print(f"{shlex.quote(name)}: no record" + (f", takes {took[name]:.0f} s in CI" if name in took else ""))
         found = True
@@ -261,10 +292,10 @@ def report(args: argparse.Namespace) -> int:
     path = WORKFLOWS[args.workflow]
     now = launcher(tree.read(path) or "", args.workflow)
     suite = tree.read(owed.FLEET) or ""
-    sections = suitemap.section_names(suite)
+    sections = suite_sections(suite)
     records = {name: int(seconds) for name, seconds in owed.RECORDED.findall(suite)}
-    if not isinstance(sections, list) or not records:
-        raise ValueError(f"cannot read the sections of {owed.FLEET} and their recorded seconds")
+    if not records:
+        raise ValueError(f"cannot read the recorded seconds of {owed.FLEET}")
     cuts = now.cuts if args.cuts is None else args.cuts.split("|")
     rows = rows_of(sections, cuts)
     if args.cuts is None and len(rows) != now.parts:
@@ -274,48 +305,52 @@ def report(args: argparse.Namespace) -> int:
     with ThreadPoolExecutor(max_workers=4) as pool:
         read = dict(zip(ids, pool.map(lambda run_id: read_run(run_id, args.workflow, now.job), ids)))
     for run_id, run in read.items():
-        if args.runs and not run.seconds:
+        if args.runs and not run.timed:
             raise ValueError(f"run {run_id} timed no launcher job of {args.workflow}")
-    runs = [run for run in read.values() if run.seconds]
+    runs = [run for run in read.values() if run.timed]
     if not any(run.jobs for run in runs):
         raise ValueError("no run has a green launcher job")
     charged = charges(sections, runs, records)
 
     def print_runs() -> None:
-        print("Runs:", *(run_id for run_id, run in read.items() if run.seconds))
+        print("Runs:", *(run_id for run_id, run in read.items() if run.timed))
         for run_id, run in read.items():
-            if not run.seconds:
+            if not run.timed:
                 print(f"  {run_id} timed no launcher job")
                 continue
             for label, names in (("reached its cap", run.capped), ("not timed", run.untimed)):
                 for name in names:
                     print(f"  {run_id} {label}: {name}")
-        if unmeasured := [name for name in sections if not any(name in run.seconds for run in runs)]:
-            print("In no run, so charged:", ", ".join(f"{shlex.quote(name)} {charged[name]:.0f} s" for name in unmeasured))
+        if unmeasured := [name for name in sections if not any(name in run.done for run in runs)]:
+            print("Finished in no run, so charged:", ", ".join(f"{shlex.quote(name)} {charged[name]:.0f} s" for name in unmeasured))
 
-    broken = print_rows(rows, runs, charged, now.cap, over_only=args.stale)
+    status = print_rows(rows, runs, charged, now.cap, over_only=args.stale)
     if args.stale:
-        if broken:
+        if status == 3:
             print(f"Cut again, by `scripts/py scripts/fleet-cut-report.py {args.workflow} --recent {len(ids)}`.")
         # The newest run with times alone, as the older weekly ones are of other code.
-        newest = read[max(run_id for run_id, run in read.items() if run.seconds)]
+        newest = read[max(run_id for run_id, run in read.items() if run.done)]
         stale = path == MACOS_WEEKLY and print_stale_records(records, sections, newest)
         print_runs()
-        return 3 if broken or stale else 0
+        return 3 if stale else status
     print_runs()
-    table: dict[str, float] = {}
     print("Sections (p90 and longest):")
     for name in sections:
-        times = [cost(name, run, charged) for run in runs if name in run.seconds] or [charged[name]]
-        table[name] = nearest_p90(times)
-        print(f"  {table[name]:.0f} s, {max(times):.0f} s: {name}")
+        times = [cost(name, run, charged) for run in runs if name in run.done or name in run.partial] or [charged[name]]
+        print(f"  {nearest_p90(times):.0f} s, {max(times):.0f} s: {name}")
     count = args.rows or len(rows)
     if count > len(sections):
         raise ValueError(f"{count} rows are more than the suite's {len(sections)} sections")
-    suggested = timings.suggest(sections, table, count)
+
+    @cache
+    def load(start: int, end: int) -> float:
+        times = samples(sections[start:end], runs, charged)
+        return round(nearest_p90(times), 1) if times else float("inf")
+
+    suggested = [sections[at] for at in timings.partition(len(sections), count, load)]
     print(f"Most even list for {count} rows:\n  {CUTS}: {'|'.join(suggested)}")
     print_rows(rows_of(sections, suggested), runs, charged, now.cap)
-    return 3 if broken else 0
+    return status
 
 
 def main(argv: list[str]) -> int:
