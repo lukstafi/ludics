@@ -8,45 +8,48 @@ prints one line for each directory, to paste, and writes ``MISSING <fact>: <why>
 directory does not hold. It never fills one in from somewhere else (the checkout, git, GitHub), and
 it posts nothing.
 
-THE DIRECTORIES IT READS -- the boundary, a closed list. A bg-run.sh run directory (its header's
-layout: ``log`` and ``rc``, regular files) of one of three kinds:
+THE DIRECTORIES IT READS -- the boundary, a closed list. A bg-run.sh run directory (``log``, ``cpid`` and
+``rc``, its header's layout, and no ``held``, which marks an ``execution hold --record``) of one of
+three kinds:
 
-- a merged-tree check: the log's last line that is not blank is ``merge-build --recheck-only``'s own (THE
-  CLOSING LINE), and its first is no slot's or leg's; or the log opens with a ``merge-build`` dry
-  run's first line, and the closing line is then what is missing (an older log, one cut short, or a
-  dry run of another kind);
+- a slot batch's: the log opens with an ``EXECUTION SLOT`` line;
 - a leg's: the log opens with an ``EXECUTION LEG`` line;
-- a slot batch's: the log opens with an ``EXECUTION SLOT`` line.
+- a merged-tree check: the log's last line that is not blank is ``merge-build --recheck-only``'s own (THE
+  CLOSING LINE); or the log opens with a ``merge-build`` dry run's first line, and the closing line is
+  then what is missing (an older log, one cut short, or a dry run of another kind).
 
-"Opens" passes over bg-run.sh's own ``bg-run:`` lines. Any other directory is named as not read: an
-``execution hold --record`` or test-runner record, a run under no slot (a watch, a merge), a path
-that is no directory. A slot batch that runs a merge build or a leg inside itself is read as the
-slot batch it is.
+"Opens" passes over bg-run.sh's own ``bg-run:`` lines. Any other directory is named as not read: a hold's
+or a test runner's record, a run under no slot (a watch, a merge), a path that is no directory. A slot
+batch that runs a merge build or a leg inside itself is read as the slot batch it is.
 
-WHERE EACH FACT IS READ. Only in the lines a wrapper writes before the command starts, or a leg after
-it ended, since a suite's own output may quote any of them:
+WHERE EACH FACT IS READ. In the lines a wrapper writes around the command, never the command's own: its
+text and its output may quote any of them, so a fact two lines could give, and disagree on, is missing.
 
-- the exit status: ``rc``; for a leg the runner's own, from the ``runner exit <n> at <sha>`` among the
-  leg's closing lines, those after the runner's last output, with the leg's beside it where the two differ;
-- the command: the slot's ``held for:`` line, which joins the words with blanks and does not quote
-  them, so ``sh -c 'a b'`` reads ``sh -c a b``. A command of several lines ends where the sleep guard's
-  line, which repeats the slot, begins. A leg's runner follows ``leg-run main`` and its three words in the
-  nested slot's line, and is taken only where the leg's own ``held for:`` ends in it; a measurement leg has
-  no such line (its hold repeats the command cut short), so its command is ``MISSING``. A
-  ``{file}`` a leg shipped is written as that word, and its text is a fact the log does not hold;
-- the commit and the tree at the start: treestate.py's ``tree at start`` line, directly after the slot's
-  own lines (a batch without ``--own-checkout`` has none, and one whose first output line is exactly that
-  form, naming its own box, is misread); a leg's ``observed_sha`` line.
+- a slot batch's: the first line that starts the batch, then the lines the slot writes at once after it
+  (the pipeline warning, the sleep guard's, treestate.py's ``tree at start``). The command is on the
+  ``held for:`` line, its words joined with blanks and not quoted, so ``sh -c 'a b'`` reads ``sh -c a b``. A
+  command of several lines is missing, with its tree, since nothing marks its end; so is a batch with
+  another such line of its own box and slot further on, and one nested in a slot or a measurement.
+  A batch without ``--own-checkout`` has no tree line;
+- a leg's: its closing lines come first, those after the runner's last output, up to the ``execution-leg:
+  exit:`` that ``rc`` repeats. Their ``runner exit <n> at <sha>`` gives the runner's status and the commit. The
+  tree and the command are read at the ``observed_sha`` line of that box, commit and ``request`` (the
+  directory's own file): the leg's ``held for:`` directly before it must end in the words the nested slot's
+  text directly after it gives the runner. A measurement leg's hold repeats the command cut short, so
+  its command is missing. A ``{file}`` the leg shipped is written as that word, and its text is missing;
+- the exit status: ``rc``, beside the runner's own for a leg where the two differ.
 
 A log over ``HEAD`` + ``TAIL`` bytes is read at its two ends only, where all of these lines are.
 
-What it does not read: the tree at the end, a leg's ``--control`` verdict, and what a script named as the
-command ran.
+What it cannot tell: a slot batch's log names no run directory, so a run that only prints an earlier
+batch's whole log reads as that batch; and in a batch without ``--own-checkout``, a first output line of
+exactly the tree line's form, naming its own box, reads as the slot's. What it does not read: the tree
+at the end, a leg's ``--control`` verdict, and what a script named as the command ran.
 
 THE CLOSING LINE. ``merge-build --recheck-only`` ends its output with it once both revisions are resolved,
 whatever the verdict (``MergedTree``, written by mergedry.py and read back here). The run directory it
 names is the one whose ``log`` is the check's own stdout: ``BG_RUN_DIR`` alone may be inherited from
-another run. The base is the commit ``--base`` resolved to; the check fetches nothing.
+another run. A line that names another directory, or none, is not taken as this run's check. The base is the commit ``--base`` resolved to; the check fetches nothing.
 
 Exit: 0 every fact found, whatever the runs' own verdicts; 1 a fact missing or a directory not read;
 2 usage.
@@ -61,21 +64,21 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from ludics import cli
-from ludics.fleetworker.registry import one_line
-from ludics.prreview.core import GhSession, die
+from ludics.prreview.core import GhSession, die, shell_quote
 
 SHA = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
 HEAD, TAIL = 4 << 20, 1 << 20
 MISSING = "MISSING "
 NO_DIRECTORY = "no run directory (its output goes to no bg-run.sh log)"
 _CLOSING = re.compile(
-    rf"merge-build --recheck-only: head ({SHA}), base ({SHA}) \((.*)\), exit ([0-9]+), (?:run directory .*|no run directory .*)"
+    rf"merge-build --recheck-only: head ({SHA}), base ({SHA}) \((.*)\), exit ([0-9]+), (?:run directory (.*)|no run directory .*)"
 )
 _DRY_RUN = re.compile(rf"merge build \S+ into .* \(dry run\): base (.*) = ({SHA}), head .* = ({SHA}), merge base ")
 _HELD = re.compile(
     r"EXECUTION SLOT (\S+): (slot \d+ of \d+(?:, GPU token \d+ of \d+)?(?:, the short-batch lane)?),? held for: (.*)"
 )
-_OBSERVED = re.compile(rf"EXECUTION LEG (\S+): .* for request \S+(?:, worktree (clean|UNREAD \(.*\)))?; observed_sha=({SHA})")
+_NESTED = re.compile(r"EXECUTION SLOT \S+: inside .*")
+_OBSERVED = re.compile(rf"EXECUTION LEG (\S+): .* for request (\S+?)(?:, worktree (clean|UNREAD \(.*\)))?; observed_sha=({SHA})")
 _LEG_RUN = re.compile(r'    shift 4; exec "\$@" leg-run main \S+ \S* \S* (.*)')
 _SHIPPED = re.compile(r"EXECUTION LEG \S+: --file shipped as (.*), the runner's \{file\}")
 
@@ -86,39 +89,32 @@ class MergedTree:
 
     head: str
     base: str
-    named: str  # --base as given, ``quoted``
+    named: str  # --base as given, ``shell_quote``d
     exit: int
     directory: str = ""
 
     def line(self) -> str:
-        where = f"run directory {quoted(self.directory)}" if self.directory else NO_DIRECTORY
+        where = f"run directory {shell_quote(self.directory)}" if self.directory else NO_DIRECTORY
         return (f"merge-build --recheck-only: head {self.head}, base {self.base} ({self.named}),"
                 f" exit {self.exit}, {where}")
 
 
-@dataclass(frozen=True)
-class Held:
-    """What a slot said of the batch it took, and the index of the first line after its own."""
-
-    box: str
-    command: str  # empty: the log does not say where it ends
-    after: int
-
-
-def quoted(text: str) -> str:
-    return shlex.quote(one_line(text))
+def plain(text: str) -> str:
+    """``text`` with every character that could break or hide part of a line written as its escape. (The
+    fleet's ``one_line`` is registry.py's, which imports ``fcntl``: Git Bash's Python has none.)"""
+    return "".join(c if c.isprintable() else f"\\u{ord(c):04x}" for c in text)
 
 
 def span(text: str) -> str:
     """``text`` as one Markdown code span, whatever backticks it holds."""
-    text = one_line(text)
+    text = plain(text)
     fence = "`" * (max(map(len, re.findall(r"`+", text)), default=0) + 1)
     pad = " " if text.startswith("`") or text.endswith("`") else ""
     return f"{fence}{pad}{text}{pad}{fence}"
 
 
 def missing(fact: str, why: str) -> str:
-    return f"{MISSING}{fact}: {one_line(why)}"
+    return f"{MISSING}{fact}: {plain(why)}"
 
 
 def own_directory(env: Mapping[str, str]) -> str:
@@ -133,111 +129,115 @@ def own_directory(env: Mapping[str, str]) -> str:
     return directory if same else ""
 
 
-def held_for(lines: Sequence[str]) -> Held | None:
-    """The first ``held for:`` line, which precedes everything the batch prints."""
-    for at, line in enumerate(lines):
-        if found := _HELD.fullmatch(line):
-            break
-    else:
-        return None
-    box, slot, first = found.groups()
-    warning = f"EXECUTION SLOT WARNING {box}: "
-    guard = f"EXECUTION HOLD {box}: "
-    end = at + 1
-    # The next line a wrapper writes: the slot's warning, its guard or its tree line, or a leg's first.
-    if not "".join(lines[end : end + 1]).startswith((warning, guard, f"EXECUTION SLOT {box}: tree ", f"EXECUTION LEG {box}: ")):
-        # Several lines, or nothing to say it is one. The guard's line repeats the slot and the command's start.
-        repeats = f" held for: {box} {slot}: {first}"[:120]
-        end = next((i for i in range(end, len(lines)) if lines[i].startswith(guard) and repeats in lines[i]), -1)
-        if end < 0:
-            return Held(box, "", at + 1)
-    words = [first, *lines[at + 1 : end]]
-    while words[1:] and words[-1].startswith(warning):
-        words.pop()
-    after = end
-    while after < len(lines) and lines[after].startswith((warning, guard)):
-        after += 1
-    # The guard's line repeats a command of several lines too, up to where it cuts it.
-    for word in words[1:]:
-        if after < len(lines) and (lines[after] == word or
-                                   (lines[after].endswith("...") and word.startswith(lines[after][:-3]))):
-            after += 1
-        else:
-            break
-    return Held(box, "\n".join(words), after)
-
-
-def tree_at_start(lines: Sequence[str], held: Held) -> list[str]:
-    """The commit and the tree a slot batch started on, or what its log says instead."""
-    said = lines[held.after] if held.after < len(lines) else ""
-    own = f"EXECUTION SLOT {held.box}: tree "
-    if said.startswith(own + "not recorded: "):
-        return [missing("commit and tree at start", said.removeprefix(own))]
-    if not said.startswith(own + "at start: "):
-        return [missing("commit and tree at start", "no `tree at start` line follows the slot's own (a batch without --own-checkout has none)")]
-    found = re.search(rf" at ({SHA}), (clean|not clean: .*)$", said)
-    if found is None:
-        return [missing("commit and tree at start", said.removeprefix(own))]
-    commit, state = found.groups()
-    return [f"commit {commit}", "tree clean at start" if state == "clean" else f"tree NOT CLEAN at start ({state.removeprefix('not clean: ')})"]
+def slot_lines(lines: Sequence[str], at: int, box: str, slot: str) -> list[int]:
+    """Where the slot's own lines stand after its ``held for:`` line at ``at``: the pipeline warning, the
+    guard's and the tree's, each at most once and in that order, with nothing between."""
+    found: list[int] = []
+    for form in (f"EXECUTION SLOT WARNING {box}: ", f"EXECUTION HOLD {box}: ", f"EXECUTION SLOT {box}: tree "):
+        after = at + 1 + len(found)
+        if after < len(lines) and lines[after].startswith(form):
+            found.append(after)
+    return found
 
 
 def slot_facts(lines: Sequence[str], status: str) -> tuple[str, list[str]]:
-    held = held_for(lines)
+    every = "command, commit and tree at start"
+    at = next((i for i, line in enumerate(lines) if _HELD.fullmatch(line) or _NESTED.fullmatch(line)), -1)
+    if at < 0:
+        return "", [missing(every, f"no `held for:` line, so the batch never started; the log ends: {lines[-1]}"), status]
+    held = _HELD.fullmatch(lines[at])
     if held is None:
-        why = f"no `held for:` line, so the batch never started; the log ends: {lines[-1]}"
-        return "", [missing("command, commit and tree at start", why), status]
-    facts = [status, *tree_at_start(lines, held), f"on {held.box}"]
-    if not held.command:
-        facts.insert(0, missing("command", "the log does not show where it ends"))
-    return held.command, facts
+        return "", [missing(every, "the batch ran inside another's slot or a measurement, whose log has them"), status]
+    box, slot, command = held.groups()
+    tree = f"EXECUTION SLOT {box}: tree "
+    own = slot_lines(lines, at, box, slot)
+    if not own:
+        return "", [missing(every, "no line of the slot's follows the command, so the log does not show where it ends"
+                                   " (one of several lines: run it as a script file)"), status, f"on {box}"]
+    guard, repeats = f"EXECUTION HOLD {box}: ", f" held for: {box} {slot}: "
+    if any(line.startswith((tree + "at start: ", tree + "not recorded: ")) or line.startswith(guard) and repeats in line
+           for line in lines[own[-1] + 1 :]):
+        return "", [missing(every, "a later line has the form of the slot's own, so the log does not show which is"), status, f"on {box}"]
+    said = lines[own[-1]]
+    found = re.search(rf" at ({SHA}), (clean|not clean: .*)$", said) if said.startswith(tree + "at start: ") else None
+    if found is not None:
+        state = "clean at start" if found[2] == "clean" else f"NOT CLEAN at start ({plain(found[2].removeprefix('not clean: '))})"
+        return command, [status, f"commit {found[1]}", f"tree {state}", f"on {box}"]
+    why = said.removeprefix(tree) if said.startswith(tree) else "the log has no `tree at start` line (a batch without --own-checkout has none)"
+    return command, [status, missing("commit and tree at start", why), f"on {box}"]
 
 
-def runner_exit(lines: Sequence[str], box: str, commit: str) -> str:
-    """The leg's verdict on its runner, among the lines it closes with; empty when it gives none."""
-    leg = f"EXECUTION LEG {box}: "
-    for line in reversed(lines):
-        if line.startswith("execution-leg: exit: "):
-            continue
+def runner_exit(lines: Sequence[str], status: str) -> tuple[str, str, str] | None:
+    """The box, the status and the commit of the leg's verdict on its runner, among the lines it closes
+    with; None when it gives none."""
+    if status != f"exit {lines[-1].removeprefix('execution-leg: exit: ')}":
+        return None
+    for line in reversed(lines[:-1]):
         # The runner may have ended on a quoted leg's lines, so the leg's last word is the one that counts.
-        if not line.startswith(leg) or line.startswith(leg + "no runner status recorded"):
-            return ""
-        if found := re.fullmatch(rf"runner exit ([0-9]+) at {commit}", line.removeprefix(leg)):
-            return f"exit {found[1]}"
-    return ""
+        if found := re.fullmatch(rf"EXECUTION LEG (\S+): runner exit ([0-9]+) at ({SHA})", line):
+            return found[1], f"exit {found[2]}", found[3]
+        if not line.startswith("EXECUTION LEG ") or re.match(r"EXECUTION LEG \S+: no runner status recorded", line):
+            return None
+    return None
 
 
-def leg_facts(lines: Sequence[str], status: str) -> tuple[str, list[str]]:
-    observed = next((found for line in lines if (found := _OBSERVED.fullmatch(line))), None)
-    if observed is None:
-        why = f"no `observed_sha` line, so the runner never started; the log ends: {lines[-1]}"
-        return "", [missing("command, commit and tree at start", why), status]
-    box, tree, commit = observed.groups()
-    runner = runner_exit(lines, box, commit)
-    facts = [runner or missing("the runner's exit status", "the leg's log has no `runner exit` line")]
-    if status != runner:
-        facts.append(f"the leg's own {status}" if status.startswith("exit ") else status)
-    facts.append(f"commit {commit}")
+def leg_command(lines: Sequence[str], at: int, box: str) -> str:
+    """The runner's words around the ``observed_sha`` line at ``at``, or empty where the two places that give
+    them do not agree."""
+    start = next((i for i in range(at - 1, -1, -1) if _HELD.fullmatch(lines[i])), -1)
+    held = _HELD.fullmatch(lines[start]) if start >= 0 else None
+    if held is None or start + 1 + len(slot_lines(lines, start, box, held[2])) != at:
+        return ""  # the runner's words run over several lines, or the leg took no slot
+    if at + 1 >= len(lines) or not _NESTED.fullmatch(lines[at + 1]):
+        return ""
+    words = next((found[1] for line in lines[at + 1 :] if (found := _LEG_RUN.fullmatch(line))), "")
+    return words if words and held[3].endswith(" " + words) else ""
+
+
+def leg_facts(lines: Sequence[str], status: str, request: str) -> tuple[str, list[str]]:
+    ended = runner_exit(lines, status)
+    if ended is None:
+        why = f"the leg does not close with a `runner exit` line, so nothing shows its runner ended; the log ends: {lines[-1]}"
+        return "", [missing("command, commit, tree at start and the runner's exit status", why), status]
+    box, runner, commit = ended
+    facts = [runner, *([f"the leg's own {status}"] if status != runner else []), f"commit {commit}"]
+    seen = [(i, found[3]) for i, line in enumerate(lines)
+            if (found := _OBSERVED.fullmatch(line)) and (found[1], found[2], found[4]) == (box, request, commit)]
+    if not seen:
+        why = "no `observed_sha` line agrees with the leg's closing lines and the directory's `request`"
+        return "", [missing("command and tree at start", why), *facts, f"on {box}"]
+    trees = {tree for _, tree in seen}
+    commands = {leg_command(lines, i, box) for i, _ in seen}
+    tree = trees.pop() if len(trees) == 1 else "the log's `observed_sha` lines for this commit disagree"
     facts.append("tree clean at start" if tree == "clean" else
                  missing("tree at start", tree or "the leg's `observed_sha` line does not say"))
     facts.append(f"on {box}")
-    held = held_for(lines)
-    first = next((found[1] for line in lines if (found := _LEG_RUN.fullmatch(line))), "")
-    opening, newline, rest = held.command.partition("\n") if held else ("", "", "")
-    if not first or not opening.endswith(" " + first):
-        return "", [missing("command", "the leg's log does not show the whole of it"), *facts]
-    command = first + newline + rest
-    shipped = next((found[1] for line in lines if (found := _SHIPPED.fullmatch(line))), "")
+    command = commands.pop() if len(commands) == 1 else ""
+    if not command:
+        return "", [missing("command", "the leg's log does not show the whole of it, or shows more than one"), *facts]
+    # Said before the leg's first slot, so before the slot plan and the runner print anything.
+    first = next((i for i, line in enumerate(lines) if line.startswith("EXECUTION SLOT ")), 0)
+    shipped = next((found[1] for line in lines[:first] if (found := _SHIPPED.fullmatch(line))), "")
     if shipped:
         command = command.replace(shipped, "{file}")
         facts.append(missing("what {file} ran", "the log does not hold the text of the leg's --file"))
     return command, facts
 
 
+def same_directory(written: str, directory: str) -> bool:
+    if written == shell_quote(directory):
+        return True
+    with contextlib.suppress(OSError, ValueError):
+        return os.path.samefile(shlex.split(written)[0], directory)
+    return False
+
+
 def merged_facts(lines: Sequence[str], status: str, directory: str) -> list[str]:
     if closing := _CLOSING.fullmatch(lines[-1]):
-        head, base, named, code = closing.groups()
-        facts = [MergedTree(head, base, named, int(code), directory).line()]
+        code, written = closing[4], closing[5]
+        facts = [plain(lines[-1])]
+        if written is None or not same_directory(written, directory):
+            facts.append(missing(f"that this was the check of {shell_quote(directory)}", "the line names another run directory, or none"))
         if status != f"exit {code}":
             facts.append(f"the run's own {status}" if status.startswith("exit ") else status)
         return facts
@@ -246,16 +246,21 @@ def merged_facts(lines: Sequence[str], status: str, directory: str) -> list[str]
     named, base, head = opened.groups()
     why = ("the log does not end with the line that check closes with (it was cut short, is older than the line, or is"
            " another dry run)")
-    return [f"merge-build: head {head}, base {base} ({quoted(named)})", status, f"run directory {quoted(directory)}",
+    return [f"merge-build: head {head}, base {base} ({shell_quote(named)})", status, f"run directory {shell_quote(directory)}",
             missing("that this was the --recheck-only check", why)]
 
 
-def exit_status(directory: str) -> str:
-    path = os.path.join(directory, "rc")
-    said = ""
+def record(directory: str, name: str) -> str:
+    """What the run directory's one-line file ``name`` holds, empty where it is no readable regular file."""
+    path = os.path.join(directory, name)
     if os.path.isfile(path):
-        with contextlib.suppress(OSError), open(path, encoding="ascii", errors="replace") as handle:
-            said = handle.read().strip()
+        with contextlib.suppress(OSError), open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read().strip()
+    return ""
+
+
+def exit_status(directory: str) -> str:
+    said = record(directory, "rc")
     if re.fullmatch(r"[0-9]+", said):
         return f"exit {said}"
     return missing("exit status", "no readable rc: the run has not finished, died or was stopped"
@@ -275,11 +280,12 @@ def read_log(path: str) -> list[str]:
 
 def evidence(directory: str) -> tuple[str, bool]:
     """The directory's line, and whether it holds every fact."""
-    directory = os.path.abspath(directory)
+    # As given: collapsing a `..` that follows a symlink would name another run's directory.
+    directory = os.path.join(os.getcwd(), directory)
     log = os.path.join(directory, "log")
-    not_read = f"NOT READ {quoted(directory)}: "
-    if not os.path.isfile(log):
-        return not_read + "no bg-run.sh run directory (it has no log file)", False
+    not_read = f"NOT READ {shell_quote(directory)}: "
+    if os.path.lexists(os.path.join(directory, "held")) or not all(map(os.path.isfile, (log, os.path.join(directory, "cpid")))):
+        return not_read + "no bg-run.sh run directory (one has the files log and cpid, and no held)", False
     try:
         lines = read_log(log)
     except OSError as exc:
@@ -290,7 +296,7 @@ def evidence(directory: str) -> tuple[str, bool]:
     if lines[0].startswith("EXECUTION SLOT "):
         command, facts = slot_facts(lines, status)
     elif lines[0].startswith("EXECUTION LEG "):
-        command, facts = leg_facts(lines, status)
+        command, facts = leg_facts(lines, status, record(directory, "request"))
     elif _CLOSING.fullmatch(lines[-1]) or _DRY_RUN.match(lines[0]):
         facts = merged_facts(lines, status, directory)
         return "; ".join(facts), not any(fact.startswith(MISSING) for fact in facts)

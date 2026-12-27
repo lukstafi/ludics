@@ -149,6 +149,7 @@ CODE = ("lib/ludics/*", "!lib/ludics/tests/*", "!lib/ludics/README.md")
 TOP = ("scripts/py", "lib/ludics/*.py", "!lib/ludics/*/*")
 INPUTS: dict[str, tuple[str, ...]] = {
     FLEET: ("issue-wave/scripts/fleet-worker.sh", "issue-wave/scripts/bg-run.sh", "scripts/py",
+            "ship-pr/scripts/pr-review.sh",  # the leg section's run-evidence
             "issue-wave/scripts/windows-driver.ps1", *CODE, "!lib/ludics/prreview/mergebuild.py",
             ".gitattributes", ".gitignore",  # by the git commands it runs in the checkout
             MACOS_WEEKLY),  # the cuts of a whole run

@@ -7072,7 +7072,8 @@ tail -n 1 "$LEG_BATCHES" | jq -e --arg wt "$lwt" '.request == "leg-a" and .check
   ok "...and its line in the box's batch log, naming the request, the worktree and the runner" ||
   ko "the leg's batch line: $(tail -n 1 "$LEG_BATCHES" 2>&1)"
 # run-evidence (ludics#2275) reads a leg's facts, its runner's words among them, from the log's own lines.
-mkdir -p "$TMP/leg-evidence" && printf '%s\n' "$out" >"$TMP/leg-evidence/log" && echo 0 >"$TMP/leg-evidence/rc"
+mkdir -p "$TMP/leg-evidence" && printf '%s\n' "$out" >"$TMP/leg-evidence/log" && echo 0 >"$TMP/leg-evidence/rc" &&
+  echo 1 >"$TMP/leg-evidence/cpid" && echo leg-a >"$TMP/leg-evidence/request"
 evidence=$("$HERE/../../ship-pr/scripts/pr-review.sh" run-evidence "$TMP/leg-evidence" 2>&1); rc=$?
 [ "$rc" = 0 ] && [ "$evidence" = "- \`tools/check.sh two words \$(x) \`; exit 0; commit $lb; tree clean at start; on testbox; run directory \`$TMP/leg-evidence\`" ] &&
   ok "...and run-evidence states its command, status, commit and clean start" || ko "run-evidence (exit $rc): $evidence"

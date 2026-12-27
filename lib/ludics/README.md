@@ -490,6 +490,7 @@ ship-pr/scripts/pr-review-api-contract.sh
 
 ship-pr/scripts/pr-review.sh
     ship-pr/scripts/test-pr-review-*.sh
+    issue-wave/scripts/test-fleet-worker.sh "execution leg"
     lib/ludics/tests/test_prreview_base.py
     lib/ludics/tests/test_prreview_body.py
     lib/ludics/tests/test_prreview_localreview.py
@@ -1627,6 +1628,7 @@ fleetworker/slot.py
     lib/ludics/tests/test_fleetworker_treestate.py
     lib/ludics/tests/test_fleetworker_wave_loop.py
     lib/ludics/tests/test_fleetworker_wave_stall.py
+    lib/ludics/tests/test_prreview_runevidence.py
 
 fleetworker/holders.py fleetworker/group.py fleetworker/slotrecord.py
 fleetworker/graces.py
@@ -1887,6 +1889,7 @@ postmergecleanup/system.py postmergecleanup/transaction.py
 
 prreview/__main__.py
     ship-pr/scripts/test-pr-review-*.sh
+    issue-wave/scripts/test-fleet-worker.sh "execution leg"
     scripts/test-py.sh
     lib/ludics/tests/test_prreview_parity.py
     lib/ludics/tests/test_prreview_base.py
@@ -2514,6 +2517,8 @@ prreview/commentonly.py prreview/mergedry.py prreview/mergeref.py
 
 prreview/runevidence.py
     issue-wave/scripts/test-fleet-worker.sh "execution leg"
+    ship-pr/scripts/test-pr-review-merge.sh
+    ship-pr/scripts/test-pr-review-watch.sh
     lib/ludics/tests/test_prreview_runevidence.py
     lib/ludics/tests/test_prreview_mergedry.py
 

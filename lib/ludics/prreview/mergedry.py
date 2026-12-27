@@ -108,7 +108,7 @@ from dataclasses import replace
 from typing import NoReturn
 
 from ludics import cli, proc
-from ludics.prreview.core import PROG, GhSession, die, fail
+from ludics.prreview.core import PROG, GhSession, die, fail, shell_quote
 from ludics.prreview.drift import Drift
 from ludics.prreview.gate import load_gate_config
 from ludics.prreview.knobs import SLOT_WAIT_MAX, merge_slot_wait, positive_seconds
@@ -129,7 +129,7 @@ from ludics.prreview.mergebuild import (
     select_steps,
     slot_override,
 )
-from ludics.prreview.runevidence import MergedTree, own_directory, quoted
+from ludics.prreview.runevidence import MergedTree, own_directory
 
 USAGE = "usage: merge-build [--plan-only | --recheck-only] --base <rev> --head <rev> [--config <file>] [-C <dir>] [--slot-wait <seconds>]"
 
@@ -240,7 +240,7 @@ def run(session: GhSession, args: list[str]) -> int:
 
     def close(rc: int) -> None:
         for head, base, named in checked:
-            cli.say(MergedTree(head, base, quoted(named), rc, own_directory(os.environ)).line())
+            cli.say(MergedTree(head, base, shell_quote(named), rc, own_directory(os.environ)).line())
 
     try:
         rc = _run(session, args, checked)

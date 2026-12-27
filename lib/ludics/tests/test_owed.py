@@ -110,11 +110,12 @@ class Selections(unittest.TestCase):
             return [f"scripts/py -m unittest ludics.tests.test_{name}" for name in names]
 
         for path, want in (
+            ("lib/ludics/prreview/runevidence.py", [reviews[1], reviews[3], *launch("execution leg"), *units("prreview_runevidence")]),
             ("lib/ludics/prreview/gate.py", [*reviews, *launch("prs ("), shards]),
             ("lib/ludics/prreview/ere.py", [*reviews, *launch("prs ("), shards]),
             ("lib/ludics/prreview/images.py", [*reviews, *launch("prs ("), shards, contract]),
             ("lib/ludics/prreview/checkruns.py", [*reviews, *launch("prs (", "usage"), shards, contract, misses]),
-            ("ship-pr/scripts/pr-review.sh", [*reviews, *units(*(f"prreview_{name}" for name in (
+            ("ship-pr/scripts/pr-review.sh", [*reviews, *launch("execution leg"), *units(*(f"prreview_{name}" for name in (
                 "base", "body", "localreview", "merge", "mergebuild", "parity", "pathargs", "scan", "watch", "writers")))]),
             ("issue-wave/scripts/fleet-worker.sh", [fleet, execution, misses, reviews[1], *units(
                 "checkprompts_cli", "checkprompts_cli_checks", "fleetworker_loopstatement", "fleetworker_stream",
@@ -1015,7 +1016,7 @@ class Inputs(unittest.TestCase):
             (FLEET, "board", build, False), (FLEET, "prs (the supervision read)", build, True),
             (FLEET, "the real checkout under the README's install loops", "after-merge/SKILL.md", True),
             (FLEET, "gemini workers", "after-merge/SKILL.md", True), (FLEET, "board", "after-merge/SKILL.md", False),
-            (FLEET, "board", BASH, True), (owed.PYRIGHT, "", BASH, False), (owed.PYRIGHT, "", "lib/ludics/cli.py", True),
+            (FLEET, "board", BASH, True), (FLEET, "execution leg", "ship-pr/scripts/pr-review.sh", True), (owed.PYRIGHT, "", BASH, False), (owed.PYRIGHT, "", "lib/ludics/cli.py", True),
             (owed.PYRIGHT, "", "scripts/run-python-tests.py", False), (owed.PYRIGHT, "", "lib/ludics/README.md", False),
             (owed.PYRIGHT, "", "pyrightconfig.json", True),
             (review + "lib.sh", "", "lib/ludics/proc.py", True), (review + "lib.sh", "", "lib/ludics/fleetworker/board.py", False),
