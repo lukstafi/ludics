@@ -775,16 +775,19 @@ test_a_recognition_the_read_cap_stopped_says_so() {
 }
 
 # A commit of 3,000 files or more proves nothing, on both sides of the grace, and is named (#2037). One of
-# fewer clears the head (#2111), and then a --check no run can match any more is refused, not waited for.
+# fewer clears the head (#2111), and then a --check no run can match any more is refused inside the grace
+# too, as the clock alone has it refused past the grace.
 test_a_recognition_a_wide_commit_stopped_names_it() {
-  local age count
+  local age count held
   for age in 5 1800; do
     reset_fixture
     PUSH_AGE=$age
+    held=4
+    [ "$age" = 5 ] || held=2
     WORKFLOW_YAML="$DOCS_IGNORED_YAML"
     FILES_JSON=$(jq -cn '[range(3000) | {filename: ("docs/f" + (. | tostring) + ".md")}]')
     run_checks --check '^build$'
-    assert_eq "$GATE_RC" 4 "nor does it end a selection's wait (age $age: $GATE_OUTPUT)"
+    assert_eq "$GATE_RC" "$held" "nor does it end a selection's wait inside the grace (age $age: $GATE_OUTPUT)"
     run_gate
     assert_eq "$GATE_RC" 4 "a list of 3,000 files clears nothing (age $age: $GATE_OUTPUT)"
     assert_contains "$GATE_OUTPUT" "does not clear it (${HEAD_SHA:0:8} changed 3000 files or more" \
