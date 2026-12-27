@@ -450,7 +450,7 @@ ship-pr/scripts/post-merge-cleanup.sh
 
 issue-wave/scripts/bg-run.sh
     issue-wave/scripts/test-bg-run.sh
-    issue-wave/scripts/test-fleet-worker.sh unstick "gemini workers" board "conclude --from-bg-run" tip-run "execution revisions resolve" "execution leg (under bg-run" "execution slot"
+    issue-wave/scripts/test-fleet-worker.sh unstick "gemini workers" board "conclude --from-bg-run" tip-run "execution revisions resolve" "execution leg (under bg-run" "execution slot" "wave kit"
     lib/ludics/tests/test_bgrun.py
     lib/ludics/tests/test_fleetworker_execution.py
     lib/ludics/tests/test_fleetworker_graces.py

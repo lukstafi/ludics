@@ -137,7 +137,7 @@ class Selections(unittest.TestCase):
             ("ship-pr/scripts/post-merge-cleanup.sh", [
                 f"{BASH} env SHIP_PR_TEST_JOBS=4 ship-pr/scripts/test-post-merge-cleanup.sh", *units("postmergecleanup")]),
             ("issue-wave/scripts/bg-run.sh", [f"{BASH} issue-wave/scripts/test-bg-run.sh",
-                                              *launch("board", "conclude --from-bg-run", "execution slot"), *units("bgrun", "peerplan")]),
+                                              *launch("board", "conclude --from-bg-run", "execution slot", "wave kit"), *units("bgrun", "peerplan")]),
             ("issue-wave/scripts/cache-misses.py", [misses]),
             ("scripts/preflight.sh", [f"{BASH} scripts/test-preflight.sh", *launch("the real checkout"), *units("owed")]),
             ("scripts/run-bash32.sh", [f"{BASH} scripts/test-run-bash32.sh"]),
