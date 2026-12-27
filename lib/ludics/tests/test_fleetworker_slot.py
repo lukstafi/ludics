@@ -2187,7 +2187,8 @@ class GuardUnderATerminal(unittest.TestCase):
         shim = os.path.join(CHECKOUT, "issue-wave", "scripts", "fleet-worker.sh")
         try:
             run = subprocess.Popen(
-                [os.path.join(CHECKOUT, "scripts", "py"), "-c", ON_TERMINAL, group, shim, "execution", "slot", "--", *command],
+                [os.path.join(CHECKOUT, "scripts", "py"), "-c", ON_TERMINAL, group, shim, "execution", "slot", "--deadline", "60",
+                 "--", *command],
                 stdin=terminal, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
         finally:
             os.close(terminal)
@@ -2226,10 +2227,15 @@ class GuardUnderATerminal(unittest.TestCase):
         # The helper is in neither the killed process nor the killed group: the lifetime pipe ends it.
         for kill in (os.kill, os.killpg):
             with self.subTest(kill=kill.__name__):
-                run = self.start("bg", "sh", "-c", "echo started; exec sleep 30", grant=True)
+                run = self.start("bg", "sleep", "30", grant=True)
                 assert run.stdout is not None
                 slot_pid = int(run.stdout.readline().removeprefix("pid "))
-                self.assertEqual(run.stdout.readline(), "started\n")
+                # Only once the guardian knows the command's group does it end that group: the slot
+                # writes the deadline's end into its holder record after telling it.
+                record, until = os.path.join(self.dir, "slots", "testbox", "slot.1"), time.monotonic() + 30
+                while (holder := read_holder(record)) is None or holder.pid != slot_pid or holder.expires is None:
+                    self.assertLess(time.monotonic(), until, "the command never started")
+                    time.sleep(0.05)
                 self.assertTrue(running_pid(self.helper_pid()))
                 kill(slot_pid, signal.SIGKILL)
                 self.assert_released()
