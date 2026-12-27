@@ -3186,15 +3186,18 @@ fi
 # A base with a symlink where the working tree has a directory: a --mutate there would write through it.
 mkdir -p "$TMP/outdir/deep"
 echo OUTSIDE >"$TMP/outdir/deep/test-deep.sh"
-for how in "--check-mutants $TMP/m.toml" ""; do
-  # shellcheck disable=SC2086 # an option and its value, or nothing
-  run_rab test-toy.sh --base linked --mutate lnk/deep/test-deep.sh s/OUTSIDE/CHANGED/ $how
+through_link() { # LABEL COMMAND...: the helper's run with that mutation is refused, and the outside file is as it was
+  local label=$1
+  shift
+  "$@" --base linked --mutate lnk/deep/test-deep.sh s/OUTSIDE/CHANGED/
   if [ "$rc" -eq 125 ] && grep -qF 'the mutation would write outside it' <<<"$out" && [ "$(cat "$TMP/outdir/deep/test-deep.sh")" = OUTSIDE ]; then
-    ok "a mutation below a symlinked directory of the base is refused, ${how:+checked only, }and writes nothing"
+    ok "$label below a symlinked directory of the base is refused, and writes nothing"
   else
-    ko "a mutation through a symlink${how:+ (check)}: rc=$rc, [$(cat "$TMP/outdir/deep/test-deep.sh")] -- $out"
+    ko "$label through a symlink: rc=$rc, [$(cat "$TMP/outdir/deep/test-deep.sh")] -- $out"
   fi
-done
+}
+through_link "a checked mutation" check_run
+through_link "a mutation" run_rab test-toy.sh
 rm -rf "${TMP:?}/outdir/deep"
 run_rab test-toy.sh --mutants "$BM" --check-mutants "$TMP/m.toml" one
 later=$rc
