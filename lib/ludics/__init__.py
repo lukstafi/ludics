@@ -5,3 +5,23 @@ the path). Each ported script keeps its shell entry point, which forwards to a m
 the same arguments; see ``lib/ludics/README.md`` for the layout and the porting rules
 (ludics-lite#403).
 """
+
+import os
+
+
+def _served_from() -> str | None:
+    """The home whose ``~/ludics`` this package is part of, the one checkout bytecode.py keeps files for."""
+    home = os.environ.get("HOME", "")
+    try:
+        if os.name == "posix" and os.path.isabs(home) and os.path.samefile(
+                os.path.join(home, "ludics", "lib", "ludics"), __path__[0]):
+            return home
+    except OSError:
+        pass
+    return None
+
+
+if (_home := _served_from()) is not None:
+    from ludics import bytecode
+
+    bytecode.keep(_home)
