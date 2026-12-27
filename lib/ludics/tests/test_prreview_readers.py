@@ -902,6 +902,7 @@ class NudgeRead(unittest.TestCase):
             "<!-- codex-pull-request-review-summary -->\n| Review | Status | Commit | Trigger |\n"
             f'| 📝 **Code Review** | ⚠️ **Failed** <relative-time datetime="{iso(100)}">x</relative-time>'
             f" | `{HEAD[:7]}` | New commits |"))
+        done = {**failed, "body": str(failed["body"]).replace("⚠️ **Failed**", "✅ **Completed**")}
         for name, comments, plus, eyes, want in (
             ("since the verdict", [verdict, said(150, two)], None, None, "idle"),
             ("since it, over an older 👀", [verdict, said(150, two)], None, 400, "idle"),
@@ -916,6 +917,13 @@ class NudgeRead(unittest.TestCase):
             ("with no verdict", [said(150, two)], None, None, "idle"),
             ("before a failed run", [said(150, two), failed], None, None, "idle"),
             ("on another commit, before one", [said(150, two, other), failed], None, None, "failed"),
+            # An edit since the 👀 is a word since it: it ends the round, whatever the row says.
+            ("edited since the 👀", [said(300, two, edited=60), verdict], None, 120, "idle"),
+            ("edited since the row Completed", [said(300, two, edited=60), verdict, done], None, 120, "idle"),
+            ("edited since the row Failed", [said(300, two, edited=60), verdict, failed], None, 120, "idle"),
+            ("edited before the 👀", [said(300, two, edited=150), verdict], None, 120, "reviewing"),
+            ("edited before a clean rerun", [said(300, two, edited=150), verdict, done], None, 120, "approved"),
+            ("edited before a failed rerun", [said(300, two, edited=150), failed], None, 120, "failed"),
         ):
             with self.subTest(name):
                 got = run_state(feeds(reactions=[reaction(c, iso(at)) for c, at in (("+1", plus), ("eyes", eyes)) if at],
@@ -969,6 +977,19 @@ class NudgeRead(unittest.TestCase):
                     self.assertEqual(got.tok, want, got.detail)
                     # No rerun: the line is the findings', as it was.
                     self.assertEqual("posted findings for head aaaaaaa at" in got.detail, want == "idle", got.detail)
+        # Findings in a verdict's second stand as findings alone do, whichever the feed lists first.
+        def said(id: int, body: str) -> Json:
+            return comment(id, iso(150), f"Codex Review: {body}\n\n**Reviewed commit:** `{HEAD[:10]}`")
+        two, none = said(2, "two issues."), said(3, "Didn't find any major issues.")
+        for status, eyes, want in ((done, 120, "idle"), (broke, 120, "idle"), (done, 50, "reviewing"),
+                                   (broke, 50, "reviewing")):
+            for name, comments, reviews in (("verdict last", [two, none], []), ("findings last", [none, two], []),
+                                            ("a review", [none], [review(5, HEAD, iso(150))])):
+                with self.subTest("in one second", status=status, eyes=eyes, listed=name):
+                    got = run_state(feeds(reactions=[reaction("+1", iso(400)), reaction("eyes", iso(eyes))],
+                                          comments=[*comments, row(status, HEAD)], reviews=reviews,
+                                          head_at=iso(500), created=iso(9000)))
+                    self.assertEqual(got.tok, want, got.detail)
         # With the comments unread, whether the rerun ended is not known, and the findings stand.
         unread = feeds(reactions=[reaction("+1", iso(400)), reaction("eyes", iso(50))],
                        reviews=[review(5, HEAD, iso(150))], head_at=iso(500), created=iso(9000))
@@ -1786,7 +1807,7 @@ class BrokenReads(unittest.TestCase):
             f"Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** `{HEAD[:10]}`"))])
         self.assertEqual(run_state(verdict).tok, "approved", "control: the fixture reaches the verdict's read")
         self.assert_unknown(self.broken(verdict, "_review_of_head_at"),
-                            "the reviews feed did not parse for the verdict's head")
+                            "the reviewer's findings for the head did not parse")
 
     def test_the_failed_head_read_refuses(self) -> None:
         body = ("Codex Review: Something went wrong. Try again later by commenting “@codex review”.\n\n"
@@ -1794,7 +1815,13 @@ class BrokenReads(unittest.TestCase):
         failed = feeds(comments=[comment(1, "2026-09-01T01:00:00Z", body)])
         self.assertEqual(run_state(failed).tok, "failed", "control: the fixture reaches the failed-head read")
         self.assert_unknown(self.broken(failed, "_review_of_head_at"),
-                            "the reviews feed did not parse for the failed head")
+                            "the reviewer's findings for the head did not parse")
+        # A findings comment from before the failure leaves it standing; one edited since does not.
+        for edited, want in (("2026-09-01T00:30:00Z", "failed"), ("2026-09-01T01:30:00Z", "idle")):
+            with self.subTest(edited=edited):
+                word = {**comment(2, "2026-09-01T00:20:00Z", (
+                    f"Codex Review: two issues.\n\n**Reviewed commit:** `{HEAD[:10]}`")), "updated_at": edited}
+                self.assertEqual(run_state(feeds(comments=[word, comment(1, "2026-09-01T01:00:00Z", body)])).tok, want)
 
     def test_the_completed_row_read_refuses(self) -> None:
         head = "fc6ff6a" + "0" * 33
