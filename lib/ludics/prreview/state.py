@@ -25,10 +25,13 @@ each state's meaning in brief and what to do on it):
   an earlier head's 👍 up. Under any other row, and where no row is read, a clock stands in, and
   only as a clock can prove: the 👍 approves when it is later than the head's push (``_push``, ludics#2034). One from before the push, or from its
   own second, is no approval, and neither is any 👍 while the push does not read: the state goes on
-  without it, and the ``expected`` line names the unread push. Residual, stated: an earlier head's
-  👍 that lands after the push reads as this head's.
+  without it, and the ``expected`` line names the unread push. Whatever its time, it approves no head
+  whose own state record has ``has_unresolved_findings: true`` (ludics#2193): the record names the
+  commit, and a clean round rewrites it before the app puts up the 👍. Residual, stated: an earlier
+  head's 👍 that lands after the push, with no such record, reads as this head's.
 - A no-findings verdict comment from the reviewer ("Didn't find any major issues") stamped with
-  the head (its ``Reviewed commit:`` footer) approves the head without a 👍 or a Completed row.
+  the head (its ``Reviewed commit:`` footer) approves the head without a 👍 or a Completed row, and
+  not over a record of unresolved findings on it either: it can be an earlier round's on that head.
 - The app does not always put the 👍 up (ludics-lite#439), so a clean round is also read off the
   summary's newest Code Review row in exactly the ``✅ **Completed**`` shape, naming the head,
   newer than the 👀, with the reviewer silent since that 👀 (a findings round submits its review
@@ -37,8 +40,8 @@ each state's meaning in brief and what to do on it):
   ``has_any_findings`` and ``has_unresolved_findings`` both null, with nothing from the reviewer
   about the head (ludics#1387), gives no approval: that run ended without a verdict, and it goes
   to the failed-run checks the Failed row does (the arms after them decide what it reads). Nor does
-  one whose record has ``has_unresolved_findings: true`` (ludics#2174): its review may not have
-  reached the feed. A
+  one whose record has ``has_unresolved_findings`` true (ludics#2174: its review may not have
+  reached the feed) or null whatever else it has (ludics#2193): ``_row_gives_thumb`` is the one test. A
   clean round can leave neither 👍 nor 👀
   (ludics-lite#702): then the summary's hidden ``<!-- codex-review-state:v1 {...} -->`` record
   decides, read whole and fail-closed on any other shape. It approves when its ``code_review``
@@ -340,14 +343,15 @@ def _not_an_approval(ctx: Ctx, head: Head, plus_at: str) -> str:
     return f"the 👍 at {plus_at} is not from after head {_short(head.sha)}'s push at {push.at}"
 
 
-def _thumb_before(plus_at: str, floor: str) -> bool:
-    """Is the 👍 at ``plus_at`` an earlier head's: from a second before ``floor``, the head's arrival
-    as ``_request_floor`` reads it? A time that does not read, or an empty floor, is no proof of it."""
-    return is_stamp(plus_at) and to_second(plus_at) < floor
+def _before_arrival(at: str, floor: str) -> bool:
+    """Is the reviewer's word at ``at`` (a 👍, or a review of another commit) an earlier head's: from
+    a second before ``floor``, the head's arrival as ``_request_floor`` reads it? A time that does not
+    read, or an empty floor, is no proof of it."""
+    return is_stamp(at) and to_second(at) < floor
 
 
 def _no_thumb(plus_at: str, floor: str) -> str:
-    """How a failed run's detail says the head has no 👍: ``plus_at`` is "" or ``_thumb_before`` it."""
+    """How a failed run's detail says the head has no 👍: ``plus_at`` is "" or ``_before_arrival`` of it."""
     if not plus_at:
         return "no 👍"
     return f"no 👍 for it (the one at {plus_at} is from before the head arrived at {floor})"
@@ -682,6 +686,15 @@ def head_summary_state(comments: list[Json], rev: str, head_sha: str) -> Summary
     return st
 
 
+def _unresolved_recorded(comments: list[Json], rev: str, head_sha: str) -> str:
+    """What the state record says when it is about exactly this head and has unresolved findings,
+    else "". No 👍 and no verdict approves the head over it: only a round that rewrites the record."""
+    st = head_summary_state(comments, rev, head_sha)
+    if st is None or st.unresolved is not True:
+        return ""
+    return f"{rev}'s summary records unresolved findings for head {_short(head_sha)}"
+
+
 def _head_findings(comments: list[Json], reviews: list[Json], rev: str, head_sha: str) -> bool:
     """Has the reviewer posted findings about this exact head: a (substantive) review of it, or a
     comment stamped with it that is not a no-findings verdict?"""
@@ -799,6 +812,7 @@ def status_state(ctx: Ctx, pr: str) -> State:
         try:
             kind, ev_at, running_unread, row_sha = _evidence(comments, reviews, rev, head.sha)
             given = _row_gives_thumb(comments, rev, head.sha)
+            recorded = _unresolved_recorded(comments, rev, head.sha)
         except JqError:
             return unknown(mstate, "the current-head review evidence did not parse")
         if running_unread != 0:
@@ -822,6 +836,10 @@ def status_state(ctx: Ctx, pr: str) -> State:
         if head.sha:
             if row_sha and not head.sha.startswith(row_sha):
                 stale_note = f"the 👍 at {plus_at} is for {_short(row_sha)}, per {rev}'s summary"
+            elif recorded:
+                # The record names the head and its findings, the 👍 no commit (ludics#2193). A clean
+                # rerun on the head rewrites the record seconds before its 👍, so this 👍 is not one's.
+                stale_note = f"the 👍 at {plus_at} is no approval, since {recorded}"
             elif not given:
                 stale_note = _not_an_approval(ctx, head, plus_at)
         else:
@@ -856,6 +874,7 @@ def status_state(ctx: Ctx, pr: str) -> State:
         last_review = submitted[-1] if submitted else None
         rev_at = jstr(idx(last_review, "submitted_at")) if last_review is not None else ""
         rev_sha = jstr(alt(idx(last_review, "commit_id"), "")) if last_review is not None else ""
+        reviewed = [(jstr(idx(r, "submitted_at")), jstr(alt(idx(r, "commit_id"), ""))) for r in submitted]
     except JqError:
         return unknown(mstate, "the reviews feed did not parse")
 
@@ -940,6 +959,18 @@ def status_state(ctx: Ctx, pr: str) -> State:
             return State("stalled", age, mstate, detail)
         return State("reviewing", age, mstate, detail)
 
+    # A verdict names the commit and not the round: one from before a rerun that found something
+    # stays in the feed, so the record outranks it as it does the 👍 (ludics#2193), here and in the
+    # verdict arm below.
+    try:
+        recorded = _unresolved_recorded(comments, rev, head_sha)
+    except JqError:
+        return unknown(mstate, "the summary's review-state record did not parse")
+    if recorded and verd_sha and head_sha.startswith(verd_sha):
+        note = f"the no-findings verdict at {verd_at} is no approval, since {recorded}"
+        stale_note = f"{stale_note}; {note}" if stale_note else note
+        verd_at, verd_sha = "", ""
+
     if verd_sha and head_sha and (not eyes_at or verd_at > eyes_at) and head_sha.startswith(verd_sha):
         return State(
             "approved", None, mstate,
@@ -965,19 +996,16 @@ def status_state(ctx: Ctx, pr: str) -> State:
             and not _said_about_head(comments, reviews, rev, head_sha)
         )
         receipt = _commitless_receipt(comments, rev) if unjudged else ""
+        clean_row = _row_gives_thumb(comments, rev, head_sha)
     except JqError:
         return unknown(mstate, "the summary's review-state record or the reviewer's words did not parse")
     if receipt:
         unjudged = lt(receipt, _arrival_floor(ctx, head))
 
     # A findings round whose review has not reached the feed looks as silent as a clean one here, so
-    # the record's word on findings is asked too (ludics#2174), as ``_row_gives_thumb`` asks it.
-    unresolved = head_state is not None and head_state.unresolved is True
-    if (
-        done_kind == "completed" and done_sha and head_sha and eyes_at and done_at > eyes_at
-        and (not last_spoke or last_spoke < eyes_at) and head_sha.startswith(done_sha)
-        and not unjudged and not unresolved
-    ):
+    # the row counts only where it would give the head a 👍: the record, where one reads, says that no
+    # finding is unresolved (ludics#2174), and one that does not say is refused (ludics#2193).
+    if clean_row and eyes_at and done_at > eyes_at and (not last_spoke or last_spoke < eyes_at):
         return State(
             "approved", None, mstate,
             f"{rev}'s summary marks head {_short(head_sha)}'s Code Review Completed at {done_at},"
@@ -1022,8 +1050,12 @@ def status_state(ctx: Ctx, pr: str) -> State:
         if head_sha.startswith(done_sha):
             if eyes_at:
                 # An earlier head's 👍 is no word inside this head's run (ludics#2174); one that may
-                # be this head's ends the reading below, whatever the 👀.
-                spoke = newest(rev_at, com_at)
+                # be this head's ends the reading below, whatever the 👀. Nor is a review of another
+                # commit from before this head arrived (ludics#2193).
+                floor = _request_floor(ctx, head)
+                spoke = newest(com_at, *(
+                    at for at, sha in reviewed if sha == head_sha or not _before_arrival(at, floor)
+                ))
                 if not (not spoke or spoke < eyes_at):
                     ended = ""
             else:
@@ -1042,7 +1074,7 @@ def status_state(ctx: Ctx, pr: str) -> State:
     # A re-request clears a 👍, so one that may be this head's keeps the run from reading failed. One
     # from before the head arrived is an earlier head's (ludics#2101), as ``nudge_read`` has it.
     floor = _request_floor(ctx, head) if ended else ""
-    if ended and plus and not _thumb_before(plus_at, floor):
+    if ended and plus and not _before_arrival(plus_at, floor):
         ended = ""
     if ended:
         no_thumb = _no_thumb(plus_at, floor)
@@ -1120,7 +1152,7 @@ def status_state(ctx: Ctx, pr: str) -> State:
         on_head = _request_floor(ctx, head) if floor else ""
         if (
             floor and floor < bare_at and not head_findings and not any(ge(a, bare_at) for a in asked)
-            and (not plus or _thumb_before(plus_at, on_head))
+            and (not plus or _before_arrival(plus_at, on_head))
         ):
             req_before = jstr(alt(jmax([a for a in asked if ge(a, on_head) and lt(a, bare_at)]), ""))
             age = age_of(bare_at, ctx.clock.time())
@@ -1542,7 +1574,7 @@ def _evidence(
 def _row_gives_thumb(comments: list[Json], rev: str, head_sha: str) -> bool:
     """Does the newest summary's newest Code Review row give this head the 👍 on the PR, with no push
     time read (ludics#2101)? The 👍 carries no commit, so only a round that ended clean on the head
-    may.
+    may. The Completed-row arm, where no 👍 was given, asks the same of the row (ludics#2193).
 
     Boundary, as a fail-closed allowlist: the row is ``_done_row``'s Completed shape naming the head,
     and the state record, where ``head_summary_state`` reads one for the head, says no unresolved
