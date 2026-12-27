@@ -25,7 +25,7 @@ from ludics.proc import Completed
 from ludics.prreview import body as body_verb
 from ludics.prreview import comment, reply, resolve, retry, runwatch, space
 from ludics.prreview.clock import FuncClock
-from ludics.prreview.core import Config, GhSession, Json
+from ludics.prreview.core import CALLER_SHELL, Config, GhSession, Json, shell_quote
 from ludics.tests.fake import Answer, FakeTool
 
 LIB = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -136,6 +136,109 @@ class OptionShapedBody(unittest.TestCase):
                      "Fixed--help", " --help"):
             with self.subTest(body=body):
                 reply.option_refusal("verb <pr>", body)
+
+
+class PathAsBody(unittest.TestCase):
+    """A file's path given as the body argument (#2226)."""
+
+    def setUp(self) -> None:
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="path-as-body-test."))
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.dir)
+        for name in ("reply.md", "round 3 reply.md"):
+            with open(name, "w", encoding="utf-8") as handle:
+                handle.write("Fixed.")
+        os.mkdir("lib")
+
+    def post(self, run: Callable[[GhSession, list[str]], int], body: str) -> tuple[int, str, Gh]:
+        gh = Gh(BodyFile.url)
+        target = ["7", "900+901"] if run is reply.run else ["a/b#8"]
+        rc, _, errs = invoke(lambda: run(session(gh), [*target, body]))
+        return rc, errs, gh
+
+    def refused(self, run: Callable[[GhSession, list[str]], int], command: str) -> None:
+        for body in ("reply.md", "./reply.md", os.path.join(self.dir, "reply.md"), "round 3 reply.md"):
+            shown = shell_quote(body)
+            with self.subTest(body=body):
+                rc, errs, gh = self.post(run, body)
+                self.assertEqual(rc, 2)
+                self.assertIn(f"{command}: the body given, {shown}, is the path of an existing file", errs)
+                self.assertIn(f"pass --body-file {shown}.", errs)
+                self.assertEqual(gh.calls, [])
+
+    def test_comment_refuses_it(self) -> None:
+        self.refused(comment.run, "comment")
+
+    def test_reply_refuses_it(self) -> None:
+        self.refused(reply.run, "reply")
+
+    def test_every_other_body_posts(self) -> None:
+        for body in ("Done.", "absent.md", "See reply.md", "reply.md\n", " reply.md", "lib", "~/reply.md",
+                     "x" * 5000):
+            for run in (comment.run, reply.run):
+                with self.subTest(body=body[:20], run=run.__module__):
+                    rc, errs, gh = self.post(run, body)
+                    self.assertEqual((rc, errs), (0, ""))
+                    self.assertEqual(field(gh.calls[0], "body"), body + reply.MARKER)
+
+    def test_the_caller_s_shell_says_what_is_a_file(self) -> None:
+        """Under Git Bash the shell and the native Python read one path differently. This shell sees
+        the directory at /msys, and nothing at its real path."""
+        shell = os.path.join(self.dir, "caller-bash")
+        with open(shell, "w", encoding="utf-8") as handle:
+            handle.write('#!/bin/sh\ncd "$(dirname "$0")" || exit 9\n'
+                         'case "$4" in /msys/*) set -- "$1" "$2" "$3" "${4#/msys/}" ;; /*) set -- "$1" "$2" "$3" absent ;; esac\n'
+                         'exec sh "$@"\n')
+        os.chmod(shell, 0o755)
+        native = os.path.join(self.dir, "reply.md")
+        for run in (comment.run, reply.run):
+            with self.subTest(run=run.__module__):
+                with mock.patch.dict(os.environ, {CALLER_SHELL: shell}):
+                    rc, errs, gh = self.post(run, "/msys/reply.md")
+                    self.assertEqual((rc, gh.calls), (2, []))
+                    self.assertIn("pass --body-file /msys/reply.md.", errs)
+                    for body in ("/msys/absent.md", native):
+                        rc, errs, gh = self.post(run, body)
+                        self.assertEqual((rc, errs), (0, ""))
+                        self.assertEqual(field(gh.calls[0], "body"), body + reply.MARKER, "as typed")
+
+    def test_a_caller_s_shell_that_does_not_answer_keeps_no_body_from_posting(self) -> None:
+        """One shell is not there, one cannot be started (its launch raises OSError, as a command
+        line too long for Windows does): this Python's own reading stands."""
+        unstartable = os.path.join(self.dir, "unstartable")
+        with open(unstartable, "w", encoding="utf-8") as handle:
+            handle.write("#!/no/such/interpreter\n")
+        os.chmod(unstartable, 0o755)
+        for shell in (os.path.join(self.dir, "gone"), unstartable):
+            for run in (comment.run, reply.run):
+                with self.subTest(shell=shell, run=run.__module__), \
+                     mock.patch.dict(os.environ, {CALLER_SHELL: shell}):
+                    rc, errs, gh = self.post(run, "C:\\a\\b,C:\\a\\c")
+                    self.assertEqual((rc, errs), (0, ""))
+                    self.assertEqual(field(gh.calls[0], "body"), "C:\\a\\b,C:\\a\\c" + reply.MARKER)
+                    rc, _, gh = self.post(run, "reply.md")
+                    self.assertEqual((rc, gh.calls), (2, []))
+
+    def test_several_lines_post_whatever_they_name(self) -> None:
+        try:
+            with open("two\nlines", "w", encoding="utf-8"):
+                pass
+        except OSError as error:
+            self.skipTest(f"no newline in a file name here: {error}")
+        for run in (comment.run, reply.run):
+            rc, errs, gh = self.post(run, "two\nlines")
+            self.assertEqual((rc, errs), (0, ""))
+            self.assertEqual(field(gh.calls[0], "body"), "two\nlines" + reply.MARKER)
+
+    def test_a_symlink_to_a_file_is_refused(self) -> None:
+        try:
+            os.symlink("reply.md", "link.md")
+        except OSError as error:
+            self.skipTest(f"no symlinks here: {error}")
+        rc, errs, gh = self.post(comment.run, "link.md")
+        self.assertEqual((rc, gh.calls), (2, []))
+        self.assertIn("pass --body-file link.md.", errs)
 
 
 class SpaceTable(unittest.TestCase):

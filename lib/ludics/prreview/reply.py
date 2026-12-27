@@ -33,6 +33,8 @@ and in ship-pr/scripts/test-pr-review-reply.sh, which pins every one of them.
   ``read_body_file`` for what the file is held to.
 - A body ARGUMENT that is one option-shaped word (``--help``, a mistyped flag) is refused with the
   usage before any request (#1739); see ``option_refusal``.
+- A body ARGUMENT that is an existing file's path is refused before any request, pointing at
+  ``--body-file`` (#2226); see ``path_refusal``.
 
 Stdout: each reply's html_url, one per line, in the order they were posted. Exit: 0 every reply
 posted; 1 the API rejected one (a 4xx); 2 usage; 3 a gateway refusal on every attempt, or an
@@ -41,11 +43,13 @@ ambiguous failure.
 
 import os
 import re
+import subprocess
 from typing import NoReturn, assert_never
 
-from ludics import cli
+from ludics import cli, proc
 from ludics.prreview import space
 from ludics.prreview.core import (
+    CALLER_SHELL,
     GhFailed,
     GhOk,
     GhResult,
@@ -148,6 +152,43 @@ def option_refusal(usage: str, body: str) -> None:
             f"usage: {usage} — got {shell_quote(body)} where the body goes, and it reads as an",
             "option this command does not take. Nothing was posted; a body that really is that one",
             "word goes through --body-file <path>.",
+        )
+
+
+def caller_isfile(path: str) -> bool:
+    """Whether ``path`` is a regular file, or a symlink to one, to the shell that typed it. Under
+    Git Bash that shell is asked: ``/tmp/reply.md`` is a file to it and not to a native Python, and
+    ``/Windows/win.ini`` the other way round. Elsewhere, and where that shell gives no answer or
+    cannot be started (a long body, quoted for it, can outgrow Windows' command line), this
+    interpreter's own reading stands: the question never keeps a body from posting."""
+    shell = os.environ.get(CALLER_SHELL, "")
+    if shell:
+        try:
+            done = proc.run_tool(shell, ["-c", '[ -f "$1" ]', "_", path], stdin=subprocess.DEVNULL)
+        except OSError:
+            return os.path.isfile(path)
+        if done.rc in (0, 1):
+            return done.rc == 0
+    return os.path.isfile(path)
+
+
+def path_refusal(command: str, body: str) -> None:
+    """A body argument that is the path of a file (#2226: ``comment <pr> reply.md``, typed as
+    ``body <pr> <file>`` is, published the local path on the PR). Refused (exit 2), before any
+    request, naming the ``--body-file`` that posts what the file holds.
+
+    Boundary: the WHOLE argument is one line -- no newline in it -- and, taken as a path exactly as
+    given, from the working directory, by the caller's shell (``caller_isfile``), it is a regular
+    file or a symlink to one: the kind ``--body-file`` reads. Everything else passes: several lines,
+    a sentence that mentions a path, a path with whitespace added around it, an unexpanded ``~``, a
+    path that names nothing, a directory, a device or a FIFO. Not read: what the file holds, or the
+    text of a ``--body-file``, which is how a body that really is a file's path is posted."""
+    if "\n" not in body and caller_isfile(body):
+        shown = shell_quote(body)
+        die(
+            f"{command}: the body given, {shown}, is the path of an existing file, and a body argument is",
+            f"posted as written. To post what the file holds, pass --body-file {shown}. Nothing was posted;",
+            "a body that really is that path goes through a file of its own.",
         )
 
 
@@ -354,6 +395,7 @@ def run(session: GhSession, args: list[str]) -> int:
         if blank(body):
             die("reply: the body is empty; there is nothing to post")
         option_refusal(USAGE, body)
+        path_refusal("reply", body)
         if not allow_mention:
             mention_refusal("reply", body)
     pr_ref, token = rest[0], rest[1]

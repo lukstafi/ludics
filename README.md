@@ -1593,12 +1593,12 @@ composed body to the anchor thread, a one-line pointer to that reply into each d
 `resolve` closes every thread the same token names, an already-resolved one costing no write. A
 token that is not a comment id or several joined by single `+` is refused before anything is
 posted, and so is an unquoted body (the arity, not `${3:?}`, which would post its first word), and
-so is a body that is one option-shaped word (`--help`, #1739), from `reply` and `comment` alike. A
-failure MID-batch never says "nothing was posted" once the anchor has landed: it names what landed
-and which ids to retry with, with the same failure at the anchor as the control, and the write
-exits stay apart inside a batch — a 4xx rejected (1), anything else ambiguous (3). The suite also
-pins where a write is ALLOWED to land (ludics-lite#92): `resolve_repo` verified a cached repo
-against `repos/<repo>/pulls/<n>` and trusted the cwd-inferred one above it outright, and cached it,
+so is a body that is one option-shaped word (`--help`, #1739) or an existing file's path (#2226),
+from `reply` and `comment` alike. A failure MID-batch never says "nothing was posted" once the
+anchor has landed: it names what landed and which ids to retry with, with the same failure at the
+anchor as the control, and the write exits stay apart inside a batch — a 4xx rejected (1), anything
+else ambiguous (3). The suite also pins where a write is ALLOWED to land (ludics-lite#92):
+`resolve_repo` verified a cached repo against `repos/<repo>/pulls/<n>` and trusted the cwd-inferred one above it outright, and cached it,
 so a bare `reply 7` from a shell in another project's worktree posted into that project's PR 7 and
 remembered the wrong repo for every later call. The repo is now NAMED or refused — neither the cwd nor
 the per-PR cache is a source any longer, and verifying either would not have made it one, since
