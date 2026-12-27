@@ -789,6 +789,40 @@ class GateLoop(unittest.TestCase):
                     self.assertIn("could not read when o/r#7's head @h1 was pushed", self.out.getvalue())
                     self.assertIn("left it at 0000000, not this head", self.out.getvalue())
 
+    def test_runs_started_by_hand_judge_an_open_head_only_past_the_grace(self) -> None:
+        """ludics#2210: a dispatch that finished before the commit was pushed to the PR's branch read
+        green while the PR's own run was still to be created."""
+        old, now = "2025-12-31T00:00:00Z", "2026-01-01T00:59:40Z"
+        deleted = f"{'0' * 40}\t2026-01-01T00:50:00Z"
+        for name, events, log, updated, closed, want in (
+            ("a dispatch", ["workflow_dispatch"], f"h1\t{now}", old, "-", (4, "unjudged")),
+            ("a schedule", ["schedule"], f"h1\t{now}", old, "-", (4, "unjudged")),
+            ("both", ["workflow_dispatch", "schedule"], f"h1\t{now}", old, "-", (4, "unjudged")),
+            ("a PR just opened over an old push", ["workflow_dispatch"], f"h1\t{old}", now, "-", (4, "unjudged")),
+            ("an unread push of a PR just updated", ["workflow_dispatch"], deleted, now, "-", (4, "unjudged")),
+            ("an unread push", ["workflow_dispatch"], deleted, old, "-", (3, "unknown")),
+            ("past the grace", ["workflow_dispatch", "schedule"], f"h1\t{old}", old, "-", (0, "green")),
+            ("beside the PR's own run", ["workflow_dispatch", "pull_request"], f"h1\t{now}", now, "-", (0, "green")),
+            ("beside a push's run", ["workflow_dispatch", "push"], f"h1\t{now}", now, "-", (0, "green")),
+            ("a closed PR", ["workflow_dispatch"], deleted, now, now, (0, "green")),
+        ):
+            gh = FakeGh()
+            gh.on("pulls/7", ".updated_at", out=f"h1\t{updated}\tb1\ttopic\to/r\t{closed}")
+            gh.on("pulls/7", out="h1\tb1\ttopic")
+            gh.on("check-runs", out="ci\tsuccess\tu\t1\tcompleted")
+            gh.on("actions/runs?head_sha=h1", out="\n".join(
+                f"2026-01-01T00:00:0{i}Z\t10{i}\t1\t{event}\tci\tcompleted\tsuccess\t{i}"
+                for i, event in enumerate(events, 1)))
+            gh.on("activity?ref=refs/heads/topic", out=log)
+            self.out.truncate(0)
+            self.out.seek(0)
+            with self.subTest(name):
+                gate = make_gate(gh, FakeClock(t=T0 + 3600))
+                self.assertEqual((gate.check("7", 0), gate.verdict), want, self.out.getvalue())
+                if want[0] == 4:
+                    self.assertIn("inside the 5m run-creation grace (SHIP_PR_BASE_ABSENT_GRACE), so a run may still"
+                                  " appear", self.out.getvalue())
+
     def no_workflow(self, gh: FakeGh, head_files: str | None = None) -> None:
         """A repository with no workflow: none listed, and no ``.github/workflows`` at the head
         (``head_files``: what its listing answers instead) or at the base."""
@@ -1591,7 +1625,7 @@ class RunningPause(unittest.TestCase):
     def test_a_pause_ends_with_the_run_creation_grace(self) -> None:
         """ludics#2107: #2023's log holds a five-minute grace for nine and a half, its next poll a backoff
         step past the end. The head is 20 s old at the first read, so its grace ends 280 s later."""
-        def wait(checks: str, *, wait_for: int = 1800, select: str = "", pushed: str = "2025-12-31T23:59:40Z",
+        def wait(checks: str | list[str], *, wait_for: int = 1800, select: str = "", pushed: str = "2025-12-31T23:59:40Z",
                  runs_at: Callable[[int], str] = lambda _at: "", recover: Recover | None = None,
                  start: float = T0) -> tuple[int, Gate, FakeClock]:
             clk = FakeClock(t=start)
@@ -1602,6 +1636,7 @@ class RunningPause(unittest.TestCase):
             gh.on("activity?ref=refs/heads/topic", out=f"h1\t{pushed}")
             gh.on("actions/workflows?per_page=100", out="1")
             gh.on("actions/runs/100/jobs", out="")
+            gh.on("actions/runs/200/jobs", out="")
 
             def run(name: str, args: Sequence[str]) -> proc.Completed:
                 if "actions/runs?head_sha=h1" in " ".join(args):
@@ -1634,6 +1669,33 @@ class RunningPause(unittest.TestCase):
         with self.subTest("a selection that matches nothing yet"):
             rc, _, clk = wait(other_app, select="^build$")
             self.assertEqual((rc, clk.sleeps), (2, [60, 120, 100]))
+        dispatched = "2026-01-01T00:00:00Z\t100\t1\tworkflow_dispatch\tci\tcompleted\tsuccess\t1"
+        green = "ci\tsuccess\tu\t1\tcompleted"
+        with self.subTest("a run started by hand alone"):
+            rc, gate, clk = wait(green, runs_at=lambda _at: dispatched)
+            self.assertEqual((rc, gate.verdict, clk.sleeps), (0, "green", [60, 120, 100]))
+        with self.subTest("the PR's own run appears beside it and is waited for"):
+            own = "2026-01-01T00:01:00Z\t200\t1\tpull_request\tci\tqueued\tpending\t2"
+            done = own.replace("queued\tpending", "completed\tfailure")
+            rc, gate, clk = wait(green, runs_at=lambda at: "\n".join(
+                [dispatched, *([] if at < 60 else [own] if at < 600 else [done])]))
+            self.assertEqual((rc, gate.verdict), (1, "runred"))
+            self.assertGreaterEqual(sum(clk.sleeps), 600)
+        for concl in ("success", "failure", "cancelled"):
+            row = dispatched.replace("success", concl)
+            lint = f"lint\t{concl}\tu\t1\tcompleted"
+            with self.subTest("a selection no check of a run started by hand matches", concl=concl):
+                rc, _, clk = wait(lint, runs_at=lambda _at, row=row: row, select="^build$")
+                self.assertEqual((rc, clk.sleeps), (2, [60, 120, 100]))
+            with self.subTest("the selected check of the PR's own run arrives during the wait", concl=concl):
+                rc, gate, clk = wait([lint, lint, f"{lint}\nbuild\tsuccess\tv\t2\tcompleted"],
+                                     runs_at=lambda _at, row=row: row, select="^build$")
+                self.assertEqual((rc, gate.verdict, clk.sleeps), (0, "green", [60, 120]))
+            with self.subTest("control: a push's run beside no matching check is refused at once", concl=concl):
+                rc, _, clk = wait(lint, runs_at=lambda _at, row=row: row.replace("workflow_dispatch", "push"),
+                                  select="^build$")
+                self.assertEqual(rc, 2)
+                self.assertEqual(clk.sleeps, [])
         with self.subTest("the wait's own end is sooner"):
             self.assertEqual(wait("", wait_for=200)[2].sleeps, [60, 120, 20])
         with self.subTest("control: a run in flight is not held by the grace"):

@@ -37,6 +37,15 @@ with skipped checks, which the ordinary fold counts as green. #1930 decided to l
 gated repositories had no such workflow, and a path-filtered build skips jobs legitimately, so
 skipped jobs alone cannot refuse a replacement. Reconsider when a gated workflow runs on labels.
 
+RUNS STARTED BY HAND (ludics#2210). A dispatch can finish on a commit before it is pushed to the
+PR's branch, so its green says nothing about the runs the push creates. An open PR's head whose
+every judged run is of ``HAND_EVENTS`` is therefore judged by them only past the run-creation grace;
+inside it, it is the 4 of a head with no run. The paths-ignore recognition is not asked: it refuses a
+workflow that declares such an event, and one must, for the run to exist. Boundary: any run of another
+event, a push's included, ends the question, as does a closed PR; a red, in-flight or stopped run
+decides the whole head first, whatever started it, but says nothing of a check ``--check`` names that
+has yet to appear; and a matched ``--check`` still reads no run at all.
+
 The shell's comments above each of those functions carry the incident history and every review
 round's reason; read them there before changing a rule here. What changed in the port is the
 mechanism only: the globals the shell threaded through command substitutions (VERDICT, CHECK_*,
@@ -62,7 +71,7 @@ from ludics.prreview.checkruns import conclusion_class, newest_first_lines
 from ludics.prreview.budget import pause, sleep_for_poll
 from ludics.prreview.clock import Clock, FuncClock, age_of, fmt_age, freshest_age
 from ludics.prreview.images import RedJob, report_lines as image_lines
-from ludics.prreview.pushlog import read_push
+from ludics.prreview.pushlog import Push, read_push
 from ludics.prreview.jobsteps import diagnostic as step_diagnostic
 from ludics.prreview.runners import HeadRun, Idle, Orphan, Recover, Stop, Wait, report_line, scan
 from ludics.prreview.shtext import herestring_lines, is_digits, placeholder, tab_fields
@@ -70,6 +79,8 @@ from ludics.prreview.workflows import RecognitionLimits, Reads, head_within_path
 
 DEFAULT_ADVISORY = knobs.DEFAULT_ADVISORY
 ADVISORY_FILE = ".github/ship-pr-advisory-checks"
+# What starts a run with no push and no pull request event behind it: a person, or the clock.
+HAND_EVENTS = ("workflow_dispatch", "schedule")
 WAIVED_CANCEL = "cancelled — WAIVED: cancelled when --override was given"
 # ``Gate.conflicting``'s projection: the one PR read that ends in this filter.
 MERGEABLE_STATE_JQ = '.mergeable_state // "-"'
@@ -232,6 +243,7 @@ class JudgedRun:
     concl: str
     suite: str
     inflight: bool
+    event: str
 
 
 def unread_run_line(run: JudgedRun, failure: str) -> str:
@@ -253,6 +265,23 @@ type Verdict = Literal[
 # head read answered no SHA; ``unusable`` the reads answered, and what they answered decides
 # nothing (``run_signal``'s head whose push the activity log does not date), which reading again does not change.
 type Unread = Literal["refused", "held", "unanswered", "unusable"]
+
+
+@dataclass(frozen=True)
+class HeadAge:
+    """How long a head has been in place, against the run-creation grace (``Gate._head_age``).
+    ``arrived``: its push or the PR's closing, "" when neither is known, and then it is never ``past``."""
+
+    now: float
+    push: Push
+    push_failure: Unread
+    arrived: str
+    age: int | None
+    grace: int
+
+    @property
+    def past(self) -> bool:
+        return self.arrived != "" and self.age is not None and self.age >= self.grace
 
 
 @dataclass
@@ -916,7 +945,7 @@ class Gate:
                 if key in seen:
                     continue
                 seen.add(key)
-            yield JudgedRun(run.rid, run.name, run.conclusion, run.suite, inflight)
+            yield JudgedRun(run.rid, run.name, run.conclusion, run.suite, inflight, run.event)
 
     def _judge_red_run(self, rid: str, suite: str) -> RedRunJudgement:
         """A completed red run, judged in the one order ``run_signal`` and ``checkless_reds`` share:
@@ -1114,25 +1143,14 @@ class Gate:
                 )
             else:
                 reason = f"{runs} workflow run(s) for this head are finished and judged"
-            return RunSignal(0, 0, waived_runs, reason)
-        # THE GRACE'S CLOCK (ludics#2034): the fresher of the head's push and the PR's updated_at,
-        # which also moves when a PR is opened or reopened over an old push, and a run is created then.
-        # A closed PR's head was pushed before it closed, so closed_at stands in for a push that does
-        # not read: a merge deletes the branch, whose newest update is then the deletion. For an open
-        # one, updated_at alone holds a head inside the grace and never carries it past: GitHub does
-        # not document that a push moves it.
-        now = self.clock.time()
-        push = read_push(self.session, head_repo, head_ref, sha)
-        # Read before another read overwrites what it is told by.
-        push_failure: Unread = "unusable" if push.failed is None else self._failure_of(push.failed)
-        arrived = push.at or closed_at
-        age = freshest_age(arrived, pr_at, now=now)
+            by_hand = self._by_hand_hold(sha, pr_at, head_ref, pr, head_repo, closed_at, waived_runs)
+            return by_hand or RunSignal(0, 0, waived_runs, reason)
+        at = self._head_age(sha, pr_at, head_ref, head_repo, closed_at)
+        age, grace, past = at.age, at.grace, at.past
         if runs > 0:
             seen_text = f"{runs} workflow run(s) for this head finished and left no build check behind"
         else:
             seen_text = "no workflow run exists for this head"
-        grace = self.config.absent_grace
-        past = arrived != "" and age is not None and age >= grace
         # The paths-ignore recognition is asked for a run-less head inside the grace, and past it
         # for one with no check either -- the ABSENT head (ludics#1658). Past the grace the clock
         # alone used to settle that head whatever its paths, so an Actions outage, in which a
@@ -1166,32 +1184,71 @@ class Gate:
                     return RunSignal(0, 0, waived_runs, self._absent_no_workflow(age))
                 unproven = (f"; {repo} has no workflow to create one, but another app's check may still appear: the"
                             " base and the last merged pull request do not show that none posts any")
-        if not arrived and (age is None or age >= grace):
-            return RunSignal(
-                3,
-                0,
-                waived_runs,
-                f"{push.why}; {seen_text}, and without the head's push the {fmt_age(grace)} run-creation"
-                " grace (SHIP_PR_BASE_ABSENT_GRACE) cannot be shown to be over",
-                unread=push_failure,
-                unread_what=f"read when {repo}#{pr}'s head @{sha[:8]} was pushed",
-            )
-        if not past:
-            return RunSignal(
-                4,
-                0,
-                waived_runs,
-                f"{seen_text}, and the head has been in place at most {fmt_age(age)} — inside the"
-                f" {fmt_age(grace)} run-creation grace (SHIP_PR_BASE_ABSENT_GRACE), so a run"
-                f" may still appear{unproven}",
-                age=fmt_age(age),
-                grace_ends=None if age is None else math.floor(now) + grace - age,
-            )
-        return RunSignal(
+        hold = self._grace_hold(at, seen_text, sha, pr, waived_runs, unproven)
+        return hold or RunSignal(
             0,
             0,
             waived_runs,
             f"{seen_text} in the {fmt_age(age)} since it appeared — past the {fmt_age(grace)} run-creation grace",
+        )
+
+    def _head_age(self, sha: str, pr_at: str, head_ref: str, head_repo: str, closed_at: str) -> HeadAge:
+        """THE GRACE'S CLOCK (ludics#2034): the fresher of the head's push and the PR's updated_at,
+        which also moves when a PR is opened or reopened over an old push, and a run is created then.
+        A closed PR's head was pushed before it closed, so closed_at stands in for a push that does
+        not read: a merge deletes the branch, whose newest update is then the deletion. For an open
+        one, updated_at alone holds a head inside the grace and never carries it past: GitHub does
+        not document that a push moves it."""
+        now = self.clock.time()
+        push = read_push(self.session, head_repo, head_ref, sha)
+        # Read before another read overwrites what it is told by.
+        push_failure: Unread = "unusable" if push.failed is None else self._failure_of(push.failed)
+        arrived = push.at or closed_at
+        return HeadAge(now, push, push_failure, arrived, freshest_age(arrived, pr_at, now=now), self.config.absent_grace)
+
+    def _by_hand_hold(
+        self, sha: str, pr_at: str, head_ref: str, pr: str, head_repo: str, closed_at: str,
+        waived_runs: list[WaivedRun],
+    ) -> RunSignal | None:
+        """RUNS STARTED BY HAND (the header): what holds an open PR's head that has no other judged run
+        while the PR's own may still be created, or None."""
+        judged = list(self._judged_runs())
+        if closed_at or not judged or any(run.event not in HAND_EVENTS for run in judged):
+            return None
+        count = len({run.rid for run in judged})
+        return self._grace_hold(
+            self._head_age(sha, pr_at, head_ref, head_repo, closed_at),
+            f"all {count} judged workflow run(s) for this head were started by hand or on a schedule",
+            sha, pr, waived_runs,
+        )
+
+    def _grace_hold(
+        self, at: HeadAge, seen_text: str, sha: str, pr: str, waived_runs: list[WaivedRun], unproven: str = "",
+    ) -> RunSignal | None:
+        """The 4 of a head inside the run-creation grace, the 3 of one whose push does not read and
+        so cannot be shown to be past it, or None past it."""
+        age, grace = at.age, at.grace
+        if at.past:
+            return None
+        if not at.arrived and (age is None or age >= grace):
+            return RunSignal(
+                3,
+                0,
+                waived_runs,
+                f"{at.push.why}; {seen_text}, and without the head's push the {fmt_age(grace)} run-creation"
+                " grace (SHIP_PR_BASE_ABSENT_GRACE) cannot be shown to be over",
+                unread=at.push_failure,
+                unread_what=f"read when {self.repo}#{pr}'s head @{sha[:8]} was pushed",
+            )
+        return RunSignal(
+            4,
+            0,
+            waived_runs,
+            f"{seen_text}, and the head has been in place at most {fmt_age(age)} — inside the"
+            f" {fmt_age(grace)} run-creation grace (SHIP_PR_BASE_ABSENT_GRACE), so a run"
+            f" may still appear{unproven}",
+            age=fmt_age(age),
+            grace_ends=None if age is None else math.floor(at.now) + grace - age,
         )
 
     def _absent_past_grace(
@@ -1693,14 +1750,18 @@ class Gate:
             self.check_holds = ""
             if self.select and self.check_total == 0:
                 # A selection that matches no check run yet asks the run list one question: can a
-                # matching run still appear? A run in flight, or a run-less head inside the
-                # creation grace, holds (rc 4). Anything else -- every run finished (stopped ones
-                # included: only a re-run creates checks for them), or past the grace with none --
-                # means it cannot, and a selection that matches nothing is a refusal, never green
-                # and never ABSENT. The fold's count goes in as 1 so a
+                # matching run still appear? A run in flight, or a head inside the creation grace with
+                # no run, or none but runs started by hand, holds (rc 4). Anything else -- every run
+                # finished (stopped ones included: only a re-run creates checks for them), or past the
+                # grace with none -- means it cannot, and a selection that matches nothing is a
+                # refusal, never green and never ABSENT. The fold's count goes in as 1 so a
                 # finished run list answers at once rather than waiting the grace out: the grace
-                # is for a run not yet created, and finished runs have created their checks.
+                # is for a run not yet created, and finished runs have created their checks. Runs
+                # started by hand alone do wait it out, red and stopped ones too: the PR's own may
+                # still bring the check.
                 sig = self.run_signal(sha, pr_at, 1, base_sha, head_ref, pr, head_repo, closed_at)
+                if sig.rc == 1 or sig.stopped:
+                    sig = self._by_hand_hold(sha, pr_at, head_ref, pr, head_repo, closed_at, sig.waived_runs) or sig
                 if sig.rc == 3:
                     ended = self._runs_unread(
                         sig, pr, sha, deadline, "Whether a check matching --check can still appear is UNKNOWN."

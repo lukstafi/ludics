@@ -1464,6 +1464,58 @@ test_green_over_finished_runs_is_green() {
   assert_contains "$GATE_OUTPUT" "green — 1 build checks passed" "green should headline green"
 }
 
+# ludics#2210: a dispatch that finished before the commit was pushed to the PR's branch is green
+# while the PR's own run is still to be created.
+by_hand_fixture() {
+  reset_fixture
+  PUSH_AGE=5
+  PR_UPDATED_AGE=5
+  CHECK_RUNS_SEQ=("$(check_runs_json '[{"name":"ci","conclusion":"success","html_url":"u"}]')")
+  RUNS_SEQ=("$(runs_json '[{"name":"ci","event":"workflow_dispatch","status":"completed","conclusion":"success"}]')")
+}
+test_green_over_a_dispatch_alone_waits_for_the_pr_s_own_run() {
+  by_hand_fixture
+  run_gate
+  assert_eq "$GATE_RC" 4 "a finished dispatch inside the grace is no verdict ($GATE_OUTPUT)"
+  assert_contains "$GATE_OUTPUT" "NO VERDICT YET" "the head is not yet judged"
+  assert_contains "$GATE_OUTPUT" "run-creation grace (SHIP_PR_BASE_ABSENT_GRACE), so a run may still appear" \
+    "on the grace's terms"
+  by_hand_fixture
+  run_merge --wait=2
+  assert_eq "$MERGE_RC" 4 "merge --wait holds on it as well ($MERGE_OUTPUT)"
+  assert_eq "$MERGE_CALLS" "" "and merges nothing"
+  # The PR's own run appears during the wait, and its red is the verdict.
+  by_hand_fixture
+  RUNS_SEQ+=("$(runs_json '[{"id":300,"name":"ci","event":"pull_request","status":"completed","conclusion":"failure"},
+                            {"name":"ci","event":"workflow_dispatch","status":"completed","conclusion":"success"}]')")
+  run_merge --wait=30
+  assert_eq "$MERGE_RC" 1 "the run the push created is what judges the head ($MERGE_OUTPUT)"
+  assert_eq "$MERGE_CALLS" "" "and its red merges nothing"
+  by_hand_fixture
+  PUSH_AGE=1800
+  PR_UPDATED_AGE=1800
+  run_merge
+  assert_eq "$MERGE_RC" 0 "past the grace the dispatch judges the head, as it did ($MERGE_OUTPUT)"
+}
+
+# What the hand-started run concluded says nothing of a check another run has yet to bring.
+test_a_selection_waits_past_a_finished_dispatch_for_the_pr_s_own_run() {
+  local concl
+  for concl in failure cancelled; do
+    by_hand_fixture
+    CHECK_RUNS_SEQ=("$(check_runs_json '[{"name":"lint","conclusion":"'"$concl"'","html_url":"u"}]')"
+      "$(check_runs_json '[{"name":"lint","conclusion":"'"$concl"'","html_url":"u"},
+                           {"name":"build","conclusion":"success","html_url":"v"}]')")
+    RUNS_SEQ=("$(runs_json '[{"name":"ci","event":"workflow_dispatch","status":"completed","conclusion":"'"$concl"'"}]')")
+    run_checks --check '^build$'
+    assert_eq "$GATE_RC" 4 "a $concl dispatch does not show that no build check can appear ($GATE_OUTPUT)"
+    assert_contains "$GATE_OUTPUT" "run-creation grace" "the hold names the grace"
+    rm -f "$TEST_ROOT/CHECK_RUNS_SEQ.calls"
+    run_checks --wait=30 --check '^build$'
+    assert_eq "$GATE_RC" 0 "the PR's own build check is the selection's verdict ($GATE_OUTPUT)"
+  done
+}
+
 # Round 2 of the review of ludics-lite#38, P1: one workflow's green check says nothing about a
 # SIBLING workflow whose run is queued and has yet to create its own.
 test_green_over_a_queued_sibling_is_not_green() {
@@ -2954,6 +3006,8 @@ tests=(
   test_old_push_and_quiet_pr_is_absent
   test_an_unread_push_still_holds_on_the_pr_clock
   test_green_over_finished_runs_is_green
+  test_green_over_a_dispatch_alone_waits_for_the_pr_s_own_run
+  test_a_selection_waits_past_a_finished_dispatch_for_the_pr_s_own_run
   test_green_over_a_queued_sibling_is_not_green
   test_checkless_red_run_is_red
   test_checkless_red_run_outranks_a_green_check
