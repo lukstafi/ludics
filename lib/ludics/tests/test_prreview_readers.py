@@ -867,6 +867,7 @@ class NudgeRead(unittest.TestCase):
             ("since the verdict, over an older 👀", [review(5, HEAD, iso(150))], 400, "idle"),
             # The two have no order there, so the verdict does not approve.
             ("in the verdict's second", [review(5, HEAD, iso(200))], None, "idle"),
+            ("in it, with a fraction", [review(5, HEAD, iso(200)[:-1] + ".5Z")], None, "idle"),
             ("from before the verdict", [review(5, HEAD, iso(300))], None, "approved"),
             ("of another commit, since", [review(5, other, iso(150))], 400, "approved"),
             ("of the head, then of another", [review(5, HEAD, iso(150)), review(6, other, iso(120))], None,
@@ -956,6 +957,12 @@ class NudgeRead(unittest.TestCase):
                                           comments=[summary, comment(2, iso(at), body)],
                                           head_at=iso(500), pushed_at=pushed, created=iso(9000)))
                     self.assertEqual(got.tok, want, got.detail)
+        for edited, want in ((600, "failed"), (300, "expected")):
+            with self.subTest(edited=edited):
+                word = {**comment(2, iso(700), clean + other), "updated_at": iso(edited)}
+                got = run_state(feeds(reactions=[reaction("eyes", iso(900))], comments=[failed, word],
+                                      head_at=iso(500), created=iso(9000)))
+                self.assertEqual(got.tok, want, got.detail)
 
     def test_an_earlier_head_s_thumb_over_a_row_naming_no_commit_is_dated_by_the_arrival(self) -> None:
         """ludics#2174: only a 👍 from before the head's arrival leaves the run failed; one that may

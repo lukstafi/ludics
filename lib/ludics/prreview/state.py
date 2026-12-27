@@ -883,7 +883,9 @@ def status_state(ctx: Ctx, pr: str) -> State:
     try:
         said = [c for c in comments if login_is(c, rev) and not _is_summary(c)]
         com_at = jstr(alt(jmax([idx(c, "created_at") for c in said]), ""))
-        commented = [(jstr(alt(idx(c, "created_at"), "")), _stamps(c)) for c in said]
+        commented = [(
+            jstr(alt(idx(c, "created_at"), "")), jstr(alt(idx(c, "updated_at"), idx(c, "created_at"))), _stamps(c),
+        ) for c in said]
     except JqError:
         return unknown(mstate, "the comments feed did not parse")
 
@@ -974,7 +976,7 @@ def status_state(ctx: Ctx, pr: str) -> State:
             rev_head_at = _review_of_head_at(reviews, rev, head_sha)
         except JqError:
             return unknown(mstate, "the reviews feed did not parse for the verdict's head")
-        if not against and rev_head_at and rev_head_at >= verd_at:
+        if not against and rev_head_at and to_second(rev_head_at) >= to_second(verd_at):
             against = f"{rev} reviewed head {_short(head_sha)} at {rev_head_at}"
         if against:
             note = f"the no-findings verdict at {verd_at} is no approval, since {against}"
@@ -1062,13 +1064,13 @@ def status_state(ctx: Ctx, pr: str) -> State:
                 # An earlier head's 👍 is no word inside this head's run (ludics#2174); one that may
                 # be this head's ends the reading below, whatever the 👀. Nor is a review of another
                 # commit from before this head arrived (ludics#2193), or a comment whose every stamp
-                # names one (ludics#2232); a comment with no stamp may be about this head.
+                # names one, not edited since (ludics#2232); one with no stamp may be about this head.
                 floor = _request_floor(ctx, head)
                 spoke = newest(*(
                     at for at, sha in reviewed if sha == head_sha or not _before_arrival(at, floor)
                 ), *(
-                    at for at, shas in commented
-                    if not shas or any(map(head_sha.startswith, shas)) or not _before_arrival(at, floor)
+                    at for at, edited, shas in commented
+                    if not shas or any(map(head_sha.startswith, shas)) or not _before_arrival(edited, floor)
                 ))
                 if not (not spoke or spoke < eyes_at):
                     ended = ""
