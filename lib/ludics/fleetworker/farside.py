@@ -13,7 +13,7 @@ Every text is the shell's heredoc byte for byte, so a box runs exactly what it r
 and the comments inside them are the design notes they always were. Three parts are generated:
 LOG_LAST_RESULT's gemini handoff guard spells its regexes from THE HANDOFF GRAMMAR (handoff.py, a
 leaf module, ludics#1760), the grammar wavedrive.classify reads; SSH_REFUSED, at PREFLIGHT's head,
-its refusals from sshlog.PERMANENT (a leaf module too, ludics#2137); and HELPERS the variables of
+its refusals from sshlog.PERMANENT and sshlog.CREDENTIAL_REFUSALS (a leaf module too, ludics#2137); and HELPERS the variables of
 GIT_REPO_VARS, which fleet-worker.sh's Python entry clears on the near side (ludics#2115). What each one is, and the
 composition the near side does around it:
 
@@ -53,7 +53,7 @@ import shlex
 from collections.abc import MutableMapping
 
 from ludics.fleetworker.handoff import JQ_FENCE, JQ_FENCE_TAIL, JQ_HANDOFF_LINE
-from ludics.fleetworker.sshlog import LEVEL, PERMANENT
+from ludics.fleetworker.sshlog import CREDENTIAL_REFUSALS, LEVEL, PERMANENT
 
 # The variables by which an environment names a git repository; they outrank the directory a command
 # runs in and `git -C`, and a git hook or `git rebase --exec` exports them. GIT_CONFIG_* is not among
@@ -1114,19 +1114,32 @@ FLEET_PYTHON_CANDIDATES
 )
 
 
-# sshlog.said_of's reading (THE RECOGNISED FORM there) on the box, whose served checkout may be older
-# than sshlog.py. Args: ssh's exit, all it said. Prints ssh's refusal of the name, or returns 1.
+# sshlog's two readings of ssh's last message on the box, whose served checkout may be older than
+# sshlog.py. ssh_refused (THE RECOGNISED FORM there): given ssh's exit and all it said, prints ssh's
+# refusal of the name, or returns 1. ssh_denied (THE CREDENTIAL REFUSALS there): given all ssh said,
+# prints its refusal of a credential, or returns 1.
 SSH_REFUSED = (
-    r"""ssh_refused() {
+    r"""ssh_last() { printf '%s\n' "$1" | tr -d '\r' | grep '[^[:space:]]' | tail -n 1; }
+ssh_refused() {
   local last
   [ "$1" -eq 255 ] || return 1
-  last=$(printf '%s\n' "$2" | tr -d '\r' | grep '[^[:space:]]' | tail -n 1)
+  last=$(ssh_last "$2")
   case "$last" in
 """
     + "".join(f"    'ssh: Could not resolve hostname '*{shlex.quote(f': {why}')}) ;;\n" for why in PERMANENT)
     + r"""    *) return 1 ;;
   esac
   printf '%s' "${last#ssh: }"
+}
+ssh_denied() {
+  local last
+  last=$(ssh_last "$1")
+  case "$last" in
+"""
+    + "".join(f"    {'*'.join(map(shlex.quote, form.split('*')))}) ;;\n" for form in CREDENTIAL_REFUSALS)
+    + r"""    *) return 1 ;;
+  esac
+  printf '%s' "$last"
 }
 """
 )
@@ -1290,7 +1303,7 @@ if command -v "${FLEET_SYSTEMD_INHIBIT:-systemd-inhibit}" >/dev/null 2>&1 \
 fi
 # Cross-box reach (ludics-lite#57): a worker's brief may drive a fleet sibling over ssh for a
 # one-off leg, and on 2026-09-04 the first such leg found no credential mid-task. A refused
-# credential (permission denied, an unverifiable host key) refuses here; a sibling that does not
+# credential (ssh_denied: no key it takes, an unverifiable host key) refuses here; a sibling that does not
 # answer at all is asleep or off the network, which the wake path owns, so it is noted on the OK
 # line rather than refused - a worker whose task has no leg there must still launch. A sibling whose
 # name ssh refuses is noted apart (ludics#2137): no wake mends a name.
@@ -1308,11 +1321,9 @@ for sibling in $cross; do
   [ "$crc" -eq 0 ] && continue
   if [ "$crc" -eq 124 ]; then cross_down="$cross_down $sibling(no answer in ${cross_timeout}s)"; continue; fi
   if said=$(ssh_refused "$crc" "$err"); then cross_unnamed="$cross_unnamed $sibling(ssh: $said)"; continue; fi
-  case "$err" in
-    *"Permission denied"*|*"Host key verification failed"*)
-      note "no non-interactive ssh to $sibling from $BOX: $(printf '%s' "$err" | tail -n1 | cut -c1-100) (provision the key, ludics-lite#57)" ;;
-    *) cross_down="$cross_down $sibling" ;;
-  esac
+  if said=$(ssh_denied "$err"); then
+    note "no non-interactive ssh to $sibling from $BOX: $(printf '%s' "$said" | cut -c1-100) (provision the key, ludics-lite#57)"
+  else cross_down="$cross_down $sibling"; fi
 done
 # GitHub credential (ludics-lite#360): a worker on this box pushes and opens its PR with this
 # box's `gh` (git's credential helper here too), and on 2026-09-23 a dead keyring token surfaced
