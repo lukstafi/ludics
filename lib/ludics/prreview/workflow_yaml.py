@@ -17,14 +17,16 @@ Positive push filters (#1859), closed list for ``push_paths`` only:
 paths-ignore filters (#2234), closed list for ``workflow_filter``:
 * on: (or "on":) at column 0, the event a direct child of it and the filter a direct child of the
   event. The first child sets its level's column. Every key met at either level is plain (_IDENT),
-  and the three on the way to the list hold nothing on their own line but, for on: and the event, a
-  comment. Deeper lines are another key's value, a description's text included, and are skipped,
+  a sibling of the filter also quoted; and the three on the way to the list hold nothing on their
+  own line but, for on: and the event, a comment. Deeper lines are another key's value, a description's text included, and are skipped,
   as are the dashes of a sibling filter's list at that filter's own column.
 * The filter is a one-line flow list, or a block list whose dashes share one column, which may be
-  the filter key's own. Items are plain or single/double quoted; ``glob_ere`` says which patterns
-  are read. An unquoted leading star is an alias, not a glob, and refuses the whole filter.
-* Anything else is None, no proof: anchors, whole-list aliases, merge keys, quoted keys other than
-  "on", flow mappings. Valid mappings are assumed: a repeated key is not looked for, nor a quoted
+  the filter key's own. Items are single/double quoted, or plain ones that start with no YAML
+  indicator (_INDICATOR: an unquoted leading star is an alias, not a glob, and & an anchor); any
+  other item refuses the whole filter. ``glob_ere`` says which patterns are read.
+* Anything else is None, no proof: whole-list anchors and aliases, merge keys, a quoted event or
+  filter, flow mappings. A valid file may be refused, and its run-less head is then never called
+  ABSENT: a pattern not known may be a negation, so the others prove nothing. Valid mappings are assumed: a repeated key is not looked for, nor a quoted
   scalar whose continuation is indented less than YAML allows.
 
 Two narrow state machines over a workflow file's text, and the path-filter translation:
@@ -48,6 +50,9 @@ from dataclasses import dataclass
 
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 _IDENT_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*[ ]*:")
+_SIBLING_KEY = re.compile(r"""(["']?)""" + _IDENT.pattern + r"""\1[ ]*:""")
+# What a plain item cannot start with, or starts another node by.
+_INDICATOR = re.compile(r"""[&*!|>%@`{}\[\]#]|[-?:](?: |$)""")
 _ON_KEY = re.compile(r'(on|"on")[ ]*:')
 _FLOW = re.compile(r"\[.*\]")
 
@@ -138,7 +143,7 @@ def workflow_filter(text: str, want: str, seq: str) -> list[str] | None:
     bad = False
 
     def emit(item: str) -> bool:
-        if item.lstrip(" ").startswith("*"):
+        if _INDICATOR.match(item.strip(" ")):
             return False
         item = _unquote(item)
         if item == "":
@@ -183,7 +188,7 @@ def workflow_filter(text: str, want: str, seq: str) -> list[str] | None:
                 continue
             if kw_ind < 0:
                 kw_ind = ln.ind
-            if ln.ind < kw_ind or not _IDENT_KEY.match(ln.key):
+            if ln.ind < kw_ind or not _SIBLING_KEY.match(ln.key):
                 bad = True
                 break
             if seq_re.search(ln.key):

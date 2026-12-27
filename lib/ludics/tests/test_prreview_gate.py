@@ -286,6 +286,8 @@ class WorkflowYaml(unittest.TestCase):
             ("beside sibling keys with values below them",
              'on:\n  push:\n    branches:\n      - main\n  pull_request:   # ours\n    types:\n      - opened\n'
              '    paths-ignore: ["src/**"]\n'),
+            ("beside quoted siblings",
+             'on:\n  pull_request:\n    "branches": [main]\n    \'types\': [opened]\n    paths-ignore: ["src/**"]\n'),
             ("below a sibling whose dashes stand at its own column",
              'on:\n  pull_request:\n    branches:\n    - main\n    - v2\n    paths-ignore: ["src/**"]\n'),
             ("dashes at the key's own column", "on:\n  pull_request:\n    paths-ignore:\n    - src/**\n    types: [opened]\n"),
@@ -293,9 +295,11 @@ class WorkflowYaml(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(workflow_yaml.workflow_filter(text, "pull_request", "paths-ignore"), ["src/**"])
 
-    def test_an_unquoted_leading_star_is_an_alias_and_refuses_the_filter(self) -> None:
+    def test_a_plain_item_that_starts_with_an_indicator_refuses_the_filter(self) -> None:
         """ludics#2234: ``[*md]`` names an anchor, so no glob of it is known; quoted, it is a glob."""
-        for items in ("[*md]", '["docs/**", *md]', "[ **.md ]", '\n      - "docs/**"\n      - *md', "\n    -   **.md"):
+        for items in ("[*md]", '["docs/**", *md]', "[ **.md ]", '\n      - "docs/**"\n      - *md', "\n    -   **.md",
+                      '[&docs "docs/**"]', '\n      - &docs "docs/**"', "[!!str docs]", "\n      - !docs", "[[docs]]",
+                      "\n      - - docs", "\n      - {a: b}", "\n      - >"):
             with self.subTest(items):
                 self.assertIsNone(workflow_yaml.workflow_filter(
                     f"on:\n  pull_request:\n    paths-ignore: {items}\n", "pull_request", "paths-ignore"))
@@ -844,13 +848,25 @@ class GateLoop(unittest.TestCase):
             ("beside the PR's own run", ["workflow_dispatch", "pull_request"], f"h1\t{now}", now, "-", (0, "green")),
             ("beside a push's run", ["workflow_dispatch", "push"], f"h1\t{now}", now, "-", (0, "green")),
             ("a closed PR", ["workflow_dispatch"], deleted, now, now, (0, "green")),
+            # ludics#2234: a push to another branch says as little; the PR branch's own says it was pushed.
+            ("another branch's push", ["push v2"], f"h1\t{now}", old, "-", (4, "unjudged")),
+            ("another branch's push and a dispatch", ["push v2", "workflow_dispatch"], f"h1\t{now}", old, "-",
+             (4, "unjudged")),
+            ("another branch's push past the grace", ["push v2"], f"h1\t{old}", old, "-", (0, "green")),
+            ("the PR branch's own push", ["push topic"], f"h1\t{now}", now, "-", (0, "green")),
+            ("its own push under a newer one elsewhere", ["push topic", "push v2"], f"h1\t{now}", now, "-", (0, "green")),
+            ("another branch's push beside the PR's own run", ["push v2", "pull_request"], f"h1\t{now}", now, "-",
+             (0, "green")),
+            ("a push whose branch does not read", ["push -"], f"h1\t{now}", now, "-", (0, "green")),
+            ("another branch's push of a closed PR", ["push v2"], deleted, now, now, (0, "green")),
         ):
             gh = FakeGh()
             gh.on("pulls/7", ".updated_at", out=f"h1\t{updated}\tb1\ttopic\to/r\t{closed}")
             gh.on("pulls/7", out="h1\tb1\ttopic")
             gh.on("check-runs", out="ci\tsuccess\tu\t1\tcompleted")
             gh.on("actions/runs?head_sha=h1", out="\n".join(
-                f"2026-01-01T00:00:0{i}Z\t10{i}\t1\t{event}\tci\tcompleted\tsuccess\t{i}"
+                f"2026-01-01T00:00:0{i}Z\t10{i}\t1\t{event.split()[0]}\tci\tcompleted\tsuccess\t{i}"
+                + "".join(f"\t1\t-\t{branch}" for branch in event.split()[1:])
                 for i, event in enumerate(events, 1)))
             gh.on("activity?ref=refs/heads/topic", out=log)
             self.out.truncate(0)
