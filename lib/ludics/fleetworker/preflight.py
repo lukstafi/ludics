@@ -161,6 +161,9 @@ def runs_served(cfg: Config) -> bool:
         return False
 
 
+OWN_CHECKOUT = "the coordinator's own checkout "  # how each refusal of ``own_checkout`` begins: wavedrive.py tells one by it
+
+
 def own_checkout(cfg: Config, words: list[str]) -> str:
     """THE COORDINATOR'S CHECKOUT, for the verb and arguments ``words``: does not return where it
     refreshed the served checkout, since the command then runs again from it. Otherwise "" to go on
@@ -174,7 +177,7 @@ def own_checkout(cfg: Config, words: list[str]) -> str:
     done = run_on(cfg, box, prelude(cfg, box) + farside.FRESHNESS + farside.REFRESH, bounds, capture=True)
     said = one_line(substitution(done.out).replace("\n", "; "))
     if done.rc != 0:
-        return f"the coordinator's own checkout {shlex.quote(cfg.checkout)} is not at main, and the box was not asked: {said or f'exit {done.rc}'}"
+        return f"{OWN_CHECKOUT}{shlex.quote(cfg.checkout)} is not at main, and the box was not asked: {said or f'exit {done.rc}'}"
     aside(said)
     argv = cfg.shim_command(OWN_REFRESHED_ARG, *words)
     sys.stdout.flush()
@@ -184,7 +187,7 @@ def own_checkout(cfg: Config, words: list[str]) -> str:
     try:
         os.execv(argv[0], argv)
     except OSError as exc:
-        return f"cannot start again from the refreshed checkout: {shlex.quote(argv[0])} ({exc.strerror})"
+        return f"{OWN_CHECKOUT}{shlex.quote(cfg.checkout)} was refreshed, and the command cannot start again from it: {shlex.quote(argv[0])} ({exc.strerror})"
 
 
 def claude_probe_result(done: proc.Completed) -> str:
