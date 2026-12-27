@@ -158,11 +158,15 @@ def option_refusal(usage: str, body: str) -> None:
 def caller_isfile(path: str) -> bool:
     """Whether ``path`` is a regular file, or a symlink to one, to the shell that typed it. Under
     Git Bash that shell is asked: ``/tmp/reply.md`` is a file to it and not to a native Python, and
-    ``/Windows/win.ini`` the other way round. Elsewhere, and where that shell gives no answer, this
-    interpreter's own reading stands."""
+    ``/Windows/win.ini`` the other way round. Elsewhere, and where that shell gives no answer or
+    cannot be started (a long body, quoted for it, can outgrow Windows' command line), this
+    interpreter's own reading stands: the question never keeps a body from posting."""
     shell = os.environ.get(CALLER_SHELL, "")
     if shell:
-        done = proc.run_tool(shell, ["-c", '[ -f "$1" ]', "_", path], stdin=subprocess.DEVNULL)
+        try:
+            done = proc.run_tool(shell, ["-c", '[ -f "$1" ]', "_", path], stdin=subprocess.DEVNULL)
+        except OSError:
+            return os.path.isfile(path)
         if done.rc in (0, 1):
             return done.rc == 0
     return os.path.isfile(path)

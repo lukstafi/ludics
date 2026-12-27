@@ -202,9 +202,23 @@ class PathAsBody(unittest.TestCase):
                         rc, errs, gh = self.post(run, body)
                         self.assertEqual((rc, errs), (0, ""))
                         self.assertEqual(field(gh.calls[0], "body"), body + reply.MARKER, "as typed")
-                with mock.patch.dict(os.environ, {CALLER_SHELL: os.path.join(self.dir, "gone")}):
-                    rc, _, gh = self.post(run, native)
-                    self.assertEqual((rc, gh.calls), (2, []), "no answer: this Python's own reading")
+
+    def test_a_caller_s_shell_that_does_not_answer_keeps_no_body_from_posting(self) -> None:
+        """One shell is not there, one cannot be started (its launch raises OSError, as a command
+        line too long for Windows does): this Python's own reading stands."""
+        unstartable = os.path.join(self.dir, "unstartable")
+        with open(unstartable, "w", encoding="utf-8") as handle:
+            handle.write("#!/no/such/interpreter\n")
+        os.chmod(unstartable, 0o755)
+        for shell in (os.path.join(self.dir, "gone"), unstartable):
+            for run in (comment.run, reply.run):
+                with self.subTest(shell=shell, run=run.__module__), \
+                     mock.patch.dict(os.environ, {CALLER_SHELL: shell}):
+                    rc, errs, gh = self.post(run, "C:\\a\\b,C:\\a\\c")
+                    self.assertEqual((rc, errs), (0, ""))
+                    self.assertEqual(field(gh.calls[0], "body"), "C:\\a\\b,C:\\a\\c" + reply.MARKER)
+                    rc, _, gh = self.post(run, "reply.md")
+                    self.assertEqual((rc, gh.calls), (2, []))
 
     def test_several_lines_post_whatever_they_name(self) -> None:
         try:
