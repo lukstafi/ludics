@@ -767,7 +767,7 @@ tmux_restart_advice() {
 # box meets the same lock whatever its ISSUE_WAVE_STATE (per coordinator; OCANNL's sweep may run
 # under another), which a lock under that state directory did not give (PR #379 review). Sets repo
 # and plock and arms the release; prints the refusal and returns 1 on timeout, 2 with no checkout.
-FRESHNESS = r"""# preflight_lock_wait <fetch> <probe> <gh> <cross-box> <siblings>: the seconds to wait for the lock where
+FRESHNESS = WHOLE_STATUS + r"""# preflight_lock_wait <fetch> <probe> <gh> <cross-box> <siblings>: the seconds to wait for the lock where
 # its holder may be a preflight. It covers everything one may legitimately spend: the fetch, the live probe, one
 # cross-box timeout per sibling, since the reach probes run serially under this lock, and every
 # bounded gh call: gh's stored token, the probe (3) and the tmux server's probe (3).
@@ -816,7 +816,7 @@ remove_ignored_bytecode_cache() (
   ) && rmdir -- __pycache__
 )
 skills_freshness() {
-  local prior="$refuse" frc served statusz hidden entry st path from branch
+  local prior="$refuse" frc served statusz why verb hidden entry st path from branch
   repo=$(expand_tilde "$SKILLS_REPO")
   git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || return 2
   before=$(git -C "$repo" rev-parse HEAD 2>/dev/null)
@@ -831,9 +831,10 @@ skills_freshness() {
   # still classified by its directory rather than falling through as "outside the served tree".
   served=0; other=""
   statusz=$(mktemp "${TMPDIR:-/tmp}/fw-status.XXXXXX")
-  if ! git -C "$repo" status --porcelain -z --untracked-files=all --ignored=matching > "$statusz" 2>/dev/null; then
-    rm -f "$statusz"; note "git status failed in $repo (cannot scan the served tree)"; statusz=/dev/null
-  fi
+  why=$({ whole_status -C "$repo" status --porcelain -z --untracked-files=all --ignored=matching > "$statusz"; } 2>&1) || {
+    if [ "$?" = 2 ]; then verb=warned; else verb=failed; fi
+    rm -f "$statusz"; note "git status $verb in $repo (cannot scan the served tree: $why)"; statusz=/dev/null
+  }
   # Index-hidden entries (skip-worktree / assume-unchanged) never show in status: refuse them
   # under the served tree outright, since the symlinks serve the working-tree bytes.
   hidden=$(git -C "$repo" ls-files -v 2>/dev/null | grep -c '^[Sh]' || true)

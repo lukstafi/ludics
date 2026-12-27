@@ -297,7 +297,12 @@ def run(args: list[str]) -> int:
     here = owed.commit("HEAD")
     if here != sha:
         cli.exit_with(2, f"this checkout is at {here} and the head of {pr} is {sha}: run it in a checkout of that head")
-    if owed.git("status", "--porcelain", "--untracked-files=no"):
+    status = proc.run_tool("git", ["status", "--porcelain", "--untracked-files=no"])
+    if status.rc or status.stderr.strip():
+        # Of a directory it cannot open git lists no change, and exits 0 (ludics#2235).
+        why = next(iter(status.stderr.strip().splitlines()), f"exit {status.rc}")
+        cli.exit_with(2, f"git did not read the whole of this checkout ({why}), so it may have uncommitted changes")
+    if status.stdout:
         cli.exit_with(2, "this checkout has uncommitted changes, so what it owes is not the head's: commit them first")
     tree = Tree(os.getcwd())
     head = plan_at(sha)
