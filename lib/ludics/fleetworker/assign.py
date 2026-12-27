@@ -177,7 +177,7 @@ whole run bounded by FLEET_CROSS_TIMEOUT (20 s). Its boundary, what it reads: th
 names it (an exact ssh alias, so another OS of the same machine answering does not count), ssh's
 exit status, and of its stderr only its last line, ssh's terminal diagnostic (its log level set, so a user's
 adds nothing after it), matched whole against sshlog.py's closed form of a refused name (``said_of``) and
-the two credential refusals (``CREDENTIAL_REFUSALS``: a line ending ``: Permission denied (<methods>).``,
+its two credential refusals (THE CREDENTIAL REFUSALS there: a line ending ``: Permission denied (<methods>).``,
 the identity and methods opaque, and
 ``Host key verification failed.``); an earlier line, a local identity-file warning, is not read, and
 ``connect to host ...: Permission denied`` is a connection failure, not a credential refusal.
@@ -515,7 +515,7 @@ from datetime import datetime
 from typing import Any, assert_never, cast
 
 from ludics import cli, proc
-from ludics.fleetworker import batchlog, cotenants, execution, inputs, leg, placement, revision as revisions, runtimes, slot
+from ludics.fleetworker import batchlog, cotenants, execution, inputs, leg, placement, revision as revisions, runtimes, slot, sshlog
 from ludics.fleetworker.board import record_placement
 from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_cpu_on_tokens, box_gpu_tokens, in_roster
 from ludics.fleetworker.handoff import REQUEST_CLOSE as CLOSE, REQUEST_OPEN as OPEN  # THE HANDOFF GRAMMAR's request block
@@ -1150,12 +1150,6 @@ def unstick(cfg: Config, box: str, name: str, message: str) -> Done:
 
 Step = Callable[[Config, Sequence[str], dict[str, Any]], StepResult]
 Unstick = Callable[[Config, str, str, str], Done]
-# The preflight's two credential refusals, as ssh's terminal diagnostic spells them, whole lines: an
-# authentication refusal (``<user>@<host>: Permission denied (publickey).``) and a host-key refusal.
-# Anything else -- ``ssh: connect to host ... : Permission denied`` from a local firewall included --
-# is no credential refusal.
-# The identity and the method list are opaque (a login name may hold a space, the list may be empty).
-CREDENTIAL_REFUSALS = (re.compile(r".*: Permission denied \(.*\)\."), re.compile(r"Host key verification failed\."))
 
 
 def window_refusal(request: str, answer: StepResult, deadline: int) -> dict[str, Any] | None:
@@ -1207,7 +1201,9 @@ def ssh_word(rc: int, stderr: str) -> tuple[str, str]:
     said = stderr.strip().splitlines()
     last = said[-1].strip() if said else f"ssh exit {rc}"
     # The whole terminal line is classified (never an earlier warning, never a cut), then cut for display.
-    if any(form.fullmatch(last) for form in CREDENTIAL_REFUSALS):
+    # Through the module, not a name imported from it: a `wave review` that began before sshlog had this
+    # name imports this module late, for `github`, and must still find every name the import asks for.
+    if sshlog.credential_refusal(last):
         return "unprobed", f"no non-interactive ssh to it from here: {last[:200]}"
     if refused := said_of(rc, stderr)["unresolved"]:
         return "unresolved", f"ssh: {refused}; {ADVICE}"
@@ -2213,6 +2209,8 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                 return open_rows(github(cfg), base_fields["repository"], others) if others else {}
             except cli.Exit as exc:  # a SHIP_PR_* setting it refuses, or gh refusing the call
                 return exc.message or f"exit {exc.rc}"
+            except OSError as exc:  # gh could not be started: a fork refused for want of processes or memory
+                return f"gh could not be started: {exc.strerror}"
 
         refused: list[str] = []
         warnings.clear()

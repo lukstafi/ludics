@@ -2681,6 +2681,24 @@ class InputDrift(AssignHarness):
         rc, _, err = self.ask(self.request("run"))
         self.assertEqual((rc, note + " (no branch could be read off" in err), (0, True), err)
 
+    def test_a_gh_that_cannot_be_started_is_a_note_and_the_assignment_goes_on(self) -> None:
+        """ludics#2180: the count is advice, so the OSError of its one gh call ends nothing."""
+        self.prepared("w/2")
+        self.session.side_effect = self.adapter
+        started, asked = assign.proc.run_tool, list[str]()
+
+        def run_tool(name: str, args: Sequence[str], **more: Any) -> Any:
+            if name != "gh":
+                return started(name, args, **more)
+            asked.append(name)
+            raise BlockingIOError(errno.EAGAIN, os.strerror(errno.EAGAIN))
+
+        with mock.patch.object(assign.proc, "run_tool", side_effect=run_tool):
+            rc, _, err = self.ask(self.request("run"))
+        self.assertEqual((rc, asked, len(self.payloads)), (0, ["gh"], 1), err)
+        self.assertIn("ASSIGN NOTE m: the wave's open PRs were not counted against its declared inputs (gh could not be"
+                      f" started: {os.strerror(errno.EAGAIN)}); it is asked all the same", err)
+
     def test_settings_only_covers_the_combined_declaration_and_is_fixed(self) -> None:
         self.base = self.write("base.json", json.dumps({**BASE, "branch": "topic", "inputs": ["src/"]}))
         asked = {**self.request("run"), "settings_only": True}

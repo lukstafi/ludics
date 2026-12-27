@@ -22,7 +22,7 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics.fleetworker import __main__ as fleet_main
-from ludics.fleetworker import board, boardstore, execution, farside, leg, registry, tiprun
+from ludics.fleetworker import assign, board, boardstore, execution, farside, leg, registry, tiprun
 from ludics.fleetworker.config import REGISTRY_PIN, Config, load_config, pin_refusal, registry_pin
 from ludics.fleetworker import sshlog, transport
 from ludics.fleetworker.transport import (
@@ -530,6 +530,25 @@ esac
                                      capture_output=True, text=True, check=False)
                 refused = sshlog.said_of(rc, log)["unresolved"]
                 self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0 if refused else 1, refused, ""))
+
+    def test_the_preflight_and_assign_read_the_same_credential_refusals(self) -> None:
+        """ludics#2180: one list, ssh's last message alone, whole."""
+        key, host_key = "me@a.b: Permission denied (publickey).", "Host key verification failed."
+        down = "ssh: connect to host a.b port 22: Operation timed out"
+        load = 'Load key "/k": Permission denied\n'
+        for log, denied in (
+            (key, True), (f"{load}{key}\r\n", True), ("Jane Doe@a.b: Permission denied ().\n\n", True),
+            (host_key, True), (f"Host key for a.b has changed and you have requested strict checking.\r\n{host_key}\r\n", True),
+            ("ssh: connect to host a.b port 22: Permission denied", False), (f"{load}{down}", False), (load, False),
+            ("me@jump: Permission denied (publickey).\nConnection closed by UNKNOWN port 65535", False),
+            (f"{host_key} x", False), (f"x {host_key}", False), (f"{key} x", False), ("", False),
+        ):
+            with self.subTest(log=log):
+                ran = subprocess.run(["bash", "-c", f'set -uo pipefail\n{farside.SSH_REFUSED}ssh_denied "$@"', "_", log],
+                                     capture_output=True, text=True, check=False)
+                last = log.rstrip().rpartition("\n")[2]
+                self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, last, "") if denied else (1, "", ""))
+                self.assertEqual(assign.ssh_word(255, log)[0], "unprobed" if denied else "asleep")
 
     def test_a_large_log_is_read_at_its_end(self) -> None:
         log = sshlog.SshLog(["ssh", "h"])

@@ -1279,6 +1279,7 @@ shift
 # client's death leaves it running (ludics-lite#767).
 # SHIM_SSH_DROPS=<shell test>: a far side there for which it holds does its work, and then the connection
 # is lost, as ssh's log says (the test may set another line, `lost`): exit 255 (ludics#1528).
+# SHIM_SSH_FAILS=<host>: the reach probe's ssh to it writes SHIM_SSH_SAYS on stderr and exits 255.
 # SHIM_SSH_UNRESOLVED=<host>: ssh refuses that name before connecting, as it does a name no resolver
 # knows (ludics#1528), in its own log (-E); SHIM_SSH_UNRESOLVED_FOR=<word> only for a far side given that word.
 if [ "$host" = "${SHIM_SSH_UNRESOLVED:-}" ]; then
@@ -1304,6 +1305,7 @@ fi
 [ "$host" = "${SHIM_SSH_HANG:-}" ] && sleep 30
 [ "$host" = "${SHIM_SSH_SLURP:-}" ] && cat > /dev/null
 [ "$host" = "${SHIM_SSH_DENY:-}" ] && { echo "$host: Permission denied (publickey)." >&2; exit 255; }
+[ "$host" = "${SHIM_SSH_FAILS:-}" ] && { printf '%s\n' "${SHIM_SSH_SAYS:-}" >&2; exit 255; }
 [ "$host" = "${SHIM_SSH_DOWN:-}" ] && { echo "ssh: connect to host $host port 22: Connection timed out" >&2; exit 255; }
 [ -n "${SHIM_SSH_DOWN_FILE:-}" ] && [ -f "$SHIM_SSH_DOWN_FILE" ] && [ "$host" = "$(cat "$SHIM_SSH_DOWN_FILE")" ] &&
   { echo "ssh: connect to host $host port 22: Connection timed out" >&2; exit 255; }
@@ -2241,6 +2243,17 @@ rm -f "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
 expect "a stalling skills fetch is bounded and refused" 1 "git fetch in .* timed out after 2s" -- env SHIM_GIT_HANG_FETCH=1 FLEET_FETCH_TIMEOUT=2 "$FW" preflight testbox --no-probe
 # Cross-box reach (ludics-lite#57): a missing credential refuses, a box that is down is noted.
 expect "a sibling refusing the key refuses the preflight" 1 "no non-interactive ssh to otherbox from testbox: .*Permission denied" -- env FLEET_BOXES="testbox otherbox" SHIM_SSH_DENY=otherbox "$FW" preflight testbox --no-probe
+# ludics#2180: only ssh's last line, whole, is a refused credential, as `execution assign` reads it.
+SAYS=(env FLEET_BOXES="testbox otherbox" SHIM_SSH_FAILS=otherbox)
+loadkey='Load key "/k": Permission denied'
+expect "a sibling whose host key does not verify refuses the preflight" 1 "no non-interactive ssh to otherbox from testbox: Host key verification failed\. (provision the key" -- \
+  "${SAYS[@]}" SHIM_SSH_SAYS="Host key for otherbox has changed and you have requested strict checking."$'\n'"Host key verification failed." "$FW" preflight testbox --no-probe
+expect "a sibling refusing the key after a Load key warning refuses the preflight" 1 "no non-interactive ssh to otherbox from testbox: me@otherbox: Permission denied (publickey)\. (provision the key" -- \
+  "${SAYS[@]}" SHIM_SSH_SAYS="$loadkey"$'\n'"me@otherbox: Permission denied (publickey)." "$FW" preflight testbox --no-probe
+expect "a sibling a local firewall keeps us from is noted, not refused as a missing key" 0 "PREFLIGHT OK.*cross-box unreachable, asleep or off the network: otherbox" -- \
+  "${SAYS[@]}" SHIM_SSH_SAYS="ssh: connect to host otherbox port 22: Permission denied" "$FW" preflight testbox --no-probe
+expect "a sibling that does not answer after a Load key warning is noted, not refused" 0 "PREFLIGHT OK.*cross-box unreachable, asleep or off the network: otherbox" -- \
+  "${SAYS[@]}" SHIM_SSH_SAYS="$loadkey"$'\n'"ssh: connect to host otherbox port 22: Connection timed out" "$FW" preflight testbox --no-probe
 expect "a sibling that does not answer is noted on the OK line" 0 "PREFLIGHT OK.*cross-box unreachable, asleep or off the network: otherbox" -- env FLEET_BOXES="testbox otherbox" SHIM_SSH_DOWN=otherbox "$FW" preflight testbox --no-probe
 # ludics#2137: a name ssh refuses is noted apart from a box that does not answer, which a wake may mend.
 expect "a sibling whose name ssh refuses is noted as a name to check, not as asleep" 0 "PREFLIGHT OK testbox skills=[0-9a-f]* (cross-box unresolved, check the name, its ssh config entry and the name resolution on testbox: otherbox(ssh: Could not resolve hostname otherbox: nodename nor servname provided, or not known))$" -- \

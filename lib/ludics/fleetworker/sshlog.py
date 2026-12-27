@@ -30,6 +30,13 @@ connection to the box, and not that the box is up. A caller therefore keeps exit
 about an unknown outcome (``Done.unreachable`` holds for both), and changes the word, UNRESOLVED for
 UNREACHABLE, and the advice: waking a box, or asking it again, mends no name.
 
+THE CREDENTIAL REFUSALS (closed): CREDENTIAL_REFUSALS, for the two probes that ask only whether a box lets
+us in, ``execution assign``'s and the preflight's of its siblings (ludics#2180). Read off ssh's last
+message alone, whole: the server took no key, or its host key is not the one known. Everything else is
+no credential's fault, ``ssh: connect to host ... port 22: Permission denied`` from a local firewall
+included; an earlier ``Load key ...: Permission denied`` is not read, and neither is a jump host's
+refusal, which "Connection closed by UNKNOWN port 65535" follows.
+
 PAST THE NAME (``Done.past_name``), what ``workers.attach`` retries a refusal on, is the log's own word
 that this ssh had an address: a line of _PAST_NAME. No such line is no evidence, not a failed lookup.
 
@@ -70,6 +77,12 @@ PERMANENT = (
 )
 _REFUSAL = re.compile(r"ssh: (?P<said>Could not resolve hostname .*: (?:" + "|".join(map(re.escape, PERMANENT)) + "))")
 
+# Shell-pattern spelling, `*` its one special character, since the preflight's far side matches these too
+# (farside.SSH_REFUSED). The identity and the method list are opaque: a login name may hold a space, and
+# the list may be empty.
+CREDENTIAL_REFUSALS = ("*: Permission denied (*).", "Host key verification failed.")
+_CREDENTIAL = re.compile("|".join(".*".join(map(re.escape, form.split("*"))) for form in CREDENTIAL_REFUSALS))
+
 ADVICE = "check the name, its ssh config entry and this host's name resolution"
 
 # After the address is known: a connection that failed or was lost. A jump host's failure reads
@@ -94,6 +107,11 @@ def said_of(rc: int, log: str) -> Said:
     lines = _lines(log) if rc == SSH_FAILED else []
     found = _REFUSAL.fullmatch(lines[-1]) if lines else None
     return Said(unresolved=found["said"] if found else "", past_name=any(map(_PAST_NAME.fullmatch, lines)))
+
+
+def credential_refusal(last: str) -> bool:
+    """Whether ``last``, ssh's last message, is one of THE CREDENTIAL REFUSALS."""
+    return _CREDENTIAL.fullmatch(last) is not None
 
 
 def _say(reason: str) -> None:
