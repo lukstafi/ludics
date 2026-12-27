@@ -207,7 +207,7 @@ class Far(Fixture):
             (lambda wt, mark: (mark.parent / "index.lock").touch(), "a Git operation is under way"),
             (commit, "is on no branch of origin")]
         if os.geteuid() != 0:  # root opens every directory
-            cases.append((shut, "cannot look through all of it for a git repository of its own (find exit 1)"))
+            cases.append((shut, "cannot read its status (git exit 0: warning: could not open directory 'shut/'"))
         for n, (change, why) in enumerate(cases):
             with self.subTest(why=why):
                 wt, mark = self.left(f"w{n}", build=False)
@@ -339,11 +339,33 @@ class Far(Fixture):
                 self.kept_for_its_repository(wt, at, "**/_build", observed=head)
 
     @unittest.skipIf(os.geteuid() == 0, "root opens every directory")
-    def test_a_directory_the_walk_cannot_read_keeps_the_worktree(self) -> None:
+    def test_a_directory_git_cannot_open_keeps_the_worktree_whole(self) -> None:
+        """ludics#2191: the second is in a directory the walk leaves out, where nothing else stops the removal,
+        which deletes what it can open and then fails."""
+        for n, (at, why) in enumerate((("shut", "cannot read its status"), ("_build/shut", "cannot list its ignored paths"))):
+            with self.subTest(at=at):
+                wt = self.worktree(f"w{n}")
+                shut = wt / at
+                shut.mkdir()
+                (shut / "only-copy").write_text("x\n")
+                shut.chmod(0)
+                try:
+                    said = self.close(wt, "_build")
+                finally:
+                    shut.chmod(0o700)
+                self.assertEqual(said, ("KEPT", f"{why} (git exit 0: warning: could not open directory '{at}/': Permission denied)"))
+                self.assertTrue((wt / ".gitignore").exists() and (wt / "_build" / "default" / "o").exists())
+                (shut / "only-copy").unlink()
+                shut.rmdir()
+                self.assertEqual(self.close(wt, "_build")[0], "REMOVED")
+
+    def test_a_walk_that_fails_keeps_the_worktree(self) -> None:
+        shim = self.tmp / "bin"
+        shim.mkdir()
+        (shim / "find").write_text("#!/bin/sh\nexit 1\n")
+        (shim / "find").chmod(0o755)
         wt = self.worktree("w")
-        (wt / "shut").mkdir(mode=0)
-        self.addCleanup((wt / "shut").chmod, 0o700)
-        self.assertEqual(self.close(wt, "_build"),
+        self.assertEqual(self.close(wt, "_build", env={"PATH": f"{shim}:{os.environ['PATH']}"}),
                          ("KEPT", "cannot look through all of it for a git repository of its own (find exit 1)"))
         self.assertTrue((wt / "_build" / "default" / "o").exists())
 
@@ -522,7 +544,7 @@ class Far(Fixture):
         wt = self.worktree("w")
         (wt / "run.log").write_text("the only copy\n")
         verdict, why = self.close(wt, "_build", env={"PATH": f"{shim}:{os.environ['PATH']}"})
-        self.assertEqual((verdict, why), ("KEPT", "cannot list its ignored paths (git status exit 128)"))
+        self.assertEqual((verdict, why), ("KEPT", "cannot list its ignored paths (git exit 128: )"))
         self.assertTrue((wt / "run.log").exists())
 
     def test_a_git_operation_under_way_keeps_it_autostash_and_all(self) -> None:

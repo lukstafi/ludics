@@ -107,11 +107,13 @@ class Gate(unittest.TestCase):
         self.assertEqual(out.notes, ())
         return [hold.record["request_id"] for hold in out.holds]
 
-    def test_remotes_git_does_not_list_are_a_note_that_says_so(self) -> None:
-        with failing_git(r"^remote\..*\.url$"):
-            out = self.check(record(sha=self.run_at))
-        self.assertEqual((out.holds, out.notes), ((), (
-            f"git could not list the remotes of {self.repo.clone} (timed out); not checked against r1",)))
+    def test_a_clone_git_does_not_name_is_a_note_that_says_so(self) -> None:
+        for words, says in ((r"^remote\..*\.url$", "list the remotes of {}"), ("--show-toplevel", "say which checkout {} is in")):
+            with self.subTest(says=says):
+                with failing_git(words):
+                    out = self.check(record(sha=self.run_at))
+                self.assertEqual((out.holds, out.notes), ((), (
+                    f"git could not {says.format(self.repo.clone)} (timed out); not checked against r1",)))
 
     def test_no_run_reads_nothing(self) -> None:
         self.assertEqual(self.check(record(state="concluded")), a.Checked())

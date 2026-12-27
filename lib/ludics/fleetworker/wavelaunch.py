@@ -154,6 +154,7 @@ from ludics import cli
 from ludics.fleetworker.board import placements_field
 from ludics.fleetworker.boardstore import LAUNCH_ID
 from ludics.fleetworker.config import Config
+from ludics.fleetworker.farside import WHOLE_STATUS
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS
 from ludics.fleetworker.outputs import resolve_outputs
@@ -165,11 +166,12 @@ from ludics.fleetworker.waveprep import READY, Rivalry, Stop, check_rivals, task
 from ludics.fleetworker.workers import LAUNCH_OUTCOMES, read_launch_status, read_status_file, write_status_file
 
 # Far side of step 3's read, after the prelude. Arg: the worktree path. Prints `worktree=absent`, or
-# `worktree=<HEAD or unreadable> dirty=<count of git status --porcelain entries, or unreadable>`.
-WORKTREE_STATE = r"""wt="$1"
+# `worktree=<HEAD or unreadable> dirty=<count of git status --porcelain entries, or unreadable>`: a count git
+# did not read whole is unreadable (WHOLE_STATUS), so a launch never reuses such a tree as a clean one.
+WORKTREE_STATE = WHOLE_STATUS + r"""wt="$1"
 if [ ! -e "$wt" ] && [ ! -L "$wt" ]; then printf 'worktree=absent\n'; exit 0; fi
 head=$(git -C "$wt" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null) || head=unreadable
-if left=$(git --no-optional-locks -C "$wt" status --porcelain 2>/dev/null); then dirty=$(printf '%s' "$left" | grep -c '')
+if left=$(whole_status --no-optional-locks -C "$wt" status --porcelain 2>/dev/null); then dirty=$(printf '%s' "$left" | grep -c '')
 else dirty=unreadable; fi
 printf 'worktree=%s dirty=%s\n' "$head" "$dirty"
 """

@@ -371,6 +371,7 @@ from ludics import bgrun, cli, integrationlegs, proc
 from ludics.fleetworker.config import Config, fetch_timeout_s
 from ludics.fleetworker import gate, lease, revision
 from ludics.fleetworker.execution import field, gh_timeout, listing, pending_windows, record_of, records_of, same_checkout
+from ludics.fleetworker.farside import WHOLE_STATUS
 from ludics.fleetworker.identity import die, my_token
 from ludics.fleetworker.leg import BASE, FLOOR, PIN, WORKTREE, disk_claims, min_free_gib
 from ludics.fleetworker.preflight import refresh_box
@@ -420,7 +421,7 @@ HALT_TEST = re.compile(r"(?<![^\s(,;])test=([A-Za-z0-9_@./+-]+)")
 # credit branch, tested sha and request (empty when inapplicable), this run's request id, then the command. Prints `base=` (THE BASE's words), `dir=` and `slot=held|ended|unsettled`
 # (and `said=`: for ended the log's first line, for unsettled bg-run.sh wait's), or one
 # TIP-RUN REFUSED line, exit 1, when nothing was started.
-FAR = PIN + WORKTREE + FLOOR + BASE + r"""co="$1" sha="$2" runs="$3" fw="$4" kind="$5" settle="$6" backend="$7" min_free="$8" base="$9" base_how="${10}" fetch_timeout="${11}" reserved="${12}" credit_branch="${13}" tested="${14}" tested_run="${15}" request="${16}"; shift 16
+FAR = WHOLE_STATUS + PIN + WORKTREE + FLOOR + BASE + r"""co="$1" sha="$2" runs="$3" fw="$4" kind="$5" settle="$6" backend="$7" min_free="$8" base="$9" base_how="${10}" fetch_timeout="${11}" reserved="${12}" credit_branch="${13}" tested="${14}" tested_run="${15}" request="${16}"; shift 16
 refuse() { printf '%s\n' "TIP-RUN REFUSED: $*"; exit 1; }
 [ -n "$runs" ] || runs="$(expand_tilde "$STATE")/tip-runs"
 [ -n "$fw" ] || fw="$(expand_tilde "$SKILLS_REPO")/issue-wave/scripts/fleet-worker.sh"
@@ -428,8 +429,17 @@ refuse() { printf '%s\n' "TIP-RUN REFUSED: $*"; exit 1; }
 cd "$co" 2>/dev/null || refuse "no checkout $co on $BOX"
 # A local replacement must not change the checkout, the pin rule or the diff the hook sees.
 if [ -n "$credit_branch" ]; then export GIT_NO_REPLACE_OBJECTS=1; fi
-dirty=$(git status --porcelain </dev/null 2>/dev/null) || refuse "$co on $BOX is not a git checkout"
-[ -z "$dirty" ] || refuse "$co on $BOX has uncommitted changes ($(printf '%s\n' "$dirty" | grep -c '') path(s)): a run over them verifies nothing, and they are not this run's to discard"
+# clean: 0 when git read the whole checkout and lists no change, else $unclean saying which it was. A path
+# git could not read may be a change, and a run over one verifies nothing (ludics#2191).
+clean() {
+  local left rc=0 nl=$'\n'
+  left=$(whole_status status --porcelain </dev/null 2>&1) || rc=$?
+  if [ "$rc" != 0 ]; then unclean="has a status git cannot read whole (${left##*"$nl"})"  # whole_status's own line comes last
+  elif [ -n "$left" ]; then unclean="has uncommitted changes ($(printf '%s\n' "$left" | grep -c '') path(s))"
+  else return 0; fi
+  return 1
+}
+clean || refuse "$co on $BOX $unclean: a run over uncommitted changes verifies nothing, and they are not this run's to discard"
 # An explicit site floor precedes the fetch; the project floor needs the tested commit.
 pin_writes=""
 check_floor() {
@@ -480,13 +490,13 @@ fi
 git -c advice.detachedHead=false checkout -q --detach "$sha" </dev/null 2>/dev/null || refuse "cannot check out $sha in $co on $BOX"
 head=$(git rev-parse HEAD 2>/dev/null)
 [ "$head" = "$sha" ] || refuse "HEAD of $co on $BOX is $head after checking out $sha"
-[ -z "$(git status --porcelain </dev/null 2>/dev/null)" ] || refuse "$co on $BOX is not clean after checking out $sha"
+clean || refuse "$co on $BOX $unclean after checking out $sha"
 unset FLEET_SLOT_HELD FLEET_MEASUREMENT_HELD
 if [ -n "$credit_branch" ] && [ -x .github/fleet-loop-credit ]; then
   answer=$("$(dirname "$fw")/../../scripts/py" -m ludics.fleetworker.loopcredit \
       "$sha" "$credit_branch" "$backend" "$tested" "$tested_run" "$@" </dev/null) || answer=""
   head=$(git rev-parse HEAD </dev/null) && [ "$head" = "$sha" ] || refuse "HEAD changed during the credit query"
-  dirty=$(git status --porcelain </dev/null) && [ -z "$dirty" ] || refuse "unclean checkout after the credit query"
+  clean || refuse "$co on $BOX $unclean after the credit query"
   if [ -n "$answer" ]; then printf 'credit=%s\n' "$answer"; exit 0; fi
 fi
 # Whose slot this is (batchlog.py, LEG_ENV): the command is the run itself, so no file marks its start.

@@ -1483,6 +1483,34 @@ test_concurrent_master_edit_refusal() {
   echo "PASS: concurrent master edit is refused without data loss"
 }
 
+# ludics#2191: git warned as the owner's locked recheck read it, so what it holds is unknown. The ref
+# and the files have moved by then, so the refusal leaves the owner's index at them too.
+test_warned_master_recheck_refusal() {
+  local fake_bin real_git log
+  setup_case warned-master-recheck merge other
+  fake_bin="$TEST_ROOT/warned-master-recheck-bin"
+  real_git=$(command -v git)
+  log="$TEST_ROOT/warned-master-recheck.log"
+  mkdir -p "$fake_bin"
+  printf '%s\n' \
+    '#!/usr/bin/env bash' \
+    'if [ "$3" = status ] && [ -n "${GIT_INDEX_FILE:-}" ]; then echo "warning: could not open directory" >&2; fi' \
+    'exec "$REAL_GIT" "$@"' >"$fake_bin/git"
+  chmod +x "$fake_bin/git"
+
+  if PATH="$fake_bin:$PATH" REAL_GIT="$real_git" "$HELPER" "$CASE_MAIN" "$CASE_SESSION" topic >"$log" 2>&1; then
+    fail "a master owner git did not read whole passed its locked recheck"
+  fi
+  grep -q 'could not recheck the locked master owner' "$log" ||
+    fail "a warned recheck must be named: $(cat "$log")"
+  assert_eq "$(git -C "$CASE_MASTER_OWNER" rev-parse HEAD)" \
+    "$(git -C "$CASE_MAIN" rev-parse refs/remotes/origin/master)" "the master owner's ref had moved"
+  assert_eq "$(git -C "$CASE_MASTER_OWNER" status --porcelain)" "" \
+    "the refused master owner must stand clean at its moved ref"
+  assert_topic_preserved
+  echo "PASS: a warned master recheck is refused with the owner consistent"
+}
+
 test_concurrent_ignored_master_collision() {
   local fake_bin real_git log collision remote_master
   setup_case concurrent-ignored-master-collision merge other
@@ -6093,6 +6121,7 @@ TESTS=(
   test_master_reservation
   test_unowned_master_reservation
   test_concurrent_master_edit_refusal
+  test_warned_master_recheck_refusal
   test_concurrent_ignored_master_collision
   test_preexisting_ignored_master_data
   test_master_owner_untracked_data_passes

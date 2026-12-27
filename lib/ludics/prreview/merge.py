@@ -1981,7 +1981,7 @@ class Merge:
 
     def check_checkout(self) -> None:
         """``-C <dir>`` read before anything else (ludics-lite#730): a directory inside a git checkout
-        with a remote naming the PR's repository, or exit 2 (3 where git does not list its remotes) -- so a
+        with a remote naming the PR's repository, or exit 2 (3 where git does not say) -- so a
         --wait never ends on it. Whether
         the build needs a FULL clone is the build's to say, since only a config asks for one."""
         path = self.opts.checkout

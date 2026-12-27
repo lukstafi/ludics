@@ -93,6 +93,7 @@ from typing import Any, cast
 from ludics import bgrun, cli, proc
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT, placement_part, placements_of, unconfirmed_of
+from ludics.fleetworker.farside import WHOLE_STATUS
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.sshlog import no_answer, not_reached
 from ludics.fleetworker.transport import (
@@ -204,14 +205,14 @@ if [ -f "$f" ] && [ -r "$f" ]; then cat -- "$f"; else printf '%s\n' "no readable
 """
 
 # Far side, on agent_host: the worktree's facts, one key=value line each.
-WORKTREE = r"""
+WORKTREE = WHOLE_STATUS + r"""
 wt=$(expand_tilde "$1")
 [ -d "$wt" ] || { printf 'gone=%s\n' "$wt"; exit 0; }
 head=$(git -C "$wt" rev-parse --verify -q HEAD 2>/dev/null) || { printf 'nogit=%s\n' "$wt"; exit 0; }
 branch=$(git -C "$wt" symbolic-ref -q --short HEAD 2>/dev/null) || branch=
 # Read-only: no optional lock (no index refresh written under a live worker), and a status that
-# fails is unreadable, never clean.
-if left=$(git --no-optional-locks -C "$wt" status --porcelain 2>/dev/null); then
+# fails, or did not read the whole tree, is unreadable, never clean.
+if left=$(whole_status --no-optional-locks -C "$wt" status --porcelain 2>/dev/null); then
   if [ -z "$left" ]; then dirty=0; else dirty=$(printf '%s\n' "$left" | grep -c ''); fi
 else
   dirty=unreadable
@@ -382,7 +383,7 @@ def worktree_lines(cfg: Config, keys: dict[str, str]) -> list[str]:
         return [f"- {wt} on {host} is no git checkout"]
     branch = facts.get("branch", "") or "(detached HEAD)"
     dirty = facts.get("dirty", "unreadable")
-    count = "uncommitted paths unreadable (git status failed)" if dirty == "unreadable" else f"{dirty} uncommitted path(s)"
+    count = "uncommitted paths unreadable (git status failed or warned)" if dirty == "unreadable" else f"{dirty} uncommitted path(s)"
     lines = [f"- on {host}: HEAD {facts.get('head', '?')}, branch {branch}, {count}"]
     if "branch" in keys and facts.get("branch", "") != keys["branch"]:
         lines.append(f"- CONFLICT: the row says branch {keys['branch']}, the worktree is on {branch}")

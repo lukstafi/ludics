@@ -1145,21 +1145,22 @@ def _remote_matches(url: str, repo: str) -> bool:
     return len(parts) >= 2 and "/".join(parts[-2:]).lower() == repo.lower()
 
 
-class RemotesUnread(cli.Exit):
-    """git did not list a checkout's remotes, which is no answer that none names the repository
-    (ludics#2104). Uncaught it is exit 3; a caller that goes on without the clone catches it."""
+class CloneUnread(cli.Exit):
+    """git did not say which checkout a directory is in, or list a checkout's remotes, which is no answer
+    that there is none, or that none names the repository (ludics#2104, #2191). Uncaught it is exit 3; a
+    caller that goes on without the clone catches it."""
 
-    def __init__(self, root: str, done: proc.Completed) -> None:
-        super().__init__(3, f"git could not list the remotes of {shlex.quote(root)} ({_first_line(done)}).")
+    def __init__(self, what: str, done: proc.Completed) -> None:
+        super().__init__(3, f"git could not {what} ({_first_line(done)}).")
 
 
 def remotes_of(root: str, repo: str, hooks: str | None = None) -> list[tuple[str, bool]]:
     """The remotes of the checkout ``root``, one entry per URL, and whether that URL names ``repo``;
-    raises ``RemotesUnread``."""
+    raises ``CloneUnread``."""
     quiet = ["-c", f"core.hooksPath={hooks}"] if hooks else []
     listed = _git([*quiet, "config", "--null", "--get-regexp", r"^remote\..*\.url$"], root)
     if listed.rc not in (0, 1):  # 1 is git's "no such setting"
-        raise RemotesUnread(root, listed)
+        raise CloneUnread(f"list the remotes of {shlex.quote(root)}", listed)
     found: list[tuple[str, bool]] = []
     for record in listed.stdout.split("\0"):  # not splitlines(): a remote's name may hold U+2028
         key, _, url = record.partition("\n")
@@ -1169,15 +1170,24 @@ def remotes_of(root: str, repo: str, hooks: str | None = None) -> list[tuple[str
     return found
 
 
+# git's words, in its own language (LC_ALL), for a directory that is in no checkout: outside every
+# repository, or in one with no work tree there. Its exit, 128, is that of every other fatal error too
+# (a repository of another user's, a config it cannot read, a worktree's .git file that names a git
+# directory no longer there: "not a git repository: ..."), so any other words are a failed read.
+_NO_CHECKOUT = ("fatal: not a git repository (or any ", "fatal: this operation must be run in a work tree")
+
+
 def clone_of(repo: str, where: str, hooks: str | None = None) -> tuple[str | None, str | None]:
     """The git checkout ``where`` is in (None: not a directory inside one) and its remote naming
     ``repo`` (None: no such remote) -- ``origin`` first, else the first by name. Raises
-    ``RemotesUnread``."""
+    ``CloneUnread``."""
     if not os.path.isdir(where):
         return None, None
-    top = _git(["rev-parse", "--show-toplevel"], where)
-    if top.rc != 0 or not top.stdout.strip():
+    top = _git(["rev-parse", "--show-toplevel"], where, env={**os.environ, "LC_ALL": "C"})
+    if top.rc == 128 and any(line.startswith(_NO_CHECKOUT) for line in top.stderr.splitlines()):
         return None, None
+    if top.rc != 0 or not top.stdout.strip():
+        raise CloneUnread(f"say which checkout {shlex.quote(where)} is in", top)
     root = top.stdout.strip()
     remotes = [name for name, matches in remotes_of(root, repo, hooks) if matches]
     if not remotes:
@@ -1187,7 +1197,7 @@ def clone_of(repo: str, where: str, hooks: str | None = None) -> tuple[str | Non
 
 def find_clone(repo: str, where: str, hooks: str, stop: str = "NOT merging") -> tuple[str, str]:
     """The checkout ``where`` is in and its remote naming ``repo``; exit 2 when there is none, 3 when
-    git does not list the remotes."""
+    git does not say."""
     root, remote = clone_of(repo, where, hooks)
     if root is None:
         fail(
@@ -1223,12 +1233,12 @@ def clone_preflight(session: GhSession, repo: str, pr: str, where: str) -> None:
     non-POSIX host nothing is read here, so its host refusal comes first there, as before. Any
     other answer of the config read (a 404, a refusal, no answer) is no refusal here: the build
     step reads the config again after the wait and decides as before. A non-answer says so on
-    stderr, and so do remotes git does not list, which the build step reads again too."""
+    stderr, and so does a clone git does not name (``CloneUnread``), which the build step reads again too."""
     if os.name == "nt":
         return
     try:
         root, remote = clone_of(repo, where)
-    except RemotesUnread as unread:
+    except CloneUnread as unread:
         warn(f"{unread.message} Whether this merge runs in a clone of {repo} is unknown until its build step;",
              "waiting for the build signal.")
         return
@@ -3205,7 +3215,7 @@ def _post_merge(repo: str, pr: str, head: str, landed: str, command: str, checko
         quiet = ["-c", f"core.hooksPath={hooks}"]
         try:
             root, remote = clone_of(repo, where, hooks)
-        except RemotesUnread as unread:
+        except CloneUnread as unread:
             return f"did not run: {unread.message}"
         if root is None or remote is None:
             return f"did not run: {shlex.quote(where)} is in no clone of {repo} (name one with -C <clone>)"

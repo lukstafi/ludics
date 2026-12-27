@@ -3,6 +3,9 @@
 import dataclasses
 import json
 import os
+import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from typing import Any
@@ -10,9 +13,10 @@ from unittest import mock
 
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
-from ludics.fleetworker import farside, stalltree, workers
+from ludics.fleetworker import farside, stalltree, wavedrive, workers
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import Done
+from ludics.tests.fake import git_warning_once
 
 
 class CpuTime(unittest.TestCase):
@@ -177,6 +181,38 @@ class Slots(unittest.TestCase):
 
 
 class StatusFlags(unittest.TestCase):
+    def test_a_git_status_that_warns_keeps_its_count_and_the_line_says_it_is_short(self) -> None:
+        """ludics#2191: wave drive's A STALL goes on reading the line; a `?` would end its watch."""
+        with tempfile.TemporaryDirectory() as d:
+            repo, record = os.path.join(d, "repo"), os.path.join(d, "workers", "w")
+            os.makedirs(record)
+            git = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@localhost"]
+            subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+            for path, text in ((os.path.join(repo, "seen"), ""), (os.path.join(record, "stream.jsonl"), "{}\n"),
+                               (os.path.join(record, "exit"), "0\n"), (os.path.join(record, "meta"), f"kind=codex\ncwd={repo}\nresumes=0\n")):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+            head = f"STATE={d}\nBOX=box\n" + farside.HELPERS
+            bash = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash") or "bash"  # 3.2 on macOS
+
+            def line() -> str:
+                said = subprocess.run([bash, "-s", "--", "w"], input=head + farside.STATUS, check=True,
+                                      capture_output=True, text=True).stdout.rstrip("\n")
+                return re.sub("[0-9]+(s quiet| seconds? ago)", "-", said)  # the two that move by themselves
+
+            whole = line()
+            with git_warning_once() as reads:
+                self.assertEqual((line(), reads()), (whole + " | git status warned: dirty= is short of what it could not read", 1))
+                self.assertEqual(line(), whole)
+            for said in (whole, whole + " | git status warned: dirty= is short of what it could not read"):
+                tree, read = wavedrive.WORKTREE.search(said), wavedrive.STATUS.match(said)
+                assert tree is not None and read is not None
+                self.assertEqual((tree.group(2), tree.group(3), read.group(3)), ("1", "main", "0"))
+            with open(os.path.join(repo, ".git", "index"), "wb") as f:
+                f.write(b"not an index")
+            self.assertIn(" dirty=? branch=main | ", line())
+
     def test_tree_and_slots_add_their_far_sides_before_the_status_line(self) -> None:
         cfg = load_config("/x/fleet-worker.sh", {"FLEET_LOCAL_BOX": "mac", "HOME": "/home/u"})
         cases = {(): "", ("--tree",): farside.STATUS_TREE, ("--slots",): farside.STATUS_SLOTS,

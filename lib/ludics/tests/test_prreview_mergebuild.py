@@ -1194,6 +1194,7 @@ class Build(Repo):
             ("partialclone", f"git could not say whether the clone this merge runs in ({self.clone}) is partial (timed out)"),
             ("--is-shallow-repository", f"git could not say whether the clone this merge runs in ({self.clone}) is shallow (timed out)"),
             (REMOTE_URLS, f"git could not list the remotes of {self.clone} (timed out)"),
+            ("--show-toplevel", f"git could not say which checkout {self.clone} is in (timed out)"),
         ):
             with self.subTest(says=says):
                 with failing_git(words):
@@ -1202,14 +1203,37 @@ class Build(Repo):
                 self.assertIn(says, out)
                 self.assertNotIn("PASSED", out)
 
-    def test_the_preflight_leaves_unread_remotes_to_the_build_step(self) -> None:
-        said = io.StringIO()
-        session = mock.Mock()
-        session.retry.side_effect = AssertionError("the config was read")
-        with failing_git(REMOTE_URLS), contextlib.redirect_stderr(said):
-            mergebuild.clone_preflight(session, "owner/repo", "7", self.clone)
-        self.assertIn(f"git could not list the remotes of {self.clone} (timed out)", said.getvalue())
-        self.assertIn("is unknown until its build step", said.getvalue())
+    def test_the_preflight_leaves_an_unread_clone_to_the_build_step(self) -> None:
+        for words, says in ((REMOTE_URLS, "list the remotes of {}"), ("--show-toplevel", "say which checkout {} is in")):
+            with self.subTest(says=says):
+                said = io.StringIO()
+                session = mock.Mock()
+                session.retry.side_effect = AssertionError("the config was read")
+                with failing_git(words), contextlib.redirect_stderr(said):
+                    mergebuild.clone_preflight(session, "owner/repo", "7", self.clone)
+                self.assertIn(f"git could not {says.format(self.clone)} (timed out)", said.getvalue())
+                self.assertIn("is unknown until its build step", said.getvalue())
+
+    def test_only_gits_own_words_say_a_directory_is_in_no_checkout(self) -> None:
+        """ludics#2191: git exits 128 for that and for every other fatal error."""
+        outside, bare = os.path.join(self.dir, "outside"), os.path.join(self.dir, "bare.git")
+        os.mkdir(outside)
+        git(self.dir, "init", "-q", "--bare", bare)
+        with mock.patch.dict(os.environ, {"LC_ALL": "de_DE.UTF-8", "LANGUAGE": "de"}):
+            for where in (outside, bare, os.path.join(self.dir, "missing")):
+                self.assertEqual(mergebuild.clone_of("owner/repo", where), (None, None), where)
+        for status in (124, 128):
+            with self.subTest(status=status), failing_git("--show-toplevel", status=status):
+                with self.assertRaises(mergebuild.CloneUnread) as unread:
+                    mergebuild.clone_of("owner/repo", outside)
+                self.assertEqual((unread.exception.rc, unread.exception.message),
+                                 (3, f"git could not say which checkout {outside} is in (timed out)."))
+        Path(outside, ".git").write_text(f"gitdir: {self.dir}/gone\n", encoding="utf-8")
+        with self.assertRaisesRegex(mergebuild.CloneUnread, "not a git repository: "):
+            mergebuild.clone_of("owner/repo", outside)
+        Path(self.clone, ".git", "config").write_text("[core\n", encoding="utf-8")
+        with self.assertRaisesRegex(mergebuild.CloneUnread, "bad config"):
+            mergebuild.clone_of("owner/repo", self.clone)
 
     def test_a_textual_conflict_is_refused(self) -> None:
         head, _ = self.sides("keep", "seam() { :; }")
@@ -3911,6 +3935,7 @@ class PostMerge(Repo):
             ("partialclone", f"did not run: git could not say whether the clone {self.clone} is partial (timed out)"),
             ("--is-shallow-repository", f"did not run: git could not say whether the clone {self.clone} is shallow (timed out)"),
             (REMOTE_URLS, f"did not run: git could not list the remotes of {self.clone} (timed out)"),
+            ("--show-toplevel", f"did not run: git could not say which checkout {self.clone} is in (timed out)"),
         ):
             with self.subTest(says=says):
                 with failing_git(words):

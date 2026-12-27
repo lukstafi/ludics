@@ -339,8 +339,15 @@ def release(tree: str) -> int:
 def _read_plan(run: Run) -> str:
     """The plan file, once it is fit to publish."""
     # Two letters and a blank before each name; no rename makes an entry of two names.
-    entries = _out(run.tree, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames").split("\0")
-    if others := sorted({entry[3:] for entry in entries if entry} - {run.path}):
+    listed = ("status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
+    done = _git(run.tree, *listed)
+    if done.rc != 0:
+        raise _failure(listed, done)
+    if warned := done.stderr.strip():
+        # Of a directory it cannot open git lists no path, and the tree goes once the plan is published.
+        cli.exit_with(2, f"a run changes {run.path} alone, and git did not read the whole of this tree",
+                      f"({warned.splitlines()[0]}); nothing was pushed")
+    if others := sorted({entry[3:] for entry in done.stdout.split("\0") if entry} - {run.path}):
         cli.exit_with(2, f"a run changes {run.path} alone, and this tree changes",
                       ", ".join(shell_quote(name) for name in others) + "; nothing was pushed")
     full = os.path.join(run.tree, run.path)

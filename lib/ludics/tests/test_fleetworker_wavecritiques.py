@@ -17,7 +17,7 @@ from ludics import cli
 from ludics.fleetworker import config as fw_config, takeover, wave, wavecritiques
 from ludics.fleetworker.waveprep import TEMPLATES
 from ludics.peerplan import plan
-from ludics.tests.fake import Answer, FakeTool, When
+from ludics.tests.fake import Answer, FakeTool, When, git_warning_once
 
 
 def _git(cwd: str, *args: str) -> str:
@@ -421,6 +421,16 @@ class ReconciledCommentTests(unittest.TestCase):
 
 
 class EndToEndAuditCritiquesTests(unittest.TestCase):
+    def test_a_checkout_whose_status_warns_is_not_the_judges_source(self) -> None:
+        """ludics#2191: it may hold a change git did not list, so the judge reads a fresh worktree."""
+        source = wavecritiques._merged_source_tree  # pyright: ignore[reportPrivateUsage]
+        with git_warning_once():
+            with source(self.repo, self.merge_sha) as tree:
+                self.assertNotEqual(tree, self.repo)
+                self.assertEqual(_git(tree, "rev-parse", "HEAD"), self.merge_sha)
+            with source(self.repo, self.merge_sha) as tree:
+                self.assertEqual(tree, self.repo)
+
     def setUp(self) -> None:
         self.tmp = tempfile.mkdtemp(prefix="test-wavecritiques-")
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)

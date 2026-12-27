@@ -50,7 +50,10 @@ THE GATES, in order; the first that fails keeps the worktree, and says why.
     through the removal, so a leg that started before this cannot be removed from under, and one that
     starts during it waits for it (leg.py's THE WORKTREE WAIT) and then refuses the worktree it finds
     gone. A runner that outlived its far shell still holds that lock.
-  - The tree is clean: nothing changed, staged or untracked, submodules included (``leg``'s ``dirt``).
+  - The tree is clean: nothing changed, staged or untracked, submodules included. A status git did not read
+    whole (``farside.WHOLE_STATUS``: it failed, or warned of a directory it could not open, whose paths it
+    does not list) keeps the worktree, here and in the listing of ignored data below: ``git worktree remove``
+    does not stop at that warning, and deletes what it can open (ludics#2191).
   - Nothing a clean status does not show, which is post-merge-cleanup.sh's gate for the same removal:
     no Git operation under way (its list, ``operations.ACTIVE_OPERATIONS``, or an ``index.lock``), whose
     state can hold pending commits and an autostash; no path whose index flag hides it from status
@@ -178,6 +181,7 @@ from ludics.fleetworker.board import path_key, place_key, row_placements
 from ludics.fleetworker.boardstore import cli_row, legacy_farside, placements_of, unconfirmed_of
 from ludics.fleetworker.config import Config, fetch_timeout_s, in_roster
 from ludics.fleetworker.execution import field, jq_text, listing, recorded_checkout, records_of
+from ludics.fleetworker.farside import WHOLE_STATUS
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate
 from ludics.fleetworker.leg import ASIDE, REMOTE, WORKTREE
@@ -258,7 +262,7 @@ try:
 except OSError as e:
     sys.exit(print(e.strerror) or 1)
 """
-CLOSE = WORKTREE + f"ASIDE_PY={shlex.quote(ASIDE_PY)}\noperations={shlex.quote(' '.join(ACTIVE_OPERATIONS))}\n" + VALID_REGEN + r"""wt=$(expand_tilde "$1") remote="$2" fetch_timeout="$3" dry="$4" token="$5" observed="$6" aside="$7"; shift 7
+CLOSE = WHOLE_STATUS + WORKTREE + f"ASIDE_PY={shlex.quote(ASIDE_PY)}\noperations={shlex.quote(' '.join(ACTIVE_OPERATIONS))}\n" + VALID_REGEN + r"""wt=$(expand_tilde "$1") remote="$2" fetch_timeout="$3" dry="$4" token="$5" observed="$6" aside="$7"; shift 7
 # No trailing `/`: `[ -L "$wt/" ]` follows the link and reads the directory behind it.
 wt=${wt%"${wt##*[!/]}"}
 ns="refs/fleet-close/$token"; pref="refs/fleet-close-policy/$token"; cdir=""
@@ -299,7 +303,9 @@ exec 9>>"$wlock" || kept "cannot open the worktree lock $wlock"
 leg_flock; lrc=$?
 [ "$lrc" -ne 3 ] || kept "another leg is using it (lock $wlock)"
 [ "$lrc" -eq 0 ] || kept "cannot lock it (scripts/py exit $lrc)"
-dirty=$(dirt "$wt") || kept "cannot read its status"
+nl=$'\n'
+dirty=$(whole_status -C "$wt" status --porcelain --untracked-files=all --ignore-submodules=none 2>&1) ||
+  kept "cannot read its status (${dirty##*"$nl"})"  # whole_status's own line comes last
 wdir=$(gitdir "$wt"); [ -n "$wdir" ] || kept "cannot find its git directory"
 named=""
 [ -z "$dirty" ] || named="$(printf '%s\n' "$dirty" | grep -c '') uncommitted path(s): $(printf '%s\n' "$dirty" | head -n 3 | tr '\n' ';')"
@@ -366,12 +372,14 @@ case "$rhead" in
 esac
 # The ignored paths, NUL-delimited, no quoting by git. A fully ignored directory is one entry, its
 # name ending in `/` (traditional mode, untracked files not listed one by one); a status that fails
-# must not read as none, so its own exit closes the listing, in a record no status entry can be.
-regen=(); shown=(); other=(); listed=""
+# or warns must not read as none, so whole_status's line and exit close the listing, in two records no
+# status entry can be.
+regen=(); shown=(); other=(); listed="" said=""
 while IFS= read -r -d '' e; do
   case "$e" in
     '!! '*) ;;
     status=*) listed=${e#status=}; continue ;;
+    'git exit '*) said=${e%"$nl"}; continue ;;
     *) continue ;;
   esac
   p=${e#\!\! }; hit=""
@@ -383,8 +391,8 @@ while IFS= read -r -d '' e; do
     esac
   done
   if [ -n "$hit" ]; then regen+=("${p%/}"); shown+=("$(printf '%q' "${p%/}")"); else other+=("$(printf '%q' "$p")"); fi
-done < <(git -C "$wt" status --porcelain -z --ignored=traditional --untracked-files=normal --ignore-submodules=none 2>/dev/null; printf 'status=%s\0' "$?")
-[ "$listed" = 0 ] || kept "cannot list its ignored paths (git status exit ${listed:-none})"
+done < <(whole_status -C "$wt" status --porcelain -z --ignored=traditional --untracked-files=normal --ignore-submodules=none 2>&1; printf '\0status=%s\0' "$?")
+[ "$listed" = 0 ] || kept "cannot list its ignored paths (${said:-the listing did not end})"
 # A REPOSITORY INSIDE (the header), said before the ignored data it may stand in, whose line asks for a
 # --regenerable. `-path` takes a glob, so each regenerable directory is escaped: it prunes itself alone.
 skip=()

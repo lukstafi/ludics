@@ -57,7 +57,7 @@ from ludics import proc
 from ludics.prreview import measurement
 from ludics.prreview.branchtip import FULL_SHA, REF_JQ
 from ludics.prreview.core import GhOk, GhSession
-from ludics.prreview.mergebuild import RemotesUnread, clone_of, fetch_objects, first_line, run_git
+from ludics.prreview.mergebuild import CloneUnread, clone_of, fetch_objects, first_line, run_git
 from ludics.prreview.shtext import encode_ref
 
 ACTIVE = ("launching", "running", "uncertain")
@@ -203,7 +203,7 @@ def _gate(session: GhSession, repo: str, num: str, head: str, records: list[dict
         return Checked()
     try:
         root, remote = clone_of(repo, where)
-    except RemotesUnread as unread:
+    except CloneUnread as unread:
         return Checked(notes=(_unchecked(runs, unread.message.removesuffix(".")),))
     if root is None or remote is None:
         return Checked(notes=(_unchecked(runs, f"{shlex.quote(where)} is in no clone of {repo} (name one with -C <clone>)"),))

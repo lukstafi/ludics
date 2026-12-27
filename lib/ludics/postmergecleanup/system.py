@@ -35,10 +35,11 @@ type Stream = Literal["inherit", "devnull", "capture"]
 
 @dataclass(frozen=True)
 class Done:
-    """A finished Git call: its status, and its stdout when captured (else empty)."""
+    """A finished Git call: its status, and its stdout and stderr when captured (else empty)."""
 
     rc: int
     out: str
+    err: str = ""
 
 
 def encode(text: str) -> bytes:
@@ -122,9 +123,9 @@ def git(
     # reaches this process as one (``Signalled``, KeyboardInterrupt). A Git killed mid-update
     # leaves its ref or index lock behind in the caller's repository; the shell's EXIT trap never
     # signalled its children, so a Git running when the helper is stopped is left to finish.
-    stdout, _ = proc.communicate(stdin)
+    stdout, stderr = proc.communicate(stdin)
     captured = decode(stdout) if out == "capture" else ""
-    return Done(status_of(proc.returncode), captured)
+    return Done(status_of(proc.returncode), captured, decode(stderr) if err == "capture" else "")
 
 
 def nul_records(text: str) -> list[str]:
