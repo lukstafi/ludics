@@ -46,7 +46,7 @@ from ludics.fleetworker.slot import (
 )
 from ludics.fleetworker.transport import UNREACHABLE, Done
 from ludics.tests import fake
-from ludics.tests.test_fleetworker_leg import stopped_caller_ends_its_reader
+from ludics.tests.test_fleetworker_leg import running_pid, stopped_caller_ends_its_reader
 
 
 class PipelineWarning(unittest.TestCase):
@@ -2201,14 +2201,11 @@ class GuardUnderATerminal(unittest.TestCase):
 
     def assert_released(self) -> None:
         pid, until = self.helper_pid(), time.monotonic() + 10
-        while time.monotonic() < until:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                return
+        while running_pid(pid):
+            if time.monotonic() > until:
+                os.kill(pid, signal.SIGKILL)
+                self.fail("the guard's helper outlived its slot, which keeps a box awake")
             time.sleep(0.05)
-        os.kill(pid, signal.SIGKILL)
-        self.fail("the guard's helper outlived its slot, which keeps a box awake")
 
     def test_a_refused_inhibitor_never_reaches_the_terminal_and_the_command_runs(self) -> None:
         for group in ("fg", "bg"):
@@ -2233,7 +2230,7 @@ class GuardUnderATerminal(unittest.TestCase):
                 assert run.stdout is not None
                 slot_pid = int(run.stdout.readline().removeprefix("pid "))
                 self.assertEqual(run.stdout.readline(), "started\n")
-                os.kill(self.helper_pid(), 0)
+                self.assertTrue(running_pid(self.helper_pid()))
                 kill(slot_pid, signal.SIGKILL)
                 self.assert_released()
 
