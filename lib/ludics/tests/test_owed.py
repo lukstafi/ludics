@@ -521,14 +521,17 @@ class SuitesSlotSized(unittest.TestCase):
         for lines, took in planned:
             self.assertLessEqual(took, owed.BATCH_SECONDS, lines)
 
-    def test_each_suite_in_parts_takes_as_many(self) -> None:
+    def test_each_suite_in_parts_has_a_case_for_every_part(self) -> None:
         for suite, parts in owed.MAC_SECONDS.items():
             if len(parts) > 1:
                 with self.subTest(suite):
-                    # One past the last: refused before any case, by the suite's own count of its parts.
-                    done = proc.run_tool("env", [f"SHIP_PR_TEST_SHARD={len(parts)}/{len(parts)}", suite], cwd=str(ROOT))
-                    self.assertEqual(done.rc, 2, done.stderr)
-                    self.assertIn(f"does not exist (parts are 0..{len(parts) - 1})", done.stderr)
+                    # Refused before any case, and the refusal counts them.
+                    done = proc.run_tool("env", ["SHIP_PR_TEST_SHARD=0/999999", suite], cwd=str(ROOT))
+                    counted = re.search(r"SHIP_PR_TEST_SHARD cuts (\d+) cases into 999999 parts", done.stderr)
+                    assert counted, done.stderr
+                    self.assertLessEqual(len(parts), int(counted[1]))
+                    # A chained case moves a cut, and could so empty a part.
+                    self.assertNotRegex((ROOT / suite).read_text(encoding="utf-8"), r"(?m)^\s*chained ")
 
     def test_long_suites_a_missing_record_and_named_cases(self) -> None:
         limit = owed.BATCH_SECONDS
