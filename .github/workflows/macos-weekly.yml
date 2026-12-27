@@ -304,9 +304,9 @@ jobs:
   fleet-guards:
     name: bash 3.2 suites, wake-lab and fleet guards (macos)
     runs-on: macos-latest
-    # Wake-lab and the fleet guards took up to 948s including setup in 50686567018 (THE SHAPE).
+    # Wake-lab and the fleet guards took up to 1010s including setup, in 52063086886 (THE SHAPE).
     # Split from the repo guards in ludics#1440 without tmux: no suite here starts a session.
-    timeout-minutes: 25
+    timeout-minutes: 27
     steps:
       # The whole history, as the job these steps came from had it (ludics#974 moved them off the
       # fleet launcher's runner unchanged).
