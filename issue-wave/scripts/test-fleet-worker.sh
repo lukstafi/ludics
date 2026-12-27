@@ -592,6 +592,8 @@ export FLEET_COORDINATOR="test-coordinator"
 # THE FREE-SPACE FLOOR (ludics#981) is off for every leg here, whatever disk runs the suite (a CI
 # runner has about 14 GB free); the cases that mean it set it.
 export FLEET_LEG_MIN_FREE_GIB=0
+# `bg-run.sh wait` reads the run each second here, not each five: its bound is --within either way.
+export BG_RUN_POLL=1
 unset CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID
 # An exported GitHub token changes the preflight's credential repair text (ludics-lite#360), so the
 # runner's own must not reach it.
@@ -647,6 +649,11 @@ cp "$FW" "$TMP/dispatcher/issue-wave/scripts/fleet-worker.sh"
 [ ! -f "$HERE/fleet-execution.py" ] || cp "$HERE/fleet-execution.py" "$TMP/dispatcher/issue-wave/scripts/fleet-execution.py"
 cp "$HERE/../../scripts/py" "$TMP/dispatcher/scripts/py"
 copy_package "$TMP/dispatcher/lib" || { echo "FAIL: cannot copy the package into the fixture (setup, not the launcher)" >&2; exit 1; }
+# The copy's bytecode, made once (ludics#2202): scripts/py runs Python with -B, so without it each of the
+# suite's launcher starts compiles the package again, more than half of what a start costs. Hashed,
+# not timed: a section that edits a module, or copies the tree, still runs the source it has.
+"$TMP/dispatcher/scripts/py" -m compileall -q --invalidation-mode checked-hash "$TMP/dispatcher/lib" ||
+  { echo "FAIL: cannot compile the fixture's package (setup, not the launcher)" >&2; exit 1; }
 cp "$HERE/bg-run.sh" "$TMP/dispatcher/issue-wave/scripts/bg-run.sh"
 cp "$HERE/windows-driver.ps1" "$TMP/dispatcher/issue-wave/scripts/windows-driver.ps1"   # execution windows-witness stages it
 FW="$TMP/dispatcher/issue-wave/scripts/fleet-worker.sh"
@@ -938,8 +945,8 @@ section_left() {
 # under its uuid with --replay-user-messages. A line arriving during a SLEEP is taken mid-turn,
 # as Claude Code 2.1.282 takes one at its next tool boundary, and its text joins the reply, which
 # ends a SLEEP `until a message` at once (a turn held open by state, not by the clock, #1630); `BG
-# <n>` ends the turn with a background task listed that finishes <n> s later and starts a turn
-# of its own; `SILENT` exits 0 with no events; `FAIL` answers with an error result and stays up.
+# <n>` ends the turn with a background task listed that finishes <n> s later (`BG <n> or until
+# <path>`: once that path exists, <n> s at most) and starts a turn of its own; `SILENT` exits 0 with no events; `FAIL` answers with an error result and stays up.
 # A control request line (`unstick --interrupt`, ludics-lite#424) is answered as Claude Code 2.1.284
 # answers it: a `control_response` receipt under its request_id, and, during a SLEEP, the turn
 # ends at once in an aborted `result` (error_during_execution, terminal_reason aborted_tools);
@@ -1015,7 +1022,10 @@ if [ "$infmt" = stream-json ]; then
     bg=$(sed -n '/^BG [0-9]/ { s/^BG \([0-9]*\).*/\1/; p; q; }' <<<"$msg")
     if [ -n "$bg" ]; then
       echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash"}]}'
-      result "$text"; sleep "$bg"
+      result "$text"
+      bg_until=$(sed -n 's/^BG [0-9]* or until //p' <<<"$msg")
+      if [ -z "$bg_until" ]; then sleep "$bg"
+      else t0=$SECONDS; until [ -e "$bg_until" ] || [ $((SECONDS - t0)) -ge "$bg" ]; do sleep 0.2; done; fi
       # As the real CLI: the task list clears, then the notification lands, then the new turn's
       # init, in separate writes (gaps widened so a reader can land between them).
       echo '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
@@ -3241,11 +3251,12 @@ expect "close ends it with the resumed turn's verdict" 0 "DONE testbox/ws exit=0
 wait "$orphan" 2>/dev/null
 # Delivery is proven by the echo, not assumed: a CLI that has not read the line yet (here inside a
 # turn that reads nothing) leaves it queued and unread, and attach waits for its reply.
-printf 'BG 20\n' > "$TMP/bg4.md"   # long enough for the two reads below on a slow box
+printf 'BG 60 or until %s\n' "$TMP/bg-go" > "$TMP/bg4.md"   # held through the two reads below
 "$FW" launch testbox wq --target-repo example/project --kind claude --brief "$TMP/bg4.md" --cwd "$proj" >/dev/null
 streamed wq '"background_tasks_changed","tasks":[{'
 expect "a message the CLI has not read is reported queued, not delivered" 0 "APPENDED testbox/wq .* queued: not echoed within 1s" -- env FLEET_DELIVERY_WAIT=1 "$FW" unstick testbox wq --message "$TMP/msg.md"
 expect "...status counts it unread" 0 "turn=.* unread=1 " -- "$FW" status testbox wq
+: > "$TMP/bg-go"   # the shim still takes 4 s to read on, so attach begins with the message unread
 expect "...and attach returns the reply to it, not the turn that ended before it was read" 0 "IDLE testbox/wq .*did: Stop and answer now" -- within wq "$FW" attach testbox wq --interval 1
 expect "...after which it is read" 0 "unread=0 " -- "$FW" status testbox wq
 settle wq
@@ -3304,6 +3315,7 @@ for unbuffered in "" 1; do
   settle wt
 done
 # A message still queued when the process is killed is fed to the resumed one, before the new one.
+rm -f "$TMP/bg-go"
 "$FW" launch testbox wr --target-repo example/project --kind claude --brief "$TMP/bg4.md" --cwd "$proj" >/dev/null
 streamed wr '"background_tasks_changed","tasks":[{'
 FLEET_DELIVERY_WAIT=0 "$FW" unstick testbox wr --message "$TMP/msg.md" >/dev/null
@@ -5492,7 +5504,7 @@ expect "...its mark intact: the reserved loop still yields to it" 1 "^TIP-RUN NO
   "${FWT[@]}" execution tip-run "$(ccreq tip-r3)" --checkout "$tco" --cpu --reserved tip-slot -- echo never
 env FLEET_WINDOW_PENDING_POLL=1 "${FWT[@]}" execution window --no-gap --wait-pending 60 testbox "$TMP/tip-m.json" > "$TMP/tip-wait.log" 2>&1 &
 twait=$!
-for _ in $(seq 40); do grep -q "tip-m pending; asking again" "$TMP/tip-wait.log" 2>/dev/null && break; sleep 1; done
+for _ in $(seq 200); do grep -q "tip-m pending; asking again" "$TMP/tip-wait.log" 2>/dev/null && break; sleep 0.2; done
 fixture_done tip-leg
 wait "$twait"; trc=$?
 [ "$trc" -eq 0 ] && grep -q "^EXECUTION WINDOW testbox: tip-m open; suspended " "$TMP/tip-wait.log" &&
@@ -5520,7 +5532,7 @@ expect "...and --wait concludes it" 0 "^TIP-RUN CONCLUDED tip-p2 pass testbox $p
 # what was reserved is concluded not-launched.
 "${FWT[@]}" execution slot -- sleep 30 > "$TMP/tip-holder.log" 2>&1 &
 tholder=$!
-for _ in $(seq 40); do grep -q "held for" "$TMP/tip-holder.log" 2>/dev/null && break; sleep 1; done
+for _ in $(seq 200); do grep -q "held for" "$TMP/tip-holder.log" 2>/dev/null && break; sleep 0.2; done
 expect "a loop run never waits for a busy GPU token" 1 "^TIP-RUN NOT STARTED tip-c: the slot did not run the command (EXECUTION SLOT REFUSED testbox: all 1 GPU tokens" -- \
   "${FWT[@]}" execution tip-run "$(tipreq tip-c)" --checkout "$tco" -- echo never
 [ "$(state_of tip-c)" = "concluded not-launched" ] && ok "...and concludes what it reserved not-launched" || ko "tip-c: $(state_of tip-c)"
@@ -9008,7 +9020,7 @@ FWS2=(env FLEET_BOXES="testbox other" FLEET_BOX_CORRECTNESS_SLOTS="testbox=2" "$
 # is written after the flock succeeded, so seeing it proves the lock is held, not merely asked for.
 held() {
   local i
-  for i in $(seq 40); do grep -q "$2" "$1" 2>/dev/null && return 0; sleep 1; done
+  for i in $(seq 400); do grep -q "$2" "$1" 2>/dev/null && return 0; sleep 0.1; done
   ko "no holder announced $2 in $1: $(cat "$1" 2>/dev/null)"; return 1
 }
 # THE GROUP's fixtures (ludics-lite#566) each sleep with an argument of this run's own,
@@ -9401,7 +9413,7 @@ expect "...and a non-probe still needs one (scripts/py's refusal, exit 2)" 2 "no
 # from its `fw_is_probe() {` line to the first lone `}` (the shell's side; a word spelled there only
 # through a variable, or a glob label its own literal prefix does not match, is outside it). Each is
 # tried bare, with a good value, a bad one, as `=5` and before --probe, plus the pairs below.
-PY="$HERE/../../scripts/py"
+PY="$TMP/dispatcher/scripts/py"
 FWT_ENV=(env FLEET_BOXES="testbox other" FLEET_BOX_CORRECTNESS_SLOTS="testbox=3" FLEET_BOX_GPU_TOKENS="testbox=1")
 usage_text=$("$PY" -c 'from ludics.fleetworker.slot import SLOT_USAGE; print(SLOT_USAGE)' 2>&1) || ko "could not read SLOT_USAGE (setup): $usage_text"
 shell_text=$(awk '/^fw_is_probe\(\) \{$/ { f = 1 } f { print } f && /^}$/ { exit }' "$FW")
@@ -9412,11 +9424,34 @@ probe_verdict() {
   line=$(grep '^EXECUTION SLOT PROBE ' <<<"$1")
   if [ "$2" -eq 0 ] && [ -n "$line" ]; then printf '%s\n' "$line"; else printf 'refused\n'; fi
 }
+# The oracle judges every line from one start of Python (ludics#2202), each in a fork of a process that
+# has only imported the package: line n's output and status are <n>.out and <n>.rc.
+mkdir "$TMP/pin"
+cat > "$TMP/pin/oracle.py" <<'EOF'
+import os, sys
+from ludics.fleetworker.__main__ import main
+fw, where = sys.argv[1:]
+with open(f"{where}/lines") as f:
+    lines = [line.split() for line in f]
+for n, words in enumerate(lines, 1):
+    pid = os.fork()
+    if pid == 0:
+        out = os.open(f"{where}/{n}.out", os.O_WRONLY | os.O_CREAT, 0o600)
+        os.dup2(out, 1)
+        os.dup2(out, 2)
+        sys.argv[1:] = [fw, "execution", "slot", *words]
+        sys.exit(main())
+    rc = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    with open(f"{where}/{n}.rc", "w") as f:
+        f.write(f"{rc}\n")
+EOF
+# pin_line <args...>: one `execution slot` line to try; no word of one holds a blank.
+pin_line() { printf '%s\n' "$*" >> "$TMP/pin/lines"; }
 pin_tried=0; pin_answered=0; pin_refused=0; pin_drift=""
-# pin_line <args...>: one `execution slot` line, judged by Python and answered by the shell.
-pin_line() {
-  local py_out py_rc sh_out sh_rc want got
-  py_out=$("${FWT_ENV[@]}" "$PY" -m ludics.fleetworker "$FW" execution slot "$@" 2>&1); py_rc=$?
+# pin_judge <args...>: the next of those lines, as Python judged it and as the shell answers it.
+pin_judge() {
+  local n=$((pin_tried + 1)) py_out py_rc sh_out sh_rc want got
+  py_out=$(cat "$TMP/pin/$n.out") && py_rc=$(cat "$TMP/pin/$n.rc") || { ko "the oracle left a line unjudged (setup): $*"; py_rc=1; }
   sh_out=$(env LUDICS_PY_CANDIDATES="$TMP/no-python" "${FWT_ENV[@]}" "$FW" execution slot "$@" 2>&1); sh_rc=$?
   want=$(probe_verdict "$py_out" "$py_rc"); got=$(probe_verdict "$sh_out" "$sh_rc")
   pin_tried=$((pin_tried + 1))
@@ -9437,6 +9472,8 @@ pin_line --probe --cpu --gpu
 pin_line --probe --gpu --gpu
 pin_line --probe --wait-window=
 pin_line --probe -- echo x
+"${FWT_ENV[@]}" "$PY" "$TMP/pin/oracle.py" "$FW" "$TMP/pin" || ko "the oracle did not judge every line (setup)"
+while read -r -a words <&3; do pin_judge "${words[@]}"; done 3< "$TMP/pin/lines"
 if [ -z "$pin_drift" ] && [ "$pin_answered" -ge 5 ] && [ "$pin_refused" -ge 5 ]; then
   ok "the shell answers a probe line exactly when Python does, with Python's line ($pin_tried lines: $pin_answered answered, $pin_refused refused)"
 else
@@ -9840,7 +9877,7 @@ sleep "${GM}20" &
 planted=$!
 printf '%s\n' "$planted" > "$TMP/gpu/apps"
 expect "a measurement hold's record lists a planted GPU-using process" 0 "measurement gpu-measure: GPU co-tenants at open: 1 \[pid $planted [^ ]* sleep ${GM}20 (nvidia-smi, 640 MiB)\] (nvidia-smi ran)" -- \
-  "${FWG[@]}" execution hold --request gpu-measure -- sh -c 'sleep "$1" & echo "$!" >> "$GPU_APPS"' _ "${GM}21"
+  "${FWG[@]}" execution hold --request gpu-measure -- sh -c 'sleep "$1" > /dev/null 2>&1 & echo "$!" >> "$GPU_APPS"' _ "${GM}21"   # with expect's pipe it would hold expect 45 s
 grep -q "GPU co-tenants at close: 1 \[pid $planted " <<<"$out" && ok "...at its close too, leaving out the hold and its command's leftover" || ko "the closing snapshot: $out"
 pkill -f "$(gmre 21)"
 printf '%s\n' "$planted" > "$TMP/gpu/apps"  # the leftover is gone, as nvidia-smi would say
@@ -10063,11 +10100,11 @@ if held "$gbd/log" "waiting up to 60s (--wait-window) for it to conclude, then f
   # The batch is stopped from before gap-a concludes until gap-b has said it waits (#1730): left
   # running, it could read the box free, take its slot and release its heartbeat before gap-b's
   # read, which then finds nobody waiting and opens at once. Its last heartbeat stays fresh for 30 s
-  # and the gap is 20 s, so a slow runner neither outruns them nor keeps the batch out of the gap.
+  # and the gap is 12 s, so a slow runner neither outruns them nor keeps the batch out of the gap.
   echo "$wpid" > "$TMP/stopped.pid"
   kill -STOP "$wpid"
   fixture_done gap-a
-  env FLEET_WINDOW_GAP=20 "${FWS[@]}" execution window testbox "$(slotreq gap-b measurement)" > "$TMP/gap-b.log" 2>&1 &
+  env FLEET_WINDOW_GAP=12 "${FWS[@]}" execution window testbox "$(slotreq gap-b measurement)" > "$TMP/gap-b.log" 2>&1 &
   gbp=$!
   held "$TMP/gap-b.log" "^EXECUTION WINDOW testbox: "
   kill -CONT "$wpid"
@@ -10076,9 +10113,9 @@ if held "$gbd/log" "waiting up to 60s (--wait-window) for it to conclude, then f
   # shellcheck disable=SC2016 # the inner sh expands these
   expect "the next window on a box a batch waits for waits out the gap after the last measurement there" 0 \
     "EXECUTION WINDOW testbox: gap-b open; suspended ww-iterate" -- sh -c 'cat "$1"; exit "$2"' _ "$TMP/gap-b.log" "$gbrc"
-  gbw=$(sed -n 's/^EXECUTION WINDOW testbox: waiting \([0-9][0-9]*\)s, then opening the window (FLEET_WINDOW_GAP=20; --no-gap opens it at once)$/\1/p' <<<"$out")
-  grep -q "^EXECUTION WINDOW testbox: measurement gap-a concluded on testbox [0-9]*s ago, and batches are waiting for testbox (testbox-$wpid): they get 20s to take its slots before the next window (ludics-lite#667, #719); ${gbw}s to go$" <<<"$out" &&
-    [ "$gbw" -ge 1 ] && [ "$gbw" -le 20 ] &&
+  gbw=$(sed -n 's/^EXECUTION WINDOW testbox: waiting \([0-9][0-9]*\)s, then opening the window (FLEET_WINDOW_GAP=12; --no-gap opens it at once)$/\1/p' <<<"$out")
+  grep -q "^EXECUTION WINDOW testbox: measurement gap-a concluded on testbox [0-9]*s ago, and batches are waiting for testbox (testbox-$wpid): they get 12s to take its slots before the next window (ludics-lite#667, #719); ${gbw}s to go$" <<<"$out" &&
+    [ "$gbw" -ge 1 ] && [ "$gbw" -le 12 ] &&
     ok "...saying what it waits for, and for how long" || ko "the gap's lines: $out"
   expect "...in which the batch that waited out the first window ran (rc=0), the second still open" 0 "rc=0" -- "$BGR" wait "$gbd" --within 30
   grep -q "^ran-in-the-gap$" "$gbd/log" && ok "...its output in the run's log" || ko "the batch in the gap: $(cat "$gbd/log")"
