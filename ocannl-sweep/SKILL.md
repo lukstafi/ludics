@@ -306,8 +306,9 @@ results. Read the results from the history file instead.
 `<ref>`, each naming its units with `--only <unit>` (repeatable):
 
 - `... sweep.sh --only '?:?' --ref <ref>` tests nothing: it refuses the name and prints the `known:`
-  units, each as `<box>:<unit>`, the list the sweep has to cover. `--only` takes that form or the
-  bare name: `--only tuf:hip` runs on tuf alone, `--only hip` on both minix and tuf.
+  units, each as `<box>:<unit>`, the list to cover. `--only` takes that form or the bare name:
+  `--only tuf:hip` runs on tuf alone, `--only hip` on minix and tuf. A `<ref>` from before 2026-12-27
+  knows bare names only: count hip twice.
 - One sweep runs at a time on this host (`another sweep is running` otherwise), so a part starts when
   the last has ended. Put all the boxes that are free now into one part: their lanes run side by side.
 - Each part does steps 1 and 2 again, its own wake, extraction, holds and `unhold` included, at the
@@ -456,8 +457,8 @@ A streak is news at every sweep it persists, not only the one where it appears, 
 coverage that silently stopped. Consecutive reports at one commit count as one sweep, so the last
 part's lines stand for a split one; its skip streaks grow only if one part completed all five backends
 (or required boxes). A report whose `.tsv` has no `commit` row (before 2026-12-27) counts alone: when an
-`UNVERIFIED` streak spans one, count the commits its `*-bypass-rates.txt` reports name in their first
-lines, and leave it when they are fewer than three.
+`UNVERIFIED` streak spans one, count the commits its `*-bypass-rates.txt` name in their first lines,
+and leave it below three.
 Keep ONE standing issue per streak, which the CI-red triage routine reads:
 
 1. For each `STREAK:` line, search open ahrefs/ocannl issues for its claim or unit text:
