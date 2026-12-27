@@ -22,6 +22,7 @@ composition the near side does around it:
                the run.sh writer for a claude worker, the stale-tmux-server check; it first clears
                the caller's git repository variables, so every far side's git reads the checkout it names
   WHOLE_STATUS a whole reading of ``git status``, for STATUS and the other modules' far sides
+  WORKTREE_ADD ``git worktree add``, from worktreeadd.py, at the head of LAUNCH_WORKTREE and in leg.LEG (ludics#2187)
   FRESHNESS    the skills checkout's freshness, shared by the preflight and ``refresh``
   ghprobe(b)   the GitHub probe (``gh_bound`` = FLEET_GH_TIMEOUT, then GHPROBE), shared by the
                preflight and the far sides that create a worker session (launch, unstick)
