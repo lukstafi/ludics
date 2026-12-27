@@ -742,6 +742,9 @@ It also checks that `.github/ship-pr-merge-build` names every Ubuntu unit shard 
 `--foreign-env`, which CI's shards pass, runs the tests under the settings an execution leg
 forwards, each naming a box no fixture has, and under a `TMPDIR` that is a link, as on macOS
 (#2035): add it to `--modules` to reproduce a shard that is red only in CI.
+Every run fills one directory of compiled modules and names it in `PYTHONPYCACHEPREFIX`, so what
+the tests start does not compile the package again at each start (#2276). A module is used only
+while its source hashes as it did.
 Every run refuses a temp directory inside a checkout, exit 2, before loading anything (#2117); a
 module run by `scripts/py -m unittest` does not. Either way `ludics.tests` gives the tests a scratch
 polling-budget directory in place of this box's.
