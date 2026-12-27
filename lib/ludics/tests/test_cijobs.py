@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[3]
 PR_REVIEW = {"pr-review", "pr-review-2", "pr-review-hostile", "pr-review-crlf"}
 FLEET = {"fleet-worker", "fleet-helpers"}
 UNITS = {"python", "python-unit"}
+READ = {"python-unit"}  # what a Markdown file that a unit module reads runs: pyright reads none
 REST = {"cleanup", "wake-lab", "windows-driver"}
 EVERY = PR_REVIEW | FLEET | UNITS | REST
 
@@ -72,11 +73,17 @@ class Live(unittest.TestCase):
             ("lib/ludics/owed.py", UNITS),
             ("lib/ludics/tests/wave_harness.py", UNITS),
             ("issue-wave/scripts/test-windows-driver.ps1", {"windows-driver"} | UNITS),
-            ("issue-wave/templates/shared/landing.md", {"fleet-worker"} | UNITS),
-            ("README.md", {"fleet-worker"} | UNITS),
+            ("issue-wave/templates/shared/landing.md", {"fleet-worker"} | READ),
+            ("README.md", {"fleet-worker"} | READ),
             ("ship-pr/scripts/pr-review.sh", PR_REVIEW | UNITS),
             ("ship-pr/scripts/pr-review-api-contract.sh", {"pr-review-2", "pr-review-hostile"} | UNITS),
             (".github/workflows/macos-weekly.yml", {"pr-review-2", "pr-review-hostile", "fleet-worker"} | UNITS),
+            ("ship-pr/scripts/run-pr-review-hostile.sh", {"pr-review-hostile"} | UNITS),
+            ("ship-pr/scripts/post-merge-cleanup.sh", {"cleanup"} | UNITS),
+            ("issue-wave/scripts/bg-run.sh", FLEET | UNITS),
+            ("scripts/install-linux.sh", {"wake-lab"} | UNITS),
+            ("scripts/run-bash32.sh", UNITS),
+            (".github/workflows/suite-map-weekly.yml", UNITS),
             ("scripts/py", EVERY - {"wake-lab", "windows-driver"}),
             ("scripts/run-python-tests.py", UNITS),
             ("scripts/check-scratch-dirs.sh", UNITS),  # its suite runs in the lint job, which none skips
@@ -85,14 +92,14 @@ class Live(unittest.TestCase):
             ("scripts/wake-lab.sh", {"wake-lab", "fleet-helpers"} | UNITS),
             ("scripts/wake-lab-wsl.sh", {"wake-lab"} | UNITS),
             ("scripts/wake-lab-idle.sh", {"wake-lab"} | UNITS),
-            (".github/wave-brief.md", UNITS),
+            (".github/wave-brief.md", READ),
             # Markdown that a unit module compares with code (#2110), and Markdown that none does.
-            ("issue-planning/SKILL.md", UNITS),
-            ("ship-pr/SKILL.md", UNITS),
-            ("issue-wave/references/coordinator-kit.md", UNITS),
+            ("issue-planning/SKILL.md", READ),
+            ("ship-pr/SKILL.md", READ),
+            ("issue-wave/references/coordinator-kit.md", READ),
             ("after-merge/SKILL.md", set[str]()),
             # The map itself, which this module and test_owed.py judge.
-            ("lib/ludics/README.md", UNITS),
+            ("lib/ludics/README.md", READ),
         ):
             with self.subTest(path):
                 self.assertEqual(self.runs(path), want)
@@ -201,7 +208,7 @@ class Live(unittest.TestCase):
             with self.subTest(path):
                 reached = cijobs.reached(owed.Change(path), [owed.Change(path)], tree, mapping, jobs)
                 assert reached is not None
-                self.assertLessEqual(UNITS, reached, f"{module} reads {path}: list it in suitemap.FILES, with its line in the map")
+                self.assertLessEqual(READ, reached, f"{module} reads {path}: list it in suitemap.FILES, with its line in the map")
 
     def test_a_scratch_join_opens_no_file_of_the_checkout(self) -> None:
         for source, want in (

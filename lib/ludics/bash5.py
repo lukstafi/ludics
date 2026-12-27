@@ -231,12 +231,13 @@ def whole(template: str, checks: Mapping[str, list[Check]]) -> list[tuple[str, s
     return found
 
 
-def record(runs: owed.Runs, plans: tuple[Plan, Plan, Plan], checks: Mapping[str, list[Check]]) -> tuple[list[str], list[str]]:
+def record(runs: owed.Runs, plans: tuple[Plan, Plan, Plan], checks: Mapping[str, list[Check]],
+           units: bool) -> tuple[list[str], list[str]]:
     """The table's rows, and what keeps it from being whole. The plans are the head's, the merge
-    base's and the base branch's."""
+    base's and the base branch's; ``units`` says that every unit module is owed."""
     head, start, base = plans
     sections = head.sections
-    if owed.PYRIGHT in runs:
+    if units:
         # Beside the modules owed by name, never for them: each run must stand in both trees itself.
         runs = {**runs, ALL_UNITS: set()}
     rows: list[str] = []
@@ -313,8 +314,9 @@ def run(args: list[str]) -> int:
     start = owed.git("merge-base", base, sha).strip()
     if start == sha:
         cli.exit_with(2, f"{shell_quote(branch)} already holds {sha}, the head of {pr}, so there is no diff to read")
-    runs, _, bare = owed.owe(owed.changes(["--base", base]), tree, mapping)
-    rows, gaps = record(runs, (head, plan_at(start), plan_at(base)), read_checks(session, target.repo, sha))
+    diff = owed.changes(["--base", base])
+    runs, _, bare = owed.owe(diff, tree, mapping)
+    rows, gaps = record(runs, (head, plan_at(start), plan_at(base)), read_checks(session, target.repo, sha), owed.packaged(diff))
     if gaps:
         cli.exit_with(1, f"no table for {pr} at {sha}, since these are no record yet:\n" + "\n".join(f"- {gap}" for gap in gaps))
     if rows:

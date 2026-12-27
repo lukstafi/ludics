@@ -324,6 +324,9 @@ the committed diff from the merge base to HEAD. Add `--head REF` to inspect anot
 the checkout's current map. Use `--paths PATH ...` instead for checkout-relative paths without
 hunks (whole files). The one directory key, `issue-wave/templates/`, covers every path below it.
 The files that are no module and may have a line are `FILES` in `checkprompts/suitemap.py`.
+A changed suite also selects each suite that sources it: every `test-pr-review-*.sh` for
+`test-pr-review-lib.sh` (#2182). A note names the unit modules that import a changed module and that
+its line leaves out: add those that test it to the line.
 A `#` line is a note, every other line a command, and a line that ends in a backslash goes on in the
 next. The unit modules are one `run-python-tests.py --modules` command. The suites a Mac runs come
 last, as one `scripts/run-bash32.sh --jobs` command that runs them side by side (#217), after the
@@ -336,7 +339,8 @@ changes, which are not read. See `owed.py` for the exact boundaries.
 `scripts/py -m ludics.bash5 <pr>` joins that list with the jobs that ran it at the PR's head and prints
 the Bash 5 table for the PR body, or names what keeps it from being whole (#2123).
 CI reads the same map: `cijobs.py` names the jobs of `skill-scripts.yml` a pull request skips
-(#938), so a line that is too short also skips the suite there, until `main`'s full run.
+(#938), so a line that is too short also skips the suite there, until `main`'s full run. A change to
+`skill-scripts.yml` or `scripts/preflight.sh` runs every job there, whatever its line says.
 `scripts/py -m ludics.suitetrace` finds such lines: it runs the suites on copies that record which
 functions they call, and names each line that misses a job (#2036). It runs weekly, in
 `.github/workflows/suite-map-weekly.yml`; what it does not see is in its header.
@@ -412,6 +416,56 @@ scripts/wake-lab-idle.sh
     ship-pr/scripts/test-pr-review-api-contract.sh
     lib/ludics/tests/test_prreview_base.py
     lib/ludics/tests/test_localci.py
+    lib/ludics/tests/test_owed.py
+    lib/ludics/tests/test_bash5.py
+
+.github/workflows/api-contract.yml .github/workflows/base-watch-reusable.yml
+.github/workflows/recorded-times-weekly.yml .github/workflows/suite-map-weekly.yml
+.github/workflows/windows-git-bash.yml
+    scripts/test-workflow-reporters.py
+    lib/ludics/tests/test_bash5.py
+
+.github/workflows/base-watch.yml
+    lib/ludics/tests/test_bash5.py
+
+.github/workflows/skill-scripts.yml
+    scripts/test-python-shards.py
+    scripts/test-preflight.sh
+    scripts/test-workflow-reporters.py
+    lib/ludics/tests/test_bash5.py
+    lib/ludics/tests/test_cijobs.py
+    lib/ludics/tests/test_localci.py
+    lib/ludics/tests/test_owed.py
+    lib/ludics/tests/test_prreview_base.py
+    lib/ludics/tests/test_suitetrace.py
+
+ship-pr/scripts/run-pr-review-hostile.sh
+    ship-pr/scripts/test-pr-review-hostile.py
+
+ship-pr/scripts/post-merge-cleanup.sh
+    ship-pr/scripts/test-post-merge-cleanup.sh
+    lib/ludics/tests/test_postmergecleanup.py
+    lib/ludics/tests/test_checkprompts_cli.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
+
+issue-wave/scripts/bg-run.sh
+    issue-wave/scripts/test-bg-run.sh
+    issue-wave/scripts/test-fleet-worker.sh unstick "gemini workers" board "conclude --from-bg-run" tip-run "execution revisions resolve" "execution leg (under bg-run" "execution slot" "wave kit"
+    lib/ludics/tests/test_bgrun.py
+    lib/ludics/tests/test_fleetworker_execution.py
+    lib/ludics/tests/test_fleetworker_graces.py
+    lib/ludics/tests/test_fleetworker_idleleg.py
+    lib/ludics/tests/test_fleetworker_takeover.py
+    lib/ludics/tests/test_fleetworker_tiprun.py
+    lib/ludics/tests/test_fleetworker_transport.py
+    lib/ludics/tests/test_fleetworker_wave_heartbeat.py
+    lib/ludics/tests/test_fleetworker_wavecritiques.py
+    lib/ludics/tests/test_peerplan.py
+    lib/ludics/tests/test_peerplan_runs.py
+    lib/ludics/tests/test_unstick_turnlock.py
+
+issue-wave/scripts/cache-misses.py
+    issue-wave/scripts/test-cache-misses.py
 
 ship-pr/scripts/pr-review-api-contract.sh
     ship-pr/scripts/test-pr-review-api-contract.sh
@@ -503,6 +557,31 @@ scripts/run-python-tests.py
 scripts/run-against-base.sh
     scripts/test-run-against-base.sh
     scripts/test-check-ps-pipes.sh
+
+scripts/run-bash32.sh
+    scripts/test-run-bash32.sh
+
+scripts/run-suites.sh
+    scripts/test-run-suites.sh
+    scripts/test-run-bash32.sh
+    scripts/test-preflight.sh
+
+scripts/install-linux.sh
+    scripts/test-install-linux.py
+    scripts/test-preflight.sh
+    lib/ludics/tests/test_checkprompts_cli.py
+
+scripts/fleet-peers.py
+    scripts/test-fleet-peers.py
+    lib/ludics/tests/test_checkprompts_cli.py
+
+scripts/age-check.sh
+    lib/ludics/tests/test_agecheck.py
+
+scripts/preflight.sh
+    scripts/test-preflight.sh
+    issue-wave/scripts/test-fleet-worker.sh "the real checkout"
+    lib/ludics/tests/test_owed.py
 
 scripts/check-bidi-controls.sh
     scripts/test-check-bidi-controls.sh
@@ -1123,6 +1202,8 @@ fleetworker/supervision.py
     issue-wave/scripts/test-fleet-worker.sh load "prs (" sibling-scan "wave kit" "section watchdog" "section leftover check"
     issue-wave/scripts/test-cache-misses.py
     lib/ludics/tests/test_fleetworker_supervision.py
+    lib/ludics/tests/test_fleetworker_workers.py
+    lib/ludics/tests/test_fleetworker_wave_heartbeat.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
 
 fleetworker/lastpushed.py

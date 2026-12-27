@@ -2,6 +2,7 @@
 
 import ast
 import contextlib
+import os
 import re
 import shlex
 import shutil
@@ -133,12 +134,95 @@ class Selections(unittest.TestCase):
                                                f"{BASH} scripts/test-preflight.sh"]),
             ("scripts/guard-import-closure.py", [f"{BASH} scripts/test-preflight.sh"]),
             ("lib/ludics/README.md", ["scripts/py -m unittest ludics.tests.test_owed"]),
+            ("ship-pr/scripts/run-pr-review-hostile.sh", ["# CI on ubuntu: ship-pr/scripts/test-pr-review-hostile.py"]),
+            ("ship-pr/scripts/post-merge-cleanup.sh", [
+                f"{BASH} env SHIP_PR_TEST_JOBS=4 ship-pr/scripts/test-post-merge-cleanup.sh", *units("postmergecleanup")]),
+            ("issue-wave/scripts/bg-run.sh", [f"{BASH} issue-wave/scripts/test-bg-run.sh",
+                                              *launch("board", "conclude --from-bg-run", "execution slot", "wave kit"), *units("bgrun", "peerplan")]),
+            ("issue-wave/scripts/cache-misses.py", [misses]),
+            ("scripts/preflight.sh", [f"{BASH} scripts/test-preflight.sh", *launch("the real checkout"), *units("owed")]),
+            ("scripts/run-bash32.sh", [f"{BASH} scripts/test-run-bash32.sh"]),
+            ("scripts/run-suites.sh", [f"{BASH} scripts/test-{name}.sh" for name in ("run-suites", "run-bash32", "preflight")]),
+            ("scripts/install-linux.sh", [f"{BASH} python3 scripts/test-install-linux.py", *units("checkprompts_cli")]),
+            ("scripts/fleet-peers.py", [f"{BASH} python3 scripts/test-fleet-peers.py", *units("checkprompts_cli")]),
+            ("scripts/age-check.sh", units("agecheck")),
+            (SKILL_SCRIPTS, [shards, f"{BASH} scripts/test-preflight.sh", "# CI on ubuntu: scripts/test-workflow-reporters.py",
+                             *units("bash5", "cijobs", "localci", "owed", "prreview_base", "suitetrace")]),
+            *((f".github/workflows/{name}.yml", ["# CI on ubuntu: scripts/test-workflow-reporters.py", *units("bash5")])
+              for name in ("api-contract", "base-watch-reusable", "macos-weekly", "recorded-times-weekly", "suite-map-weekly",
+                           "windows-git-bash")),
+            (".github/workflows/base-watch.yml", units("bash5")),
+            ("lib/ludics/fleetworker/supervision.py", units("fleetworker_workers", "fleetworker_wave_heartbeat")),
         ):
             with self.subTest(path):
                 lines = self.select(path)
                 for command in want:
                     self.assertTrue(any(line == command or line.startswith(command + " ") for line in lines), command)
                 self.assertNotIn("# no suite mapping", "\n".join(lines))
+
+    def test_a_sourced_library_selects_the_suites_that_source_it(self) -> None:
+        review = "ship-pr/scripts/test-pr-review-"
+        every = [path for path in suitemap.suites(Tree(str(ROOT))) if fnmatchcase(path, owed.PR_REVIEW)]
+        self.assertIn(review + "watch.sh", every)
+        self.assertLessEqual({f"{BASH} {path}" for path in every}, {*self.select(review + "lib.sh")})
+        base = [line.rsplit("-", 1)[1] for line in self.select(review + "base-lib.sh") if line.startswith(BASH)]
+        self.assertEqual(sorted(base), ["lib.sh", "pushless.sh", "red.sh", "settle.sh", "verdict.sh"])
+        self.assertEqual([line for line in self.select(review + "merge.sh") if line.startswith(BASH)], [f"{BASH} {review}merge.sh"])
+
+    def test_which_lines_source_a_library(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = Path(tmp) / "scripts"
+            scripts.mkdir()
+            for name, text in (
+                ("lib", ""), ("quoted", 'source "$HERE/test-lib.sh"\n'), ("dot", "  . ./test-lib.sh || exit 2\n"),
+                ("through", ". 'test-dot.sh'\n"), ("comment", '# source "$HERE/test-lib.sh"\n'),
+                ("runs", '"$HERE/test-lib.sh"\n'), ("other", 'source "$HERE/test-lib.sh.bak"\nsource "$HERE/my-test-lib.sh"\n'),
+            ):
+                (scripts / f"test-{name}.sh").write_text(text, encoding="utf-8")
+            self.assertEqual(sorted(owed.sourcing(Tree(tmp), "scripts/test-lib.sh")),
+                             [f"scripts/test-{name}.sh" for name in ("dot", "quoted", "through")])
+
+    def test_a_unit_module_that_imports_the_changed_module_is_noted_unless_its_line_names_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tests = Path(tmp) / owed.UNITS
+            tests.mkdir(parents=True)
+            for name, text in (
+                ("named", "from ludics.pack import mod\n"), ("module", "from ludics.pack import other, mod as m\n"),
+                ("name", "def f():\n    from ludics.pack.mod import go\n"), ("dotted", "import ludics.pack.mod\n"),
+                ("sibling", "from ludics.pack import model\n"), ("text", "NAME = 'ludics.pack.mod'\n"), ("broken", "from ludics.pack import mod\ndef\n"),
+                ("long", "from ludics.pack import (  # both\n    other,\n    mod,\n)\n"), ("split", "from ludics.pack \\\n    import mod\n"),
+                ("inline", "if NAME: from ludics.pack import mod\n"), ("comment", "from ludics.pack import (\n    # set up (once)\n    mod,)\n"),
+                ("above", "from ..pack import mod\n"), ("top", "from .. import pack\n"), ("beside", "from .pack import mod\n"),
+                ("up", "from ..pack.mod import go\n"),
+            ):
+                (tests / f"test_{name}.py").write_text(text, encoding="utf-8")
+            path, line = "lib/ludics/pack/mod.py", [(owed.UNITS + "test_named.py",)]
+            tree = Tree(tmp)
+            _, notes = owed.select(owed.Change(path), [], tree, {"pack/mod.py": line})
+            self.assertEqual(notes, [f"# these import {path} {owed.IMPORT_NOTE} test_above test_broken test_comment test_dotted"
+                                    " test_inline test_long test_module test_name test_split test_up"])
+            line += [(owed.UNITS + f"test_{name}.py",)
+                     for name in ("above", "broken", "comment", "dotted", "inline", "long", "module", "name", "split", "up")]
+            self.assertEqual(owed.select(owed.Change(path), [], tree, {"pack/mod.py": line})[1], [])
+
+    def test_the_note_on_importers_quotes_each_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tests = Path(tmp) / owed.UNITS
+            tests.mkdir(parents=True)
+            names = ["test_$(echo bad)'x", "test_caf\u00e9", "test_two\nlines"]
+            for name in names:
+                (tests / f"{name}.py").write_text("import ludics.pack.mod\n", encoding="utf-8")
+            for locale in ("C", "C.UTF-8"):  # bash spells the \u00e9 by its locale, and reads either form back
+                with self.subTest(locale), patch.dict(os.environ, {"LC_ALL": locale}):
+                    _, [note] = owed.select(owed.Change("lib/ludics/pack/mod.py"), [], Tree(tmp), {"pack/mod.py": []})
+                    self.assertNotIn("\n", note)
+                    words = proc.run_tool("bash", ["-c", "printf '<%s>' " + note.partition(owed.IMPORT_NOTE)[2]]).stdout
+                    self.assertEqual(words, "".join(f"<{name}>" for name in sorted(names)))
+
+    def test_markdown_owes_no_type_check(self) -> None:
+        self.assertNotIn(owed.PYRIGHT, self.select("lib/ludics/README.md", "ship-pr/SKILL.md"))
+        self.assertIn(owed.UNIT_NOTE, self.select("lib/ludics/README.md"))
+        self.assertIn(owed.PYRIGHT, self.select("lib/ludics/README.md", "lib/ludics/owed.py"))
 
     def test_a_module_every_fleet_verb_imports_selects_both_fleet_suites(self) -> None:
         """A break at import stops every verb, and cijobs.py skips the job of the suite a line leaves out."""
@@ -205,15 +289,14 @@ class Selections(unittest.TestCase):
     def test_what_no_suite_covers_says_so(self) -> None:
         for path, want in (
             ("lib/ludics/tests/fake.py", "# only unit modules import helper lib/ludics/tests/fake.py, and CI runs them all"),
-            ("scripts/run-bash32.sh", "# no suite mapping: scripts/run-bash32.sh, these preflight.sh guards list it: bash32-wrapper"),
-            ("scripts/run-suites.sh", "# no suite mapping: scripts/run-suites.sh, these preflight.sh guards list it:"
-                                      " bash32-wrapper suite-runner"),
+            (".github/ship-pr-merge-build", "# no suite mapping: .github/ship-pr-merge-build, these preflight.sh guards"
+                                            " list it: python-shards"),
             ("after-merge/SKILL.md", "# no suite mapping: after-merge/SKILL.md, these preflight.sh guards list it:"
                                  " prompt-fixtures prompt-checks-fixtures"),
             ("lib/ludics/prreview/__init__.py", "# no suite mapping: lib/ludics/prreview/__init__.py"),
         ):
             with self.subTest(path):
-                self.assertEqual(self.select(path)[0], want)
+                self.assertIn(want, self.select(path))
 
     def test_only_unit_modules_import_the_helpers(self) -> None:
         tree = Tree(str(ROOT))
@@ -566,8 +649,7 @@ class CommittedRange(unittest.TestCase):
                 f"{BASH} scripts/test-wake-lab-linux.sh",
                 f"{BASH} scripts/test-wake-lab.sh"]),
             (".github/workflows/macos-weekly.yml", [
-                "scripts/py -m unittest ludics.tests.test_localci",
-                "scripts/py -m unittest ludics.tests.test_prreview_base",
+                *(f"scripts/py -m unittest ludics.tests.test_{name}" for name in ("bash5", "localci", "owed", "prreview_base")),
                 "# CI on ubuntu: scripts/test-workflow-reporters.py",
                 *launch("shard selection"),
                 f"{BASH} ship-pr/scripts/test-pr-review-api-contract.sh"]),
