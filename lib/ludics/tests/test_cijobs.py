@@ -86,6 +86,7 @@ class Live(unittest.TestCase):
             (".github/workflows/suite-map-weekly.yml", READ),
             ("scripts/py", EVERY - {"python", "wake-lab", "windows-driver"}),
             ("scripts/run-python-tests.py", READ),
+            ("pyrightconfig.json", UNITS),
             ("scripts/check-scratch-dirs.sh", READ),  # its suite runs in the lint job, which none skips
             ("scripts/check-silent-setup.sh", {"fleet-worker"} | READ),
             ("scripts/check-mac-addresses.sh", READ),

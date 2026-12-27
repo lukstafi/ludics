@@ -80,6 +80,7 @@ FILES = (
     "issue-wave/scripts/bg-run.sh",
     "issue-wave/scripts/cache-misses.py",
     "scripts/py",
+    "pyrightconfig.json",
     "README.md",
     "lib/ludics/README.md",
     ".github/wave-brief.md",

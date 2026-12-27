@@ -528,6 +528,11 @@ scripts/py
     scripts/test-preflight.sh
     scripts/test-python-shards.py
     scripts/test-run-against-base.sh
+    lib/ludics/tests/test_fleetworker_workers.py
+    lib/ludics/tests/test_suitetrace.py
+
+pyrightconfig.json
+    lib/ludics/tests/test_owed.py
 
 README.md
     issue-wave/scripts/test-fleet-worker.sh "the real checkout"

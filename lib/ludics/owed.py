@@ -66,8 +66,9 @@ name another do not say whether it is run or read, so what such an edit still ow
 - of any other shell file, the launcher suite among them, all that another edit owes.
 
 A changed file of the checkout that may name others, as that rule reads them (a suite, a module, a script), also
-owes test_owed when the Python files its code names are not the same ones as before, or when no two versions were
-compared: its cases hold live files to the runs that may read them as text.
+owes test_owed when its lines of code that name a file of JUDGED are not the same ones as before, or when no two
+versions were compared: cases there hold live files to who names which. What other cases there judge of a live file
+(a suite's sections or `expect` lines, an import) is not looked at.
 
 --carry SHA says of each owed run whether its green at SHA still counts, by whole file, and prints
 the commands of the void ones alone. A run is void when it reads a path that differs between SHA and
@@ -75,8 +76,8 @@ the head or, where the base moved, between the two merge bases. It reads its own
 command runs before the suite, what INPUTS and SECTION_READS record, and every path whose line in the map selects it. A
 run INPUTS leaves out reads every path, and so does each unit module. A CI-only suite gets no verdict,
 since CI runs it at each head. It cannot tell whether SHA had
-a green, of a clean tree. It judges commits, so with --head left out it refuses (exit 2) tracked files that have
-uncommitted changes. Otherwise this reports selection only, never coverage.
+a green, of a clean tree. It judges commits and reads the map and the suites from the checkout, so it refuses (exit 2)
+tracked files with uncommitted changes, whatever --head says. Otherwise this reports selection only, never coverage.
 """
 
 import ast
@@ -530,10 +531,11 @@ def spoken(path: str, text: str) -> Iterator[str]:
 
 
 def spells(texts: Iterable[str], path: str) -> bool:
-    """Whether one of the texts names the file, by its base name and any directory written before it."""
+    """Whether one of the texts names the file, by its base name and any directory written before it. A
+    shell variable there may be any directory."""
     folder, _, name = path.rpartition("/")
-    spelled = re.compile(rf"(?:([\w.-]*)/)?(?<![\w.-]){re.escape(name)}(?![\w-])")
-    return any(match[1] in (None, "", ".", "..", folder.rpartition("/")[2])
+    spelled = re.compile(rf"(?:(\$?[\w.-]*)/)?(?<![\w.-]){re.escape(name)}(?![\w-])")
+    return any(match[1] in (None, "", ".", "..", folder.rpartition("/")[2]) or match[1].startswith("$")
                for text in texts for match in spelled.finditer(text))
 
 
@@ -550,19 +552,19 @@ def readers(tree: Tree) -> dict[str, str]:
                    if script.endswith((".py", *SHELL)) and script not in known and script != PREFLIGHT}
 
 
+def judged(tree: Tree) -> set[str]:
+    """JUDGED: the files that a case of test_owed looks for in the code of others."""
+    return {*sm.suites(tree), *tree.files(UNITS + "*.py"), *RUN_ONLY, *(path for path in readers(tree) if path.endswith(".py"))}
+
+
 def renames(change: Change, tree: Tree) -> bool:
-    """Whether the Python files that the changed file's code names may be other ones than before."""
-    others = {*sm.suites(tree), *readers(tree)}
-    if change.path not in others:
+    """Whether the changed file's lines of code that name a file of JUDGED may be other ones than before."""
+    if change.path not in {*sm.suites(tree), *readers(tree)}:
         return False
     if not change.blobs:
         return True
-    old, new = change.sources()
-    before, after = ({word for text in spoken(change.path, version) for word in re.findall(r"[\w./-]+", text)}
-                     for version in (old, new))
-    moved = before ^ after  # few words, where a suite's own are many
-    return any(spells(moved, path) and spells(before, path) != spells(after, path)
-               for path in others if path.endswith(".py") and path != change.path)
+    before, after = ({line for text in spoken(change.path, version) for line in text.split("\n")} for version in change.sources())
+    return any(spells(before ^ after, path) for path in judged(tree) - {change.path})
 
 
 def read_as_text(path: str, line: list[tuple[str, ...]], tree: Tree, mapping: sm.SuiteMap) -> list[tuple[str, ...]]:
@@ -904,15 +906,14 @@ def run(args: list[str]) -> int:
     mapping = sm.read_suite_map(Report(actions=False), tree)
     if mapping is None:
         cli.exit_with(2, "invalid suite map, no commands selected")
-    if args[0] == "--base" and len(args) == 2:
+    if since or (args[0] == "--base" and len(args) == 2):
         # Two reads: an edit staged and then undone in the working tree alone is no difference from HEAD there.
         unread = sorted({path for against in (["--cached", "HEAD"], []) for path in
                          git("diff", "--name-only", "-z", *against, "--").split("\0")[:-1]})
         if unread:
             where = shell_quote(u(lat(unread[0]))) + (f" and {len(unread) - 1} more" if len(unread) > 1 else "")
             if since:
-                cli.exit_with(2, f"--carry judges commits, and there are uncommitted changes in {where}:"
-                                 " commit them, or leave them out with --head HEAD")
+                cli.exit_with(2, f"--carry judges commits, and there are uncommitted changes in {where}: commit them first")
             cli.say(f"# uncommitted changes were not read, in {where}")
     for line in commands(diff, tree, mapping, since):
         cli.say(line)

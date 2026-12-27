@@ -364,6 +364,15 @@ class OneRun(UnitModules):
         # With each of its sections traced, what is shared setup is known.
         self.assertEqual(self.only(TWO)[1][0], f"LEFT OUT a.py: {TWO} 'al pha' (reached by go)")
 
+    def test_every_name_the_report_prints_is_read_back(self) -> None:
+        names = ("caf\u00e9", "a\tb", "it's", "plain")
+        items = [suitetrace.Item(lat(TWO), lat(name), i, tuple(map(lat, names))) for i, name in enumerate(names)]
+        for item in items:
+            with self.subTest(item.shown):
+                self.assertEqual(suitetrace.named(items, item.shown), [item])
+        self.assertEqual(suitetrace.named(items, f"{TWO} 'caf\u00e9'"), items[:1])  # as the suite spells it
+        self.assertEqual(suitetrace.named(items, TWO), items)
+
     def test_a_name_that_is_no_run_is_refused(self) -> None:
         for name in ("scripts/test-gone.sh", f"{ONE} usage", "test_few", "", "'"):
             with self.subTest(name), self.assertRaises(cli.Exit) as end:

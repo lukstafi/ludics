@@ -611,7 +611,8 @@ class CommentsOnly(unittest.TestCase):
     def test_a_shell_comment_owes_the_runs_that_may_read_the_file(self) -> None:
         review = "ship-pr/scripts/test-pr-review-"
         for path, still, left_out in (
-            ("scripts/py", {"scripts/test-py.sh", "scripts/test-check-scratch-dirs.sh", "scripts/test-preflight.sh"},
+            ("scripts/py", {"scripts/test-py.sh", "scripts/test-check-scratch-dirs.sh", "scripts/test-preflight.sh",
+                            owed.UNITS + "test_fleetworker_workers.py"},  # which reads its interpreter order
              {FLEET, review + "lib.sh", "issue-wave/scripts/test-fleet-execution.py"}),
             # The base library also writes a suite that sources this one, by its name.
             (review + "lib.sh", {review + name for name in ("lib.sh", "base-lib.sh", "base-red.sh")}, {review + "merge.sh"}),
@@ -644,12 +645,15 @@ class CommentsOnly(unittest.TestCase):
                     self.assertEqual([text for text in code if reads.search(text)], [], suite)
 
     def test_a_change_to_which_files_a_file_names_owes_this_module(self) -> None:
-        farside = "lib/ludics/fleetworker/farside.py"
+        farside, merge = "lib/ludics/fleetworker/farside.py", "ship-pr/scripts/test-pr-review-merge.sh"
         for path, old, new, want in (
             (FLEET, "x\n", f"x {farside}\n", True), (FLEET, f"x {farside}\n", "x\n", True),  # #2227's own case
-            (FLEET, f"x {farside}\n", f"y\nz {farside}\n", False), (FLEET, "x\n", f"x\n# {farside}\n", False),
-            (FLEET, "x farside.py\n", f"x {farside}\n", False),  # the same file in other words
-            (FLEET, "x\n", "x lib/ludics/m.py other/farside.py\n", False), (FLEET, "x\n", "x scripts/py\n", False),
+            (FLEET, f"x {farside}\n", f"y\nx {farside}\n", False), (FLEET, "x\n", f"x\n# {farside}\n", False),
+            (FLEET, "x\n", "x lib/ludics/m.py other/farside.py\n", False), (FLEET, "x\n", "x scripts/wake-lab.sh\n", False),
+            # Named already, and now read as text; named beside its source line; a helper of the unit modules.
+            (merge, 'cp "$D/scripts/py" x\n', 'cp "$D/scripts/py" x\ngrep -q y "$D/scripts/py"\n', True),
+            (merge, 'source "$D/test-pr-review-lib.sh"\n', 'source "$D/test-pr-review-lib.sh"\ngrep -q y "$D/test-pr-review-lib.sh"\n', True),
+            (merge, "x\n", "x lib/ludics/tests/fake.py\n", True),
             ("lib/ludics/cli.py", "x = 1\n", "x = 'farside.py'\n", True), ("lib/ludics/cli.py", "x = 1\n", '"""farside.py"""\nx = 1\n', False),
             ("scripts/run-suites.sh", "x\n", f"x {farside}\n", True), ("README.md", "x\n", f"x {farside}\n", False),
         ):
@@ -668,7 +672,8 @@ class CommentsOnly(unittest.TestCase):
         ):
             with self.subTest(text), patch.object(Tree, "read", return_value=text):
                 self.assertEqual(owed.names(self.tree, "lib/ludics/m.py", "lib/ludics/fleetworker/registry.py"), named)
-        for text, named in (("sed 1d lib/ludics/grammar.py", True), ("  # as grammar.py says", False)):
+        for text, named in (("sed 1d lib/ludics/grammar.py", True), ("  # as grammar.py says", False), ('sed 1d "$LIB/grammar.py"', True),
+                            ('sed 1d "${LIB}/grammar.py"', True), ('sed 1d "$LIB/other/grammar.py"', False)):
             with self.subTest(text), patch.object(Tree, "read", return_value=text):
                 self.assertEqual(owed.names(self.tree, "scripts/m.sh", "lib/ludics/grammar.py"), named)
 
@@ -923,7 +928,7 @@ class CommittedRange(unittest.TestCase):
         try:
             target.write_text(text + "# edit\n", encoding="utf-8")
             dirty, named = select(), select("--head", "main")
-            refused, carried = select("--carry", "main"), select("--head", "HEAD", "--carry", "main")
+            refused = [select("--carry", "main"), select("--head", "HEAD", "--carry", "main")]
             git(self.tmp, "add", path)
             staged = select()
             # The index alone holds the edit now, and `git diff HEAD` would say nothing.
@@ -936,8 +941,10 @@ class CommittedRange(unittest.TestCase):
         for done in (dirty, staged, undone):
             self.assertEqual((done.rc, done.stdout), (clean.rc, f"# uncommitted changes were not read, in {path}\n"))
         # A verdict beside the edit read as one of it, and the same call voided the run once it was committed.
-        self.assertEqual((refused.rc, refused.stdout, carried.rc), (2, "", 0))
-        self.assertIn(f"there are uncommitted changes in {path}: commit them", refused.stderr)
+        # A named head is no way past it: the map and the suites are the checkout's.
+        for done in refused:
+            self.assertEqual((done.rc, done.stdout), (2, ""))
+            self.assertIn(f"there are uncommitted changes in {path}: commit them first", done.stderr)
 
     def test_merge_build_without_its_neighbours(self) -> None:
         shards = f"{BASH} python3 scripts/test-python-shards.py"

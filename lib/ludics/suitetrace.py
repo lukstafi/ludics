@@ -67,8 +67,8 @@ THE READS. ``owed --carry`` lets a green stand by ``owed.INPUTS`` and ``owed.SEC
 line names each file a run read that would not void its green: the table has no entry for it, and no line of
 the map sends the file to the run. It changes no exit status either.
 
-ONE RUN. SUITE is a suite's path, for all its runs, or one run as the report spells it, in one argument: the path
-and the whole name of a section, in shell words. Any other name is refused (exit 2). ``judge OUT --only SUITE`` asks for those traces
+ONE RUN. SUITE is a suite's path, for all its runs, or one run, in one argument: as the report spells it, or the path
+and the whole name of a section in shell words. Any other name is refused (exit 2). ``judge OUT --only SUITE`` asks for those traces
 alone and prints what they show without the rest: the missing jobs, the files that are no input, and the
 LEFT OUT lines but for what depends on how many runs reach a name. Of a unit module those are the lines whose
 module it imports, and of a section on its own none. A MAYBE LEFT OUT line has the other lines of the map
@@ -240,7 +240,7 @@ def named(found: list[Item], name: str) -> list[Item]:
         words = [lat(word) for word in shlex.split(name)]
     except ValueError:
         words = []
-    chosen = [item for item in found if words in ([item.suite], [item.suite, item.section])]
+    chosen = [item for item in found if name == item.shown or words in ([item.suite], [item.suite, item.section])]
     if not chosen:
         cli.exit_with(2, f"no traced run is named {shell_quote(name)} (suitetrace.py, ONE RUN)")
     return chosen
