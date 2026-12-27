@@ -6,10 +6,7 @@ modules imported after it are then loaded from ``~/.cache/ludics/bytecode/<Pytho
 
 SCOPE. The checkout at ``~/ludics`` alone, on POSIX: every wave starts its commands there, and one file
 for each module and Python minor version is all the cache can hold. A worktree, a clone elsewhere and
-native Windows (Git Bash's interpreter) import as before. So does a process that has loaded ``unittest``
-before the package, as every way to start the unit tests does: a test run neither reads nor writes the
-cache, even where a change under test widens this scope. Boundary: a program a test starts is a start like
-any other, so it is the test that gives it a scratch home. Only this interpreter is told: no variable, no
+native Windows (Git Bash's interpreter) import as before. Only this interpreter is told: no variable, no
 argument, so a program it runs and a reader of ``ps`` see what they saw. ``PYTHONDONTWRITEBYTECODE`` is
 about ``__pycache__`` and does not stop it.
 
