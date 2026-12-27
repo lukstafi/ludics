@@ -1749,14 +1749,18 @@ echoed() { streamed "$1" "\"uuid\":\"$(tail -n 1 "$ISSUE_WAVE_STATE/workers/$1/i
 # outlives its turns (ludics-lite#259) and an IDLE one still owns its worktree, so a case that
 # needs it finished closes it; for a worker that already ended, close prints its verdict.
 # An IDLE one is ended here as close ends it, by its feeder, and waited out in tenths: close itself
-# reads each second, once per settle (ludics#2202). Any other, or one still up after 10 s, is close's.
+# reads each second, once per settle (ludics#2202). Any other, one still up after 10 s, or one that
+# exited with a failure, is close's, whose verdict is the status here.
 settle() {
   local d="$ISSUE_WAVE_STATE/workers/$1" p
   within "$1" "$FW" attach testbox "$1" --interval 1 >"$TMP/settled.$1" 2>&1
   if grep -q "^IDLE " "$TMP/settled.$1" && p=$(cat "$d/feeder.pid" 2>/dev/null) &&
       case "$(ps -ww -o command= -p "$p")" in *tail*"$d/input.jsonl"*) kill "$p" ;; *) false ;; esac; then
     for _ in $(seq 100); do
-      [ -e "$d/exit" ] && ! "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" has-session -t "=iw-${1//./+}" 2>/dev/null && return 0
+      if [ -s "$d/exit" ] && ! "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" has-session -t "=iw-${1//./+}" 2>/dev/null; then
+        [ "$(cat "$d/exit")" != 0 ] || return 0
+        break
+      fi
       sleep 0.1
     done
   fi
@@ -9922,7 +9926,7 @@ grep -q "^after-measurements$" <<<"$out" && ok "...and runs" || ko "the batch un
 # $GPU_APPS: a planted sleep, and a leftover the hold's command adds to the list and leaves running in
 # its group. Only the planted one is a co-tenant. The other probes are pointed at nothing.
 mkdir -p "$TMP/gpu"
-printf '%s\n' '#!/bin/sh' '[ -z "${GPU_SLOW:-}" ] || ! rm "$GPU_SLOW" 2>/dev/null || sleep 3' 'echo "$PPID, fleet-hold, 1"' 'while read -r pid; do echo "$pid, stub-gpu-app, 640"; done < "$GPU_APPS"' > "$TMP/gpu/nvidia-smi"
+printf '%s\n' '#!/bin/sh' '! rm "$GPU_APPS.slow" 2>/dev/null || sleep 3' 'echo "$PPID, fleet-hold, 1"' 'while read -r pid; do echo "$pid, stub-gpu-app, 640"; done < "$GPU_APPS"' > "$TMP/gpu/nvidia-smi"
 chmod +x "$TMP/gpu/nvidia-smi"
 FWG=(env GPU_APPS="$TMP/gpu/apps" FLEET_NVIDIA_SMI="$TMP/gpu/nvidia-smi" FLEET_DRM_PROC="$TMP/gpu/no-proc" FLEET_IOREG="$TMP/gpu/no-ioreg" "${FWS[@]}")
 gpurec="$HOME/.local/state/fleet-execution-slots/testbox/measurement.gpu-measure.gpu.jsonl"
@@ -9946,9 +9950,9 @@ expect "a hold whose command cannot be started is refused" 127 "EXECUTION HOLD R
 [ "$(grep -c '' "$gpurec")" -eq 6 ] && ok "...and records no snapshot, which would read as a hold that never closed" || ko "the unstarted hold's record: $(cat "$gpurec")"
 # A 4 s command under a 2 s deadline, beside a 3 s opening probe: a deadline counted from the end of
 # the probe (as when the snapshot ran with the command already started) would let it finish, exit 0.
-: > "$TMP/gpu/slow-once"   # the closing probe has no part in it, and takes no 3 s
+: > "$TMP/gpu/apps.slow"   # the closing probe has no part in it, and takes no 3 s
 expect "a slow opening probe does not eat into --deadline, which counts from the command's start" 124 "EXECUTION HOLD testbox: --deadline 2s reached" -- \
-  env GPU_SLOW="$TMP/gpu/slow-once" "${FWG[@]}" execution hold --request gpu-measure --deadline 2 -- sleep 4
+  "${FWG[@]}" execution hold --request gpu-measure --deadline 2 -- sleep 4
 kill "$planted" 2>/dev/null; wait "$planted" 2>/dev/null
 jq -n '{request_id:"gpu-measure", verdict:"pass", log:"/dev/null", evidence:"fixture: measured",
   observed_sha:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", remote_checkout:"/tmp/x", handle:"fixture"}' > "$TMP/gpu-done.json"
