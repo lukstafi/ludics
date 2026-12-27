@@ -713,11 +713,12 @@ def _head_findings_at(comments: list[Json], reviews: list[Json], rev: str, head_
 
 
 def _rerun_in_flight(comments: list[Json], reviews: list[Json], rev: str, head_sha: str, eyes_at: str) -> bool:
-    """Is the 👀 a round still going: newer than every review and comment of the reviewer's, and not
-    older than a Completed or Failed row on this head, which ended it? Fail-closed for the 👍 path,
+    """Is the 👀 a round still going: newer than every review and comment of the reviewer's and
+    every edit of one, and not older than a Completed or Failed row on this head, which ended it? Fail-closed for the 👍 path,
     its one caller: a rerun that ended leaves the head ``idle`` there, whatever it ended as."""
     said = [idx(r, "submitted_at") for r in reviews if login_is(r, rev)]
-    said += [idx(c, "created_at") for c in comments if login_is(c, rev) and not _is_summary(c)]
+    said += [alt(idx(c, "updated_at"), idx(c, "created_at"))
+             for c in comments if login_is(c, rev) and not _is_summary(c)]
     _kind, done_at, done_sha = _done_row(comments, rev)
     ended_at = done_at if done_sha and head_sha.startswith(done_sha) else ""
     return bool(eyes_at) and eyes_at > newest(jstr(alt(jmax(said), "")), ended_at)

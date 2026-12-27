@@ -956,6 +956,9 @@ class NudgeRead(unittest.TestCase):
             ("the row Completed since", 120, [row(done, HEAD)], [], "idle"),
             ("the row Failed since", 120, [row(broke, HEAD)], [], "idle"),
             ("a receipt since", 120, [comment(2, iso(60), clean)], [], "idle"),
+            ("a findings comment edited since", 120, [{**comment(2, iso(300), (
+                f"Codex Review: two issues.\n\n**Reviewed commit:** `{HEAD[:10]}`")), "updated_at": iso(60)}], [],
+             "idle"),
             ("a review of another commit since", 120, [], [review(6, "b" * 40, iso(60))], "idle"),
         ):
             for plus in (400, 600):
