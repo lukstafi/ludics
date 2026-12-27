@@ -2,6 +2,7 @@
 
 import ast
 import contextlib
+import os
 import re
 import shlex
 import shutil
@@ -211,11 +212,12 @@ class Selections(unittest.TestCase):
             names = ["test_$(echo bad)'x", "test_caf\u00e9", "test_two\nlines"]
             for name in names:
                 (tests / f"{name}.py").write_text("import ludics.pack.mod\n", encoding="utf-8")
-            _, [note] = owed.select(owed.Change("lib/ludics/pack/mod.py"), [], Tree(tmp), {"pack/mod.py": []})
-            self.assertNotIn("\n", note)
-            self.assertIn("test_caf\u00e9", note)
-            words = proc.run_tool("bash", ["-c", "printf '<%s>' " + note.partition(owed.IMPORT_NOTE)[2]]).stdout
-            self.assertEqual(words, "".join(f"<{name}>" for name in sorted(names)))
+            for locale in ("C", "C.UTF-8"):  # bash spells the \u00e9 by its locale, and reads either form back
+                with self.subTest(locale), patch.dict(os.environ, {"LC_ALL": locale}):
+                    _, [note] = owed.select(owed.Change("lib/ludics/pack/mod.py"), [], Tree(tmp), {"pack/mod.py": []})
+                    self.assertNotIn("\n", note)
+                    words = proc.run_tool("bash", ["-c", "printf '<%s>' " + note.partition(owed.IMPORT_NOTE)[2]]).stdout
+                    self.assertEqual(words, "".join(f"<{name}>" for name in sorted(names)))
 
     def test_markdown_owes_no_type_check(self) -> None:
         self.assertNotIn(owed.PYRIGHT, self.select("lib/ludics/README.md", "ship-pr/SKILL.md"))
