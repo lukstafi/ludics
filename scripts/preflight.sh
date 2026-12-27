@@ -781,6 +781,17 @@ if [ -n "$ONE_STEP" ]; then
   exit "$?"
 fi
 
+# Each step under --jobs is a new process that reads this script again, so it reads a copy, taken
+# before the git calls below can leave time for an edit. A copy cut short by a writer could pass
+# every step with nothing run: its last line says whether it is whole.
+if [ "$JOBS" -gt 1 ]; then
+  SBS=$(mktemp -d "${TMPDIR:-/tmp}/preflight-jobs.XXXXXX") || die "no scratch directory for --jobs"
+  SBS=$(CDPATH= cd "$SBS" && pwd -P) || die "no scratch directory for --jobs"
+  trap 'rm -rf "${SBS:?}"' EXIT
+  { cp "$SELF" "$SBS/preflight.sh" && [ "$(tail -n 1 "$SBS/preflight.sh")" = '}' ]; } ||
+    die "--jobs got no whole copy of $(printf '%q' "$SELF"): is it being rewritten? Run this again"
+fi
+
 if [ "${#WANTED[@]}" -eq 0 ]; then
   for entry in "${STEPS[@]}"; do WANTED+=("${entry%%:*}"); done
   printf 'preflight: judging %s\n' "$ROOT"
@@ -926,11 +937,6 @@ run_side_by_side() {
   local runner="${SELF%/*}/run-suites.sh" name line i pid rc
   local lines=()
   [ -x "$runner" ] || die "--jobs needs $runner, which is not there or not executable"
-  SBS=$(mktemp -d "${TMPDIR:-/tmp}/preflight-jobs.XXXXXX") || die "no scratch directory for --jobs"
-  SBS=$(CDPATH= cd "$SBS" && pwd -P) || die "no scratch directory for --jobs"
-  trap 'rm -rf "${SBS:?}"' EXIT
-  # Each step is a new process that reads this script again, so it reads a copy no edit reaches.
-  cp "$SELF" "$SBS/preflight.sh" || die "--jobs cannot copy $SELF"
   for name in "${WANTED[@]}"; do
     line="$(printf 'bash %q --root %q --one-step' "$SBS/preflight.sh" "$ROOT")"
     [ -z "$REQUIRE_TOOLS" ] || line="$line --require-tools"

@@ -701,19 +701,21 @@ midrun midrun_plain plain
 [ ! -e "$T/rewritten" ] && [ "$midrun_sets" -gt 1 ] \
   && ok "...while without the group the same rewrite runs the steps again" \
   || ko "negative control: without the group, exit $midrun_rc, $midrun_sets set(s) -- $midrun_out"
-# Under --jobs 2 the third step starts after the rewrite, which leaves a script that fails.
+# Under --jobs the steps are new processes. The rewrite comes with the run's first git call, before
+# any step starts, and leaves a script that fails.
 tree midrun_jobs
-mkdir -p "$TMP/midrun_jobs_bin"
+mkdir -p "$TMP/midrun_jobs_bin" "$TMP/midrun_git" "$TMP/midrun_cp"
 cp "$PF" "$HERE/run-suites.sh" "$TMP/midrun_jobs_bin/"
-printf '#!/usr/bin/env bash\nfor i in {1..100}; do [ ! -e begun ] || break; sleep 0.1; done\necho "exit 9" >"%s"\n: >edited\n' \
-  "$TMP/midrun_jobs_bin/preflight.sh" >"$T/scripts/check-jq-shapes.sh"
-printf '#!/usr/bin/env bash\n: >begun\nfor i in {1..100}; do [ ! -e edited ] || exit 0; sleep 0.1; done\nexit 1\n' \
-  >"$T/scripts/check-scratch-dirs.sh"
-chmod +x "$T"/scripts/check-*.sh
-expect "...and a --jobs step that starts after the rewrite still runs the script the run began with" \
-  0 '3 passed, 0 failed, 0 skipped' -- "$TMP/midrun_jobs_bin/preflight.sh" --root "$T" --jobs 2 jq-shapes scratch-dirs modes
+printf '#!/usr/bin/env bash\necho "exit 9" >"%s"\nexec "%s" "$@"\n' "$TMP/midrun_jobs_bin/preflight.sh" "$(command -v git)" \
+  >"$TMP/midrun_git/git"
+printf '#!/usr/bin/env bash\n: >"$2"\n' >"$TMP/midrun_cp/cp"
+chmod +x "$TMP/midrun_git/git" "$TMP/midrun_cp/cp"
+expect "...and --jobs steps that start after the rewrite still run the script the run began with" \
+  0 '2 passed, 0 failed, 0 skipped' -- env PATH="$TMP/midrun_git:$PATH" "$TMP/midrun_jobs_bin/preflight.sh" --root "$T" --jobs 2 syntax modes
 [ "$(cat "$TMP/midrun_jobs_bin/preflight.sh")" = 'exit 9' ] \
   && ok "...which that run had rewritten" || ko "the --jobs run did not rewrite its script, so the case above proves nothing"
+expect "...and a copy caught empty by a writer is refused, not run as steps that pass" \
+  2 '--jobs got no whole copy of' -- env PATH="$TMP/midrun_cp:$PATH" "$PF" --root "$T" --jobs 2 syntax modes
 
 for bad in 0 2x 08 '' 1000; do
   expect "--jobs $(printf '%q' "$bad") is refused" 2 '--jobs takes a whole number from 1 to 999' -- "$PF" --root "$T" --jobs "$bad" syntax
