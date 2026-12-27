@@ -36,18 +36,10 @@ def scratch(case: unittest.TestCase) -> Path:
     return Path(made.name).resolve()
 
 
-def reads_show() -> bool:
-    """Whether a read moves a file's access time, where the temporary files are."""
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp, "file")
-        path.write_text("x", encoding="utf-8")
-        os.utime(path, (1, 1))
-        path.read_bytes()
-        return path.stat().st_atime != 1
-
-
-# A volume mounted noatime runs no trace. CI's must, so there a case is never skipped.
-traced = unittest.skipUnless(os.environ.get("GITHUB_ACTIONS") == "true" or reads_show(), "reads leave no access time here")
+def needs_times(case: unittest.TestCase) -> None:
+    """A volume that shows no read, or no copy, runs no trace. CI's must, so there a case is never skipped."""
+    if os.environ.get("GITHUB_ACTIONS") != "true" and not suitetrace.times_tell(scratch(case)):
+        case.skipTest("reads or copies leave no access time here")
 
 
 def write(root: Path, files: dict[str, str]) -> None:
@@ -368,8 +360,8 @@ class Files(Checkout):
                     back = proc.run_tool("bash", ["-c", "printf '<%s>' " + " ".join(texts)]).stdout
                     self.assertEqual(back, "".join(f"<{one}>" for one in want))
 
-    @traced
     def test_a_read_shows_and_a_look_does_not(self) -> None:
+        needs_times(self)
         names = suitetrace.tracked(self.tree)
         self.assertIn("lib/ludics/a.py", names)
         suitetrace.set_back(self.tree, names)
@@ -432,8 +424,8 @@ class Runs(unittest.TestCase):
         commit(tree)
         return tree, root / "out"
 
-    @traced
     def test_a_run_traces_the_suite_on_a_clone(self) -> None:
+        needs_times(self)
         tree, out = self.package("exit 3\n", "scripts/py -m ludics.owed --help 2>/dev/null || [ $? = 2 ]\n")
         self.assertEqual(called(["run", "--row", "1/2"], out, tree)[0], 0)
         self.assertEqual(sorted(path.name for path in out.iterdir()), ["scripts%test-two.sh.json", "scripts%test-two.sh.log"])
@@ -448,8 +440,8 @@ class Runs(unittest.TestCase):
         self.assertIn("owed.py: its line misses two, which runs ", printed)
         self.assertIn(f"NOT JUDGED {ONE}: it exited 3", printed)
 
-    @traced
     def test_the_callers_index_and_test_knobs_do_not_reach_a_run(self) -> None:
+        needs_times(self)
         tree, out = self.package("env; echo x >new && git add new\n", ":\n")
         index = tree.parent / "index"
         shutil.copy(tree / ".git/index", index)
@@ -477,8 +469,8 @@ class Runs(unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn("FAIL: tmux not installed", done.stderr)
 
-    @traced
     def test_each_run_is_of_the_commit_it_records(self) -> None:
+        needs_times(self)
         tree, out = self.package("echo first\n", ":\n")
         first = suitetrace.git("rev-parse", "HEAD", cwd=str(tree)).strip()
         write(tree, {ONE: "#!/bin/sh\necho second\n"})
@@ -491,8 +483,8 @@ class Runs(unittest.TestCase):
             suitetrace.trace(first, out, suitetrace.Item(ONE))
         self.assertEqual((out / "scripts%test-one.sh.log").read_text(), "first\n")
 
-    @traced
     def test_what_stands_at_an_output_is_replaced_and_never_opened(self) -> None:
+        needs_times(self)
         tree, out = self.package("echo ran\n", ":\n")
         out.mkdir()
         kept = out.parent / "kept"
@@ -527,6 +519,16 @@ class Runs(unittest.TestCase):
             with self.subTest(name), patch.object(suitetrace, "was_read", return_value=said), self.assertRaises(cli.Exit) as end:
                 called(["run", "--row", "0/2"], out, tree)
             self.assertIn("access times do not tell", end.exception.message)
+
+    def test_a_file_system_whose_copies_read_nothing_is_refused(self) -> None:
+        """A link stands in for a copy that shares its source's blocks."""
+        needs_times(self)
+        root = scratch(self)
+        write(root, {"bin/cp": '#!/bin/sh\nexec ln "$1" "$2"\n'})
+        with patch.dict(os.environ, {"PATH": f"{root}/bin:{os.environ['PATH']}"}):
+            self.assertFalse(suitetrace.times_tell(root))
+        with patch.object(shutil, "copyfile", os.link):
+            self.assertFalse(suitetrace.times_tell(root))
 
     def test_a_hook_that_records_nothing_is_refused(self) -> None:
         root = scratch(self)

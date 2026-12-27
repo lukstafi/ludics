@@ -25,7 +25,7 @@ slows it several times over. It shows reads through a link and by any program, a
 them, and a file the run replaced or removed counts as read. Not seen: a read of the commit rather
 than the file (``git show``, ``git clone``), and of a file that git ignores or a suite makes. The modified time
 is set back with it, so git's own index stays fresh and its ``status`` reads no file. Refused (exit 2): a
-file system that keeps no access times.
+file system that keeps no access times, or where ``cp`` or Python's copy shares the blocks and reads nothing.
 
 THE BOUNDARY (closed). ``judge`` counts a module as run by a job when, in a suite of that job,
 - a function of the module was called, or its file was opened as text; or
@@ -87,11 +87,12 @@ import ast
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -277,6 +278,21 @@ def was_read(clone: Path, names: list[str]) -> list[str]:
     return [name for name in names if at(clone / name) != OLD]
 
 
+def times_tell(scratch: Path) -> bool:
+    """Whether a read shows in this directory's volume, and a copy, which shared blocks make without one."""
+    path, copy = scratch / "probe", scratch / "probe.copy"
+    path.write_text("x", encoding="utf-8")
+
+    def shows(use: Callable[[], object]) -> bool:
+        copy.unlink(missing_ok=True)
+        os.utime(path, (OLD, OLD))
+        use()
+        return was_read(scratch, [path.name]) == [path.name]
+
+    return (shows(path.read_bytes) and shows(lambda: shutil.copyfile(path, copy))
+            and shows(lambda: proc.run_tool("cp", [str(path), str(copy)])))
+
+
 def outputs(item: Item, out: Path) -> tuple[Path, Path]:
     return out / (item.stem + ".log"), out / (item.stem + ".json")
 
@@ -297,11 +313,8 @@ def trace(commit: str, out: Path, item: Item) -> int:
         argv, env = item.command()
         names = tracked(clone)
         set_back(clone, names)
-        idle = was_read(clone, names)
-        (clone / names[0]).read_bytes()
-        if idle or was_read(clone, names) != names[:1]:
+        if was_read(clone, names) or not times_tell(Path(scratch)):
             cli.exit_with(2, "access times do not tell which files were read in", str(clone))
-        set_back(clone, names[:1])
         log, record = outputs(item, Path(fresh))
         with log.open("wb") as printed:
             began = time.monotonic()
