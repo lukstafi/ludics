@@ -118,10 +118,14 @@ class SlotBatch(treestate.Fixture):
 
     def test_a_batch_beside_the_runs_own_is_not_hidden_by_it(self) -> None:
         wait = 'n=0; while [ ! -e "$BG_RUN_DIR/$0" ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n + 1)); done; "$@"'
-        beside = ["sh", "-c", wait, "batch", *self.slot("true", state="other")]
         script = 'n=$1; shift; "${@:1:n}" & shift "$n"; exec "$@"'
-        got = self.ran("bash", "-c", script, "bash", str(len(beside)), *beside, *self.slot("sh", "-c", wait, "batch.more", "true"))
-        self.missing(got, "more than one batch took a slot")
+        for state in ("other", "state"):  # one that gets a slot, and one that finds the run's own batch in the only one
+            with self.subTest(state=state):
+                beside = ["sh", "-c", wait, "batch", *self.slot("true", state=state)]
+                got = self.ran("bash", "-c", script, "bash", str(len(beside)), *beside, *self.slot("sh", "-c", wait, "batch.more", "true"))
+                self.missing(got, "another batch asked for a slot in this run")
+                for name in ("batch", "batch.more"):
+                    os.remove(os.path.join(self.run_dir, name))
 
     def test_a_slot_the_batchs_own_command_takes_is_part_of_it(self) -> None:
         inner = self.slot("true", state="other")
@@ -216,7 +220,8 @@ class MergedTree(Directory):
     def test_a_batch_that_ran_the_check_is_read_as_the_batch(self) -> None:
         self.assertTrue(self.of(f"{self.LINE}run directory {self.dir}\n", "1", batch=LEG, batch_end=END)[0].startswith("`x`; "))
         line = f"{self.LINE}run directory {self.dir}"
-        self.assertEqual(self.of(f"{line}\n", "1", batch={"kind": "part"}), (line, True))
+        self.assertEqual(self.of(f"{line}\n", "1", batch={"kind": "part"}),
+                         (f"{line}; MISSING that this check is the whole run: a script in it asked for a slot too", False))
 
 
 class Closed(Directory):

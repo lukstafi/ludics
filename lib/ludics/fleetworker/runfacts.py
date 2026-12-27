@@ -12,21 +12,24 @@ THE FILES, each one JSON object, complete before it is visible and never written
   ``file``, its ``--file``. Of one that a script in the run started, ``{"kind": "part"}`` alone;
 - ``batch.end`` (``END``): a leg's, once its box has reported the runner's end: ``box``, ``exit`` (the
   runner's), ``commit``, ``tree`` (``clean`` or ``UNREAD``, before the runner). A leg without it did not hear;
-- ``batch.more`` (``MORE``): another batch took a slot beside the one ``batch`` names.
+- ``batch.more`` (``MORE``): a script in the run asked for a slot or a leg when ``batch`` was there.
 
-WHO WRITES THEM. A slot batch as its command starts, so not one that got no slot, and not one nested in
-a slot or a hold, which took none; a leg once its arguments are accepted. The run's own command is the
-process ``cpid`` names (``own_run_dir``). That is not enough by itself: a shell may end by becoming its
-last command, so ``bash -c '<batch>; <batch>'`` runs the second one as that process. Hence ``batch`` goes
-to the first, and a later one never replaces it. What such a batch starts is part of its command, whatever
-slots it takes (a suite's fixtures do): ``BG_RUN_BATCH`` (``COVERED``) says so to it.
+WHO WRITES THEM. The run's own command is the process ``cpid`` names (``own_run_dir``): a slot batch writes
+``batch`` as its command starts, so not when it got no slot; a leg once its arguments are accepted. Any other
+batch of the run says that it is there, as it asks for its slot, before any wait. None nested in a slot or a
+hold writes: it takes no slot. The pid is not enough by itself, since a shell may end by becoming its last
+command, so that ``bash -c '<batch>; <batch>'`` runs the second one as that process: hence ``batch`` goes to
+the first, and a later one never replaces it. What the run's own batch starts is part of its command, whatever
+slots it takes (a suite's fixtures do), and so is what ``merge-build --recheck-only`` starts in the run whose
+log it writes: ``BG_RUN_BATCH`` (``COVERED``) says so to it.
 
 NOTHING DEPENDS ON THEM. A file that cannot be written is left out without a word, and the batch's output,
 status and order of steps are what they are without it.
 
-The boundary: work a script did under no slot before it ended by becoming a batch is not told; nor is a
-batch it ran on another box by a command of its own (``ssh``); nor one whose own file could not be written.
-A command that writes in its run directory itself is trusted.
+The boundary, what is not told: work a script did under no slot, an ``execution hold`` included, before it ended
+by becoming a batch; a batch it ran on another box by a command of its own (``ssh``); one it left behind that
+asks for its slot after the directory was read; and one whose own file could not be written. A command that
+writes in its run directory itself is trusted.
 
 prreview/runevidence.py reads this module on Git Bash, so it imports nothing POSIX-only.
 """
@@ -72,26 +75,37 @@ def place_run_file(run_dir: str, name: str, text: str) -> bool:
             pass
 
 
-def _started(env: Mapping[str, str], facts: Mapping[str, object]) -> None:
+def covers(run_dir: str) -> None:
+    """What this process starts from here on is part of the run directory's own command."""
+    os.environ[COVERED] = run_dir
+
+
+def other_batch(env: Mapping[str, str]) -> None:
+    """A batch is there; nothing for the run's own command, or for what that starts."""
     run_dir = env.get("BG_RUN_DIR", "")
-    if not os.path.isabs(run_dir) or env.get(COVERED) == run_dir:
+    if not os.path.isabs(run_dir) or env.get(COVERED) == run_dir or own_run_dir(env):
         return
-    own = bool(own_run_dir(env))
     with contextlib.suppress(OSError):
-        if place_run_file(run_dir, NAME, json.dumps(facts if own else {"kind": "part"}) + "\n"):
-            if own:
-                os.environ[COVERED] = run_dir
-        elif not own:
+        if not place_run_file(run_dir, NAME, json.dumps({"kind": "part"}) + "\n"):
             place_run_file(run_dir, MORE, "{}\n")
+
+
+def _own_batch(env: Mapping[str, str], facts: Mapping[str, object]) -> None:
+    run_dir = own_run_dir(env)
+    if run_dir and env.get(COVERED) != run_dir:
+        with contextlib.suppress(OSError):
+            if place_run_file(run_dir, NAME, json.dumps(facts) + "\n"):
+                covers(run_dir)
 
 
 def slot_started(env: Mapping[str, str], box: str, command: Sequence[str], tree: Mapping[str, str]) -> None:
     """A batch that took a slot, just before its command starts; ``tree`` is treestate.py's ``TreeLines.facts``."""
-    _started(env, {"kind": "slot", "box": box, "command": list(command), **tree})
+    _own_batch(env, {"kind": "slot", "box": box, "command": list(command), **tree})
 
 
 def leg_started(env: Mapping[str, str], runner: Sequence[str], shipped: str) -> None:
-    _started(env, {"kind": "leg", "command": list(runner), "file": shipped})
+    other_batch(env)
+    _own_batch(env, {"kind": "leg", "command": list(runner), "file": shipped})
 
 
 def leg_ended(env: Mapping[str, str], box: str, code: int, commit: str, tree: str) -> None:

@@ -2884,7 +2884,7 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
     # it ends that line, whose text is kept and ended. The pid line is read at a line's end, so a
     # banner the far login printed with no newline before it does not hide it.
     reported = re.compile(rb"execution-leg " + re.escape(token.encode()) +
-                          rb": exit: ([0-9]{1,3})(?: ([0-9]{1,3}) ([0-9a-f]{40}|[0-9a-f]{64}) (clean|UNREAD))?\r?\n?\Z")
+                          rb": exit: ([0-9]{1,3})(?: ([0-9]{1,3}) ([0-9a-f]{40}|[0-9a-f]{64}) (clean|UNREAD)| [0-9A-Za-z ]*)?\r?\n?\Z")  # cut short, it still has the status
     far = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": far: ([0-9]+)\r?\n\Z")
     yielded = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": held: ([0-9a-f]{40}|[0-9a-f]{64})\r?\n\Z")
     held: Held | None = None

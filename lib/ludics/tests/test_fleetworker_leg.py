@@ -88,7 +88,9 @@ class Stream(unittest.TestCase):
                 self.assertEqual(self.ran, [(255, sha, tree)])
         self.ran.clear()
         self.assertEqual(self.run_far("echo 'execution-leg t0k: exit: 1'\n", local=False)[0], 1)
-        self.assertEqual(self.ran, [], "a leg whose runner did not end has nothing to tell")
+        self.assertEqual(self.run_far(f"printf 'execution-leg t0k: exit: 12 0 {'a' * 9}'; exit 255\n", local=False)[:2],
+                         (12, "execution-leg: exit: 12\n"), "the connection dropped inside the line, past the status")
+        self.assertEqual(self.ran, [], "a leg whose runner did not end, or whose report is cut, has nothing to tell")
 
     def test_a_sentinel_after_output_with_no_newline_gets_a_line_of_its_own(self) -> None:
         rc, out, _ = self.run_far("printf partial; printf 'execution-leg t0k: exit: 255\\n'; exit 255\n", local=False)

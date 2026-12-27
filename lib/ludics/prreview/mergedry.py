@@ -108,6 +108,7 @@ from dataclasses import replace
 from typing import NoReturn
 
 from ludics import cli, proc
+from ludics.fleetworker import runfacts
 from ludics.prreview.core import PROG, GhSession, die, fail, shell_quote
 from ludics.prreview.drift import Drift
 from ludics.prreview.gate import load_gate_config
@@ -349,6 +350,8 @@ def _run(session: GhSession, args: list[str], checked: list[tuple[str, str, str]
     base, head = shas
     if recheck_only:
         checked.append((head, base, base_arg))
+        if directory := own_directory(os.environ):
+            runfacts.covers(directory)  # the slots this check takes are its own
     found = run_git(["merge-base", base, head], root)
     if found.rc == 1:
         die(f"merge-build: {base[:8]} and {head[:8]} have no merge base in {root}.")

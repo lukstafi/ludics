@@ -287,6 +287,13 @@ class DryRun(Repo):
                 Path(run, "rc").write_text(f"{rc}\n")
                 Path(run, "cpid").write_text("1\n")
                 self.assertEqual(runevidence.evidence(run), (said[-1], True))
+        # A slot the check takes is told that it is the check's, where the log is the check's own.
+        args = ("--recheck-only", *pair, "--config", self.config('command true\ninput *.sh\nrecheck echo "part of ${BG_RUN_BATCH-no} run"\n'))
+        done = self.dry(*args, extra_env={"BG_RUN_DIR": run})
+        self.assertIn("part of no run\n", done.stdout + done.stderr)
+        with open(log, "w", encoding="utf-8") as out:
+            self.dry(*args, extra_env={"BG_RUN_DIR": run}, out=out)
+        self.assertIn(f"part of {run} run\n", self.read(log))
         done = self.dry(*pair, "--config", self.config("command true\ninput *.sh\n"))
         self.assertNotIn("merge-build --recheck-only: head", done.stdout + done.stderr)
         done = self.dry("--recheck-only", "--base", "nosuch", "--head", head, "--config", self.config("command true\n"))

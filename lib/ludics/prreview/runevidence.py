@@ -27,7 +27,8 @@ end, a leg's ``--control`` verdict, and what a script named as the command ran.
 THE CLOSING LINE. ``merge-build --recheck-only`` ends its output with it once both revisions are resolved,
 whatever the verdict (``MergedTree``, written by mergedry.py and read back here). The run directory it
 names is the one whose ``log`` is the check's own stdout: ``BG_RUN_DIR`` alone may be inherited from
-another run. A line that names another directory, or none, is not taken as this run's check. The base is the
+another run. What slots the check takes are its own; where another batch of the run asked for one, it is missing
+that the check is the whole run. A line that names another directory, or none, is not taken as this run's check. The base is the
 commit ``--base`` resolved to; the check fetches nothing.
 
 Exit: 0 every fact found, whatever the runs' own verdicts; 1 a fact missing or a directory not read;
@@ -123,12 +124,12 @@ def tree_facts(facts: Mapping[str, Any], why: str) -> list[str]:
 
 def batch_facts(directory: str, batch: Mapping[str, Any], status: str) -> list[str]:
     """What the run's own slot batch or leg left (runfacts.py's THE FILES)."""
-    if os.path.lexists(os.path.join(directory, runfacts.MORE)):
-        return [missing(FACTS, "more than one batch took a slot in this run"), status]
     words, box = batch.get("command"), text_of(batch, "box")
     kind = text_of(batch, "kind")
     if kind == "part":
         return [missing(FACTS, "the run is a script that starts its batches itself; none of them is the whole run"), status]
+    if os.path.lexists(os.path.join(directory, runfacts.MORE)):
+        return [missing(FACTS, "another batch asked for a slot in this run beside its own command's"), status]
     if kind not in ("slot", "leg") or not isinstance(words, list) or not all(isinstance(word, str) for word in cast(list[Any], words)):
         return [missing(FACTS, f"the `{runfacts.NAME}` file is not one this version reads"), status]
     command = span(shlex.join(cast(list[str], words)))
@@ -210,6 +211,8 @@ def evidence(directory: str) -> tuple[str, bool]:
             return not_read + f"its log could not be read ({exc.strerror})", False
         if closing:
             facts = merged_facts(closing, status, directory)
+            if batched:
+                facts.append(missing("that this check is the whole run", "a script in it asked for a slot too"))
             return "; ".join(facts), not any(fact.startswith(MISSING) for fact in facts)
     if batched:
         facts = batch_facts(directory, batch, status)
