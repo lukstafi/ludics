@@ -362,6 +362,7 @@ class RetryGates(unittest.TestCase):
             mock.patch.object(merge, "judge", side_effect=settle_gate),
             mock.patch.object(merge, "drift", return_value=Drift(0, "main", judged_head, "b1" * 20)),
             mock.patch.object(merge_mod, "read_config", return_value=config),
+            mock.patch.object(merge, "checkpoint_preflight"),
             mock.patch.object(merge_mod, "read_turns", return_value=False),
             mock.patch.object(merge_mod, "merge_build", return_value=build),
             # The landing's own subject; the cancel after it (#873) is test_prreview_rerun.py's.
@@ -682,6 +683,8 @@ class Turns(unittest.TestCase):
                 return proc.Completed(0, turns, "") if turns else self.ABSENT
             if argv[1] == "repos/o/r/contents/.github":
                 return proc.Completed(0, "1\nworkflows\n", "")
+            if argv[-1] == f"repos/o/r/issues/{pr}/comments?per_page=100":
+                return proc.Completed(0, "[]\n", "")
             if argv == ["api", f"repos/o/r/pulls/{pr}", "--jq", STATE_READ[-1]]:
                 return proc.Completed(0, "merged=true state=MERGED\thead-sha\tmc\tfalse\n", "")
             raise AssertionError(f"unexpected gh call: {argv}")
@@ -856,6 +859,7 @@ class Turns(unittest.TestCase):
             self.assertEqual(caught.exception.rc, 2)
         merge = self.merge("7")
         with (mock.patch.object(merge_mod, "read_config", return_value=BuildConfig("make", ("*.c",))),
+              mock.patch.object(merge, "checkpoint_preflight"),
               mock.patch.object(merge.session, "retry", return_value=GhUnanswered()), self.assertRaises(cli.Exit) as caught):
             self.run_alone(merge, None)
         self.assertEqual(caught.exception.rc, 3)
