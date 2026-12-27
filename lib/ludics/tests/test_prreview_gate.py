@@ -265,6 +265,45 @@ class WorkflowYaml(unittest.TestCase):
         self.assertIsNone(workflow_yaml.workflow_filter("on:\n  pull_request:\n    paths-ignore: *docs\n", "pull_request", "paths-ignore"))
         self.assertIsNone(workflow_yaml.workflow_filter("on:\n  pull_request:\n    paths: [a]\n", "pull_request", "paths-ignore"))
 
+    def test_a_filter_is_read_only_from_direct_child_keys(self) -> None:
+        """ludics#2234: text below another key is that key's value, whatever it says."""
+        described = ("on:\n  workflow_call:\n    inputs:\n      note:\n        description: |\n          pull_request:\n"
+                     '            paths-ignore: ["docs/**"]\n  pull_request:\n')
+        nested = 'on:\n  pull_request:\n    other:\n      paths-ignore: ["docs/**"]\n'
+        for name, text in (
+            ("an input's description, before an unrestricted pull_request", described),
+            ("a key below another key of the event", nested),
+            ("a key left of the first event", 'on:\n    push:\n  pull_request:\n    paths-ignore: ["docs/**"]\n'),
+            ("a key left of the event's first", 'on:\n  pull_request:\n      types: [opened]\n    paths-ignore: ["docs/**"]\n'),
+            ("a merge key beside the filter", 'on:\n  pull_request:\n    <<: *shared\n    paths-ignore: ["docs/**"]\n'),
+            ("a list below the event", 'on:\n  pull_request:\n    - types\n    paths-ignore: ["docs/**"]\n'),
+            ("a scalar below the event", 'on:\n  pull_request:\n    >\n    paths-ignore: ["docs/**"]\n'),
+        ):
+            with self.subTest(name):
+                self.assertIsNone(workflow_yaml.workflow_filter(text, "pull_request", "paths-ignore"))
+        for name, text in (
+            ("the real filter below such a description", described + '    paths-ignore: ["src/**"]\n'),
+            ("beside sibling keys with values below them",
+             'on:\n  push:\n    branches:\n      - main\n  pull_request:   # ours\n    types:\n      - opened\n'
+             '    paths-ignore: ["src/**"]\n'),
+            ("below a sibling whose dashes stand at its own column",
+             'on:\n  pull_request:\n    branches:\n    - main\n    - v2\n    paths-ignore: ["src/**"]\n'),
+            ("dashes at the key's own column", "on:\n  pull_request:\n    paths-ignore:\n    - src/**\n    types: [opened]\n"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(workflow_yaml.workflow_filter(text, "pull_request", "paths-ignore"), ["src/**"])
+
+    def test_an_unquoted_leading_star_is_an_alias_and_refuses_the_filter(self) -> None:
+        """ludics#2234: ``[*md]`` names an anchor, so no glob of it is known; quoted, it is a glob."""
+        for items in ("[*md]", '["docs/**", *md]', "[ **.md ]", '\n      - "docs/**"\n      - *md', "\n    -   **.md"):
+            with self.subTest(items):
+                self.assertIsNone(workflow_yaml.workflow_filter(
+                    f"on:\n  pull_request:\n    paths-ignore: {items}\n", "pull_request", "paths-ignore"))
+        for items in ('["*md"]', "\n      - '*md'"):
+            with self.subTest(items):
+                self.assertEqual(workflow_yaml.workflow_filter(
+                    f"on:\n  pull_request:\n    paths-ignore: {items}\n", "pull_request", "paths-ignore"), ["*md"])
+
     def test_the_events_in_every_form(self) -> None:
         self.assertEqual(workflow_yaml.workflow_keys(DOCS, ""), ["pull_request"])
         self.assertEqual(workflow_yaml.workflow_keys("on: push\n", ""), ["push"])

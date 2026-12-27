@@ -80,6 +80,10 @@ from ludics.prreview.workflows import RecognitionLimits, Reads, head_within_path
 DEFAULT_ADVISORY = knobs.DEFAULT_ADVISORY
 ADVISORY_FILE = ".github/ship-pr-advisory-checks"
 # What starts a run with no push and no pull request event behind it: a person, or the clock.
+# Boundary (#2234): another branch's push run at the same commit is not told from the PR branch's own.
+# The gated repositories put none on an open PR's head: their push triggers name base branches alone, and
+# a commit already on its base leaves a PR nothing to propose. Reconsider, by the run's ``head_branch``,
+# when a gated workflow runs on pushes to topic branches.
 HAND_EVENTS = ("workflow_dispatch", "schedule")
 WAIVED_CANCEL = "cancelled — WAIVED: cancelled when --override was given"
 # ``Gate.conflicting``'s projection: the one PR read that ends in this filter.
