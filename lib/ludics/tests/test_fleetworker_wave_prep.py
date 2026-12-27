@@ -18,7 +18,7 @@ from ludics.fleetworker import preflight, takeover, wavedrive, waveprep
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
-from ludics.tests.fake import Answer, FakeTool, When
+from ludics.tests.fake import Answer, FakeTool, When, half_made_worktree
 from ludics.tests.wave_harness import SCRIPT, WaveDirCase, captured, git, placed, placed_in, wave_data
 from ludics.tests.wave_harness import setUpModule as setUpModule
 
@@ -351,6 +351,13 @@ class Prep(WaveDirCase):
         self.assertEqual(git("-C", wt, "rev-parse", "HEAD"), self.base)
         self.assertIn(f"worktree {wt}\n", git("-C", os.path.join(self.dir, "repo"), "worktree", "list", "--porcelain"))
         self.assertEqual(git("-C", other, "for-each-ref"), before, "no branch is made in the caller's repository")
+
+    def test_a_prep_over_another_adds_empty_commondir_goes_on(self) -> None:
+        with self.world(), half_made_worktree(os.path.join(self.dir, "repo")) as adds:
+            rc, out, err = self.prep("t42", "--base", "main")
+            self.assertEqual((rc, len(adds())), (0, 2), out + err)
+        wt = os.path.join(self.dir, "repo-worktrees", "w1-42")
+        self.assertEqual((git("-C", wt, "rev-parse", "HEAD"), git("-C", wt, "branch", "--show-current")), (self.base, "claude/w1-42"))
 
     def test_coordinator_inputs_go_to_the_assign_base_and_manifest_only(self) -> None:
         with self.world():

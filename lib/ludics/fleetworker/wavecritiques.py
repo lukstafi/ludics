@@ -163,6 +163,7 @@ from ludics.fleetworker.wavebrief import Part, render, write_atomically
 from ludics.fleetworker.waveprep import TEMPLATES
 from ludics.peerplan import plan
 from ludics.prreview import core as prcore
+from ludics.worktreeadd import worktree_add
 
 VERSION = 1
 RUBRIC_VERSION = 1
@@ -1452,8 +1453,7 @@ def _merged_source_tree(checkout: str, merge_sha: str) -> Generator[str]:
 
     signal.signal(signal.SIGTERM, _on_term)
     try:
-        added = proc.run_tool("git", ["-C", checkout, *agy.NO_HOOKS, "worktree", "add", "--detach", wt_dir, target_sha],
-                              stdin=subprocess.DEVNULL, env=env)
+        added = worktree_add(checkout, wt_dir, target_sha, config=agy.NO_HOOKS, env=env)
         if added.rc != 0:
             raise RuntimeError(f"cannot create detached worktree at {target_sha[:12]}: {added.stderr.strip()[-200:]}")
         yield wt_dir

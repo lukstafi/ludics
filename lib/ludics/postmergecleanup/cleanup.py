@@ -21,7 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import NoReturn, assert_never
 
 from ludics import cli
@@ -31,6 +31,8 @@ from ludics.postmergecleanup.options import PROG, Parsed, UsageError, parse_opti
 from ludics.postmergecleanup.shellquote import bash_q as q
 from ludics.postmergecleanup.system import git, substitution
 from ludics.postmergecleanup.transaction import RefTransaction
+from ludics.proc import Completed
+from ludics.worktreeadd import worktree_add
 
 
 CALLER_TMPDIR = "LUDICS_CALLER_TMPDIR"
@@ -109,6 +111,21 @@ def whole_status(checkout: str, *args: str, env: Mapping[str, str] | None = None
     sys.stderr.write(done.err)
     sys.stderr.flush()
     return None if done.rc != 0 or done.err.strip() else done.out
+
+
+def reserve(checkout: str, path: str, rev: str, *, detach: bool) -> str:
+    """A temporary worktree at ``path``: why git could not make it, or "" with a hook's words passed on.
+    Git is started by ``system.git``, which leaves one running when the helper is stopped."""
+    def run(args: Sequence[str], env: Mapping[str, str]) -> Completed:
+        done = git(*args, out="capture", err="capture", env=env)
+        return Completed(done.rc, done.out, done.err)
+
+    done = worktree_add(checkout, path, rev, detach=detach, run=run)
+    if done.rc != 0:
+        return done.stderr.strip() or f"git exited {done.rc}"
+    sys.stderr.write(done.stderr)
+    sys.stderr.flush()
+    return ""
 
 
 def path_has_no_link_component(root: str, rest: str) -> bool:
@@ -1627,8 +1644,9 @@ class Cleanup:
                 fail(f"could not allocate a temporary {base} reservation")
             if not system.rmdir(reservation):
                 fail(f"could not prepare the temporary {base} reservation path")
-            if git("-C", main, "worktree", "add", "--", reservation, base, out="devnull").rc != 0:
-                fail(f"could not reserve unchecked-out {base} in a temporary worktree")
+            why = reserve(main, reservation, base, detach=False)
+            if why:
+                fail(f"could not reserve unchecked-out {base} in a temporary worktree: {why}")
             self.master_owner = reservation
             master_owner_shown = show(reservation)
             self.original_master_owner = ""
@@ -1908,8 +1926,9 @@ class Cleanup:
             fail("could not allocate a temporary topic reservation")
         if not system.rmdir(reservation):
             fail("could not prepare the temporary topic reservation path")
-        if git("-C", main, "worktree", "add", "--detach", reservation, self.local_branch_oid, out="devnull").rc != 0:
-            fail("could not prepare a temporary topic reservation")
+        why = reserve(main, reservation, self.local_branch_oid, detach=True)
+        if why:
+            fail(f"could not prepare a temporary topic reservation: {why}")
         self.topic_reservation = canonical_dir(reservation)
         if not self.lock_session_head_for_archive():
             fail(f"session HEAD changed after preflight; local and remote {branch} were preserved")

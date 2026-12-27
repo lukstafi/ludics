@@ -17,7 +17,7 @@ from ludics import cli
 from ludics.fleetworker import config as fw_config, takeover, wave, wavecritiques
 from ludics.fleetworker.waveprep import TEMPLATES
 from ludics.peerplan import plan
-from ludics.tests.fake import Answer, FakeTool, When, git_warning_once
+from ludics.tests.fake import Answer, FakeTool, When, git_warning_once, half_made_worktree
 
 
 def _git(cwd: str, *args: str) -> str:
@@ -430,6 +430,11 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
                 self.assertEqual(_git(tree, "rev-parse", "HEAD"), self.merge_sha)
             with source(self.repo, self.merge_sha) as tree:
                 self.assertEqual(tree, self.repo)
+
+    def test_the_judges_tree_is_made_over_another_adds_empty_commondir(self) -> None:
+        source = wavecritiques._merged_source_tree  # pyright: ignore[reportPrivateUsage]
+        with half_made_worktree(self.repo) as adds, source(self.repo, self.base_sha) as tree:
+            self.assertEqual((_git(tree, "rev-parse", "HEAD"), len(adds())), (self.base_sha, 2))
 
     def setUp(self) -> None:
         self.tmp = tempfile.mkdtemp(prefix="test-wavecritiques-")

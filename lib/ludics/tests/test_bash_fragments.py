@@ -41,7 +41,7 @@ from unittest import mock
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 import ludics.fleetworker
 
-EXTRA_MODULES = ("ludics.prreview.mergebuild", "ludics.prreview.mergelease")
+EXTRA_MODULES = ("ludics.prreview.mergebuild", "ludics.prreview.mergelease", "ludics.worktreeadd")
 # Run as `sh -c`, so held to sh's grammar (dash on Ubuntu), not bash's.
 SH = frozenset({"ludics.prreview.mergebuild._WRAPPER", "ludics.prreview.mergebuild._PLAN_WRAPPER"})
 # Constants with a `$` that are not shell: GraphQL queries the supervision read sends.

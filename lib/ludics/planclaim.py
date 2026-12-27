@@ -67,6 +67,7 @@ from ludics import cli, proc
 from ludics.fs import require_regular
 from ludics.shellquote import shell_quote
 from ludics.trackedfiles import git_env, resolve_git_root
+from ludics.worktreeadd import worktree_add
 
 PROG = "plan.sh"
 USAGE = "usage: plan.sh claim <core> | release <tree> | publish <tree> <message file> | serve <core>"
@@ -302,7 +303,9 @@ def claim(core: str) -> int:
     try:
         base = fetch_main(repo)
         tree = os.path.realpath(tempfile.mkdtemp(prefix=f"plan-{core}."))
-        _out(repo, "worktree", "add", "--quiet", "--detach", tree, base)
+        added = worktree_add(repo, tree, base, env=git_env())
+        if added.rc != 0:
+            raise _failure(("worktree add",), added)
         save(Run(core, mine, base, tree))
     except (GitFailed, OSError) as e:
         kept = push(repo, lease(core, mine), "origin", f":{claim_ref(core)}")

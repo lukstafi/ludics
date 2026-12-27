@@ -19,7 +19,7 @@ from unittest import mock
 from ludics import cli
 from ludics.peerplan import plan
 from ludics.tests import peerplan_harness as harness
-from ludics.tests.fake import Answer, FakeTool, When
+from ludics.tests.fake import Answer, FakeTool, When, half_made_worktree
 from ludics.tests.peerplan_harness import BG_RUN, ENTRY, running
 
 
@@ -225,6 +225,33 @@ class PeerPlanRuns(harness.PeerPlanCase):
         self.assertFalse(os.path.exists(self.dir))
         # So the same path takes a fresh start.
         self.assertEqual(self.wait(self.start()), "rc=0")
+
+    def test_the_worktree_is_the_given_checkouts_under_a_foreign_git_dir(self) -> None:
+        """ludics#2187: GIT_DIR outranks `git -C`, in start's own git, in the planner's and in clean's."""
+        other = os.path.join(self.tmp, "other")
+        harness.git("init", "-q", "-b", "main", other)
+        harness.git("-C", other, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "another's")
+        wt = os.path.join(self.dir, "worktree")
+
+        def listed(repo: str) -> list[str]:
+            words = harness.git("-C", repo, "worktree", "list", "--porcelain").split("\n")
+            return [w.removeprefix("worktree ") for w in words if w.startswith("worktree ")]
+
+        with mock.patch.dict(os.environ, {"GIT_DIR": os.path.join(other, ".git")}):
+            started = self.entry("start", self.dir, "--issue", "o/r#7", "--checkout", self.repo, "--base", "main",
+                                 "--model", "gpt-6.2-sol")
+        self.assertEqual(started.returncode, 0, started.stderr)
+        self.assertEqual(self.wait(started.stdout.strip()), "rc=0")
+        self.assertEqual((listed(self.repo), listed(other)), ([self.repo, wt], [other]))
+        self.assertEqual(harness.git("-C", wt, "rev-parse", "HEAD"), harness.git("-C", self.repo, "rev-parse", "main"))
+        with mock.patch.dict(os.environ, {"GIT_DIR": os.path.join(other, ".git")}):
+            cleaned = self.entry("clean", self.dir)
+        self.assertEqual((cleaned.returncode, listed(self.repo)), (0, [self.repo]), cleaned.stderr)
+
+    def test_a_start_over_another_adds_empty_commondir_goes_on(self) -> None:
+        with half_made_worktree(self.repo) as adds:
+            self.assertEqual(self.wait(self.start()), "rc=0")
+            self.assertEqual(len(adds()), 2)
 
     def test_clean_refuses_a_live_run_and_passes_a_failed_launch(self) -> None:
         self.assertEqual(self.wait(self.start()), "rc=0")

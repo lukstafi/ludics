@@ -19,7 +19,7 @@ import unittest
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import planclaim
-from ludics.tests.fake import git_warning_once
+from ludics.tests.fake import git_warning_once, half_made_worktree
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 SCRIPT = os.path.join(ROOT, "issue-planning", "scripts", "plan.sh")
@@ -169,6 +169,12 @@ class Claim(PlanCase):
         self.assertEqual(self.read(tree, "plans/y.md"), "landed later\n")
         self.assertRegex(self.git(self.origin, "log", "-1", "--format=%s", REF), "^planning x: .+, .{36}$")
         self.assertEqual(self.read(self.repo(self.a), "plans/y.md"), "one\n", "the served checkout was moved")
+
+    def test_a_tree_is_made_over_another_adds_empty_commondir(self) -> None:
+        with half_made_worktree(self.repo(self.a)) as adds:
+            done = self.plan(self.a, "claim", "x", PATH=os.environ["PATH"])
+            self.assertEqual(len(adds()), 2)
+        self.ends(done, 0, "CLAIMED x ")
 
     def test_a_second_claimant_is_held_off(self) -> None:
         self.claim(self.a)

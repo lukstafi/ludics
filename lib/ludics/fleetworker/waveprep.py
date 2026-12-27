@@ -331,6 +331,7 @@ from ludics.prreview.closekw import closing_refs
 from ludics.prreview.core import shell_quote
 from ludics.prreview.evidence import names_problem
 from ludics.prreview.jqsem import path as json_path
+from ludics.worktreeadd import worktree_add
 
 MODES = ("none", "paired", "paired+critique")
 # THE TIER: the site's profile for each difficulty tier (issue-wave/SKILL.md, Launch).
@@ -1317,7 +1318,7 @@ def write(cfg: Config, prep: Prep, brief: str, payloads: list[tuple[str, dict[st
 
     record(prep, "manifest")
     if not prep.cli:
-        added = git(prep, "worktree", "add", "-q", "-b", prep.branch, prep.worktree, prep.base)
+        added = worktree_add(prep.wave.checkout, prep.worktree, prep.base, new_branch=prep.branch)
         if added.rc != 0:
             raise fail("worktree", f"git worktree add exited {added.rc}: {added.stderr.strip()[-300:]}")
         record(prep, f"worktree {prep.worktree} on branch {prep.branch} at {prep.base}")

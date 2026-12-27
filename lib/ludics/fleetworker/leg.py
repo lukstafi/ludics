@@ -613,6 +613,7 @@ from ludics.fleetworker.registry import bound_commit, holder_facts, ref_name_ok,
 from ludics.fleetworker.sshlog import SshLog, alone, not_reached
 from ludics.fleetworker.transport import UNREACHABLE, Done, fleet_name, far_argv, is_local, prelude, put_file, substitution
 from ludics.shellquote import shell_quote
+from ludics.worktreeadd import WORKTREE_ADD
 
 USAGE = (
     "execution leg --request <id> [--box <box>] --rev <sha|branch> --checkout <dir> --worktree <dir>"
@@ -1534,7 +1535,7 @@ while True:
 # name; the --worktree as the caller gave it), the queue poll, retry eligibility, the wrapper's word count and words
 # (fleet-worker.sh's own verb and flags, ending before its `--`), each run's nested-slot flags'
 # count and words, then the runner's argv.
-LEG = execution.WHOLE_STATUS + NOT_HOME + PIN + SWEEP + WORKTREE + FLOOR + BASE + GATE + f"short_bound={SHORT_BOUND}\n" + r"""co=$(expand_tilde "$1") wt=$(expand_tilde "$2") remote="$3" rev="$4" want="$5" pname="$6" request="$7" fetch_timeout="$8" token="$9" fname="${10}" no_config="${11}" min_free="${12}" base="${13}" lock_wait="${14}" rkind="${15}" host="${16}" wgiven="${17}" poll="${18}" can_yield="${19}" nwrap="${20}"
+LEG = execution.WHOLE_STATUS + NOT_HOME + PIN + SWEEP + WORKTREE_ADD + WORKTREE + FLOOR + BASE + GATE + f"short_bound={SHORT_BOUND}\n" + r"""co=$(expand_tilde "$1") wt=$(expand_tilde "$2") remote="$3" rev="$4" want="$5" pname="$6" request="$7" fetch_timeout="$8" token="$9" fname="${10}" no_config="${11}" min_free="${12}" base="${13}" lock_wait="${14}" rkind="${15}" host="${16}" wgiven="${17}" poll="${18}" can_yield="${19}" nwrap="${20}"
 # THE STOP's pid line came first, in the stub (``ack_stub``): this body is sent only once it was read.
 # No trailing `/`: `[ -L "$wt/" ]` follows the link and reads the directory behind it.
 wt=${wt%"${wt##*[!/]}"}; wt=${wt:-/}
@@ -1747,7 +1748,7 @@ if [ -e "$wt" ] || [ -L "$wt" ]; then
 fi
 if [ ! -e "$wt" ] && [ ! -L "$wt" ]; then
   git -C "$co" worktree prune >/dev/null 2>&1
-  git -C "$co" worktree add -q --detach "$wt" "$sha" </dev/null >&2 || refuse "git worktree add --detach $wt $sha in $co failed (above)$(not_home "$wt")"
+  worktree_add "$co" "$wt" "$sha" || refuse "git worktree add --detach $wt $sha in $co failed (above)$(not_home "$wt")"
   made=created
   mark="$(gitdir "$wt")/$leg_mark"
   printf '%s\n' "$sha" >"$mark" || say "NOTE: cannot write $mark, so a later leg refuses this worktree if a run leaves it dirty"
