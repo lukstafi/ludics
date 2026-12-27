@@ -218,15 +218,14 @@ suite_foot() {
 # no helper in a process group of its own, and none at all when it is sent to the suite alone (#2183).
 # Each gets TERM, on which a helper stops its suite and removes its tree, then KILL past the 45 s that
 # the cases give a helper for that. BOUNDARY: the descendants of this shell, as ps shows them then; a
-# process whose parent has exited is seen no more. The one that test-escape.sh makes is known by
-# $TMP/escape.pid, which stands for as long as that one may run; and a helper in the suite's own group
-# whose $(...) died of a signal to that group had the signal too. Bash 3.2 comes here only once such a
-# $(...) has ended, and its helper with it.
+# process whose parent has exited is seen no more. The one that test-escape.sh makes ends by itself; and
+# a helper in the suite's own group whose $(...) died of a signal to that group had the signal too. Bash
+# 3.2 comes here only once such a $(...) has ended, and its helper with it.
 stop_started() {
   local pids pid left i
   trap '' INT TERM HUP
   # ps-pipe-ok: awk reads to its END; only its -v operand expands
-  pids=$(cat "$TMP/escape.pid" 2>/dev/null; ps -A -o pid=,ppid= 2>/dev/null | awk -v me="$$" '
+  pids=$(ps -A -o pid=,ppid= 2>/dev/null | awk -v me="$$" '
     { parent[$1] = $2 }
     END {
       ours[me] = 1
@@ -397,10 +396,11 @@ printf '#!/usr/bin/env /run-against-base/no/such/interpreter\nexit 0\n' >"$R/scr
 printf '#!/usr/bin/env -S /run-against-base/no/such/interpreter -e\nexit 0\n' >"$R/scripts/test-envSabs.sh"
 printf '#!/usr/bin/env --split-string=run-against-base-no-such-interpreter\nexit 0\n' >"$R/scripts/test-envlong.sh"
 # A suite that leaves a holder of its output in a session of its own, outside the group the helper
-# stops: the capture never ends (#479).
+# stops: the capture never ends (#479). No lookup finds that one again for certain, so it watches the
+# process it is given, this suite, and ends by itself within 0.1 s of it, or after 30 s.
 cat >"$R/scripts/test-escape.sh" <<'EOF2'
 #!/usr/bin/env bash
-perl -MPOSIX -e 'POSIX::setsid(); open(my $f, ">", $ARGV[0]) or die; print $f "$$\n"; close $f; exec "sleep", "30"' "$1" &
+perl -MPOSIX -e 'POSIX::setsid(); open(my $f, ">", $ARGV[0]) or die; print $f "$$\n"; close $f; for (1..300) { kill(0, $ARGV[1]) or last; select(undef, undef, undef, 0.1) }' "$1" "$2" &
 for i in $(seq 1 100); do [ -s "$1" ] && break; sleep 0.1; done
 echo "1 passed, 0 failed"
 EOF2
@@ -1242,7 +1242,7 @@ section "output capture and grace" && {
 # A capture that never ends is the helper's 125, and the refusal names what holds it (#479): here
 # a process the suite moved to a session of its own, which the group stop cannot reach.
 rm -f "$TMP/escape.pid"
-out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_TEE_DRAIN=2 "$RAB" test-escape.sh "$TMP/escape.pid" 2>&1)
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_TEE_DRAIN=2 "$RAB" test-escape.sh "$TMP/escape.pid" "$$" 2>&1)
 rc=$?
 epid=$(cat "$TMP/escape.pid" 2>/dev/null)
 if command -v lsof >/dev/null 2>&1 || command -v fuser >/dev/null 2>&1; then
@@ -3589,25 +3589,16 @@ else
 fi
 # A TERM to the suite alone, while a helper runs a toy suite that ignores TERM. The copy is this suite's
 # setup and that one run: as signal_case starts its helper, and as run_rab does. Bash 3.2 would wait for
-# the second to end by itself, which this one never does. In the third the helper is waiting for its
-# output to end, which test-escape.sh's sleeper, by then nobody's child, holds.
+# the second to end by itself, which this one never does.
 mkdir "$TMP/stop" "$TMP/stop-tmp"
 ln -s "$RAB" "$TMP/stop/run-against-base.sh"
-forms=('a process group of its own' 'the drain of an escaped sleeper')
+forms=('a process group of its own')
 [ "${BASH_VERSINFO[0]}" -le 3 ] || forms+=('the foreground')
 for form in "${forms[@]}"; do
   {
     sed '/^# ---- the control: /,$d' "$HERE/test-run-against-base.sh"
     if [ "$form" = 'the foreground' ]; then
       printf '%s\n' 'run_rab test-toy.sh --stubborn "$STOP_PID"'
-    elif [ "$form" = 'the drain of an escaped sleeper' ]; then
-      printf '%s\n' 'set -m' \
-        '(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_TEE_DRAIN=10 exec "$RAB" test-escape.sh "$TMP/escape.pid") &' \
-        'echo "$!" >"$STOP_PID.helper"' 'set +m' \
-        'until [ -s "$TMP/escape.pid" ]; do sleep 0.1; done' \
-        'read -r p <"$TMP/escape.pid"' \
-        'while q=$(ps -o ppid= -p "$p") && q=$(ps -o command= -p $q) && [[ "$q" == *test-escape* ]]; do sleep 0.1; done' \
-        'cp "$TMP/escape.pid" "$STOP_PID"' 'wait'
     else
       printf '%s\n' 'set -m' \
         '(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 exec "$RAB" test-toy.sh --stubborn "$STOP_PID") &' \
@@ -3615,14 +3606,14 @@ for form in "${forms[@]}"; do
     fi
     printf '}\n'
   } >"$TMP/stop/test-run-against-base.sh"
-  rm -f "$TMP/stop.pid" "$TMP/stop.pid.helper"
+  rm -f "$TMP/stop.pid"
   set -m
   STOP_PID="$TMP/stop.pid" TMPDIR="$TMP/stop-tmp" "$BASH" "$TMP/stop/test-run-against-base.sh" >"$TMP/stop.out" 2>&1 &
   stop_suite=$!
   set +m
   for i in $(seq 1 300); do [ -s "$TMP/stop.pid" ] && break; sleep 0.1; done
   toy=$(cat "$TMP/stop.pid" 2>/dev/null)
-  helper=$(cat "$TMP/stop.pid.helper" 2>/dev/null || { [ -z "$toy" ] || ps -o ppid= -p "$toy" | tr -d ' '; }) # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
+  helper=$([ -z "$toy" ] || ps -o ppid= -p "$toy" | tr -d ' ') # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
   kill -TERM "$stop_suite"
   for i in $(seq 1 600); do
     case $(ps -o stat= -p "$stop_suite" 2>/dev/null) in '' | Z*) break ;; esac
@@ -3641,6 +3632,31 @@ for form in "${forms[@]}"; do
   fi
   wait "$stop_suite"
 done
+# test-escape.sh's process outlives its parent and is in no process group of the suite, so it has to end
+# with the one it watches. It must be there first: one that never started would end nothing.
+rm -f "$TMP/escape.pid"
+sleep 30 &
+watched=$!
+"$R/scripts/test-escape.sh" "$TMP/escape.pid" "$watched" >/dev/null 2>&1
+epid=$(cat "$TMP/escape.pid" 2>/dev/null)
+sleep 0.5
+live=
+[ -z "$epid" ] || live=$(ps -o stat= -p "$epid" 2>/dev/null)
+kill "$watched" 2>/dev/null
+wait "$watched" 2>/dev/null
+for i in $(seq 1 50); do
+  left=
+  [ -z "$epid" ] || left=$(ps -o stat= -p "$epid" 2>/dev/null)
+  case $left in '' | Z*) left='' && break ;; esac
+  sleep 0.1
+done
+case $live in '' | Z*) live='' ;; esac
+if [ -n "$live" ] && [ -z "$left" ]; then
+  ok "test-escape.sh's process lives on after its parent, and ends with the process it watches"
+else
+  ko "test-escape.sh's process [${epid:-never started}]: ${live:-not} live while the watched one ran, ${left:-gone} after it"
+  [ -z "$left" ] || kill -KILL "$epid" 2>/dev/null
+fi
 }
 
 # A section that is not in the list, or that the list names and nothing below is, would not run unseen.
