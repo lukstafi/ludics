@@ -986,7 +986,7 @@ class Build(Repo):
         staying, said = self.staying("left-behind")
         os.chdir(self.clone)
         out = io.StringIO()
-        command = f"{staying} & while [ ! -s {said} ]; do sleep 0.05; done; sh ./api.sh"
+        command = f"{staying} & while [ ! -s {shlex.quote(said)} ]; do sleep 0.05; done; sh ./api.sh"
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             mergebuild._build(  # pyright: ignore[reportPrivateUsage]
                 "owner/repo", "7", head, "main", self.tip, BuildConfig(command, ("*.sh",), 60), "test"
@@ -4004,7 +4004,7 @@ class PostMerge(Repo):
             with self.subTest(sig=sig):
                 staying, said = self.staying(f"signalled-{int(sig)}")
                 with self.assertRaises(cli.Exit) as caught:
-                    self.after(f"{staying} & while [ ! -s {said} ]; do sleep 0.05; done; kill -{int(sig)} {os.getpid()}; wait")
+                    self.after(f"{staying} & while [ ! -s {shlex.quote(said)} ]; do sleep 0.05; done; kill -{int(sig)} {os.getpid()}; wait")
                 self.assertEqual(caught.exception.rc, 128 + sig)
                 self.assertIn(f"post-merge command was interrupted by signal {int(sig)}; it was stopped and its scratch"
                               " removed, and owner/repo#7 stays MERGED", caught.exception.message)

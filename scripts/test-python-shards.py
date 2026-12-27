@@ -893,7 +893,7 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
     def test_a_run_gives_what_its_tests_start_compiled_modules_that_an_edit_outdates(self):
         """#2276: a -B start under each kind of run reads the package's module and the standard library's
         from the run's directory, runs an edit that keeps the source's size and time, and finds the
-        directory gone afterwards; a module that does not import costs the others nothing."""
+        directory gone afterwards. The module's import fails in the fill, which holds it to its source all the same."""
         with tempfile.TemporaryDirectory(prefix="python-shards-kept-") as temporary:
             root = Path(temporary).resolve()
             package = root / "lib" / "ludics"
@@ -902,14 +902,13 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
             (root / "scripts").mkdir()
             shutil.copy(ROOT / "scripts/run-python-tests.py", root / "scripts")
             (package / "__init__.py").write_text("", encoding="utf-8")
-            (package / "broken.py").write_text("import json, no_such_module\n", encoding="utf-8")
-            probe = package / "probe.py"
+            probe = package / "probe.py"  # its import fails in the fill, where no test of it runs
             (root / "lib" / "test_seen.py").write_text(
                 "import json, os, subprocess, sys, unittest\nfrom pathlib import Path\n"
                 f"PROBE = Path({str(probe)!r})\n"
                 "def start():\n"
                 "    done = subprocess.run([sys.executable, '-B', '-v', '-c', 'import ludics.probe'], capture_output=True,\n"
-                f"        text=True, check=True, env={{**os.environ, 'PYTHONPATH': {str(root / 'lib')!r}}})\n"
+                f"        text=True, check=True, env={{**os.environ, 'PROBED': '1', 'PYTHONPATH': {str(root / 'lib')!r}}})\n"
                 "    kept = [line for line in done.stderr.splitlines() if ' matches ' in line\n"
                 "            and line.lstrip('# ').startswith(os.environ['PYTHONPYCACHEPREFIX'])]\n"
                 "    return [done.stdout.strip(), any('probe' in k for k in kept), any(os.sep + 'json' + os.sep in k for k in kept)]\n"
@@ -921,7 +920,7 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                 encoding="utf-8")
             for argv in (["--shard", "0/1"], ["--all"], ["--modules", "test_seen"]):
                 with self.subTest(argv=argv):
-                    probe.write_text("import json\nprint('one')\n", encoding="utf-8")
+                    probe.write_text("import json, os\nif 'PROBED' not in os.environ: raise KeyError\nprint('one')\n", encoding="utf-8")
                     done = subprocess.run(
                         [sys.executable, "-B", str(root / "scripts/run-python-tests.py"), *argv],
                         capture_output=True, text=True, check=False,
@@ -934,6 +933,24 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                     self.assertEqual(Path(kept).parent, root / "tmp")
                     self.assertEqual(os.listdir(root / "tmp"), [])
                     self.assertEqual(list(package.rglob("__pycache__")), [])
+
+    def test_a_fill_that_fails_or_stalls_leaves_a_run_without_compiled_modules(self):
+        with tempfile.TemporaryDirectory(prefix="python-shards-fill-") as temporary:
+            lib = Path(temporary)
+            (lib / "ludics").mkdir()
+            (lib / "ludics" / "__init__.py").write_text("", encoding="utf-8")
+            for code, bound in (("raise SystemExit(1)", 60), ("import time; time.sleep(60)", 0.5)):
+                with self.subTest(code), mock.patch.object(shards, "FILL_BYTECODE", code), \
+                        mock.patch.object(shards, "FILL_SECONDS", bound), mock.patch.dict(os.environ):
+                    os.environ.pop("PYTHONPYCACHEPREFIX", None)
+                    with shards.kept_bytecode(lib):
+                        self.assertNotIn("PYTHONPYCACHEPREFIX", os.environ)
+
+    def test_a_bad_cut_refuses_all_before_the_fill(self):
+        with mock.patch.object(shards, "kept_bytecode", side_effect=AssertionError("filled")), \
+                mock.patch.object(shards, "resolve_cuts", return_value=["ludics.tests.test_no_such_module"]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(shards.main(["--all"]), 1)
 
     def test_a_temp_directory_inside_a_checkout_is_refused(self):
         """#2117: one line naming both directories, exit 2, nothing loaded; a linked worktree's .git

@@ -59,8 +59,8 @@ directory under the temp directory, removed with the run, and names it in PYTHON
 fills one for all its children. A module of the package is read from it only while its source hashes
 as it did (a checked-hash .pyc), so an edit runs, and a copy of the package elsewhere, whose path
 differs, is compiled at each start as before. The standard library's modules are in it too, since the
-variable turns Python away from their own __pycache__. A tree without the package gets none, and a
-fill that fails leaves a run that compiles.
+variable turns Python away from their own __pycache__. A tree without the package gets none, and
+after a fill that fails, or takes more than FILL_SECONDS, the run compiles at each start.
 
 Headroom check (check_headroom / --check-headroom): sums each shard's recorded
 Ubuntu baseline seconds, scales by SLOW_RUNNER_SCALE (1.4, from the slow Ubuntu
@@ -110,7 +110,7 @@ test_every_record_the_real_runner_writes_is_read_by_one_form reads this script's
 import argparse
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager, nullcontext, suppress
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 import math
 import os
@@ -556,13 +556,21 @@ for path in sorted((lib / "ludics").rglob("*.py")):
     parts = path.relative_to(lib).with_suffix("").parts
     if "tests" in parts:
         continue
+    # Apart from the import, which leaves a .pyc checked by time alone even when the module's body fails.
+    # What fails in either is for the module's own tests to report.
     try:
         if parts[-1] != "__main__":
             importlib.import_module(".".join(parts[:-1] if parts[-1] == "__init__" else parts))
+    except Exception:
+        pass
+    try:
         py_compile.compile(str(path), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
-    except Exception:  # the module's own tests report it
+    except Exception:
         pass
 """
+
+
+FILL_SECONDS = 60  # a fill takes about 1.5; it runs before the tests' watchdog is armed
 
 
 @contextmanager
@@ -574,9 +582,14 @@ def kept_bytecode(lib: Path) -> Iterator[None]:
     with tempfile.TemporaryDirectory(prefix="ludics-tests-bytecode.", ignore_cleanup_errors=True) as directory:
         env = {name: value for name, value in os.environ.items() if name != "PYTHONDONTWRITEBYTECODE"}
         env["PYTHONPYCACHEPREFIX"] = os.path.realpath(directory)
-        with suppress(OSError):
-            subprocess.run([sys.executable, "-X", "utf8", "-P", "-c", FILL_BYTECODE, str(lib)], env=env, check=False,
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        no_path = ["-P"] if sys.version_info >= (3, 11) else []
+        try:
+            subprocess.run([sys.executable, "-X", "utf8", *no_path, "-c", FILL_BYTECODE, str(lib)], env=env, check=True,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=FILL_SECONDS)
+        except (OSError, subprocess.SubprocessError):
+            yield
+            return
         before = os.environ.get("PYTHONPYCACHEPREFIX")
         os.environ["PYTHONPYCACHEPREFIX"] = env["PYTHONPYCACHEPREFIX"]
         try:
@@ -773,6 +786,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.all:
         try:
             all_modules = modules(root)
+            select(all_modules, cuts, f"0/{len(cuts) + 1}")  # a bad cut refuses before anything is spawned
             with kept_bytecode(root):
                 return run_all_shards(all_modules, cuts, foreign=args.foreign_env)
         except ValueError as error:
