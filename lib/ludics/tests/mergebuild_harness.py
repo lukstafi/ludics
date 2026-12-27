@@ -34,23 +34,35 @@ REMOTE_URLS = r"^remote\..*\.url$"  # words of the call that lists a checkout's 
 
 
 class Repo(unittest.TestCase):
-    """A clone of a scratch remote whose path ends in owner/repo, and its helpers (no cases)."""
+    """A clone of a scratch remote whose path ends in owner/repo, and its helpers (no cases). A class makes
+    the three repositories once, and each case has a copy, whose clone names the copy's remote."""
+
+    made: str
+    REMOTE = os.path.join("remotes", "owner", "repo.git")
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.made = os.path.realpath(cls.enterClassContext(tempfile.TemporaryDirectory(prefix="ludics-mergebuild-made.")))
+        remote, work = os.path.join(cls.made, cls.REMOTE), os.path.join(cls.made, "work")
+        os.makedirs(remote)
+        git(remote, "init", "-q", "--bare")
+        git(remote, "symbolic-ref", "HEAD", "refs/heads/main")
+        os.makedirs(work)
+        git(work, "init", "-q")
+        with open(os.path.join(work, "api.sh"), "w", encoding="utf-8") as f:
+            f.write("\n".join(API) + "\n")
+        git(work, "add", "-A")
+        git(work, "commit", "-q", "-m", "base")
+        git(work, "push", "-q", remote, "HEAD:refs/heads/main")
+        git(cls.made, "clone", "-q", remote, os.path.join(cls.made, "clone"))
 
     def setUp(self) -> None:
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="ludics-mergebuild-test."))
-        self.remote = os.path.join(self.dir, "remotes", "owner", "repo.git")
-        os.makedirs(self.remote)
-        git(self.remote, "init", "-q", "--bare")
-        git(self.remote, "symbolic-ref", "HEAD", "refs/heads/main")
+        shutil.copytree(self.made, self.dir, symlinks=True, dirs_exist_ok=True)
+        self.remote = os.path.join(self.dir, self.REMOTE)
         self.work = os.path.join(self.dir, "work")
-        os.makedirs(self.work)
-        git(self.work, "init", "-q")
-        self.write(API)
-        git(self.work, "add", "-A")
-        git(self.work, "commit", "-q", "-m", "base")
-        git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/main")
         self.clone = os.path.join(self.dir, "clone")
-        git(self.dir, "clone", "-q", self.remote, self.clone)
+        git(self.clone, "config", "remote.origin.url", self.remote)
         self.cwd = os.getcwd()
         os.environ["FLEET_LOCAL_BOX"] = "not-a-fleet-box"
         # The build history (buildhistory.py) goes here, never in the box's own state.
