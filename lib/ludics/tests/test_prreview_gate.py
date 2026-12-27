@@ -1625,7 +1625,7 @@ class RunningPause(unittest.TestCase):
     def test_a_pause_ends_with_the_run_creation_grace(self) -> None:
         """ludics#2107: #2023's log holds a five-minute grace for nine and a half, its next poll a backoff
         step past the end. The head is 20 s old at the first read, so its grace ends 280 s later."""
-        def wait(checks: str, *, wait_for: int = 1800, select: str = "", pushed: str = "2025-12-31T23:59:40Z",
+        def wait(checks: str | list[str], *, wait_for: int = 1800, select: str = "", pushed: str = "2025-12-31T23:59:40Z",
                  runs_at: Callable[[int], str] = lambda _at: "", recover: Recover | None = None,
                  start: float = T0) -> tuple[int, Gate, FakeClock]:
             clk = FakeClock(t=start)
@@ -1681,9 +1681,21 @@ class RunningPause(unittest.TestCase):
                 [dispatched, *([] if at < 60 else [own] if at < 600 else [done])]))
             self.assertEqual((rc, gate.verdict), (1, "runred"))
             self.assertGreaterEqual(sum(clk.sleeps), 600)
-        with self.subTest("a selection no check of a run started by hand matches"):
-            rc, _, clk = wait(green, runs_at=lambda _at: dispatched, select="^build$")
-            self.assertEqual((rc, clk.sleeps), (2, [60, 120, 100]))
+        for concl in ("success", "failure", "cancelled"):
+            row = dispatched.replace("success", concl)
+            lint = f"lint\t{concl}\tu\t1\tcompleted"
+            with self.subTest("a selection no check of a run started by hand matches", concl=concl):
+                rc, _, clk = wait(lint, runs_at=lambda _at, row=row: row, select="^build$")
+                self.assertEqual((rc, clk.sleeps), (2, [60, 120, 100]))
+            with self.subTest("the selected check of the PR's own run arrives during the wait", concl=concl):
+                rc, gate, clk = wait([lint, lint, f"{lint}\nbuild\tsuccess\tv\t2\tcompleted"],
+                                     runs_at=lambda _at, row=row: row, select="^build$")
+                self.assertEqual((rc, gate.verdict, clk.sleeps), (0, "green", [60, 120]))
+            with self.subTest("control: a push's run beside no matching check is refused at once", concl=concl):
+                rc, _, clk = wait(lint, runs_at=lambda _at, row=row: row.replace("workflow_dispatch", "push"),
+                                  select="^build$")
+                self.assertEqual(rc, 2)
+                self.assertEqual(clk.sleeps, [])
         with self.subTest("the wait's own end is sooner"):
             self.assertEqual(wait("", wait_for=200)[2].sleeps, [60, 120, 20])
         with self.subTest("control: a run in flight is not held by the grace"):

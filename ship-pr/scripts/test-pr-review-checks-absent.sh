@@ -1498,37 +1498,22 @@ test_green_over_a_dispatch_alone_waits_for_the_pr_s_own_run() {
   assert_eq "$MERGE_RC" 0 "past the grace the dispatch judges the head, as it did ($MERGE_OUTPUT)"
 }
 
-# No run of the PR's own can be created where every trigger is a hand's, the clock's or filtered out,
-# so the dispatch judges the head at once; a trigger that may still fire leaves the grace to run.
-test_a_dispatch_judges_at_once_a_head_no_pr_run_can_be_created_for() {
-  by_hand_fixture
-  WORKFLOW_YAML='name: ci
-on:
-  schedule:
-    - cron: "0 0 * * *"
-  workflow_dispatch:
-jobs:
-  build:
-    runs-on: ubuntu-latest
-'
-  run_gate
-  assert_eq "$GATE_RC" 0 "nothing here fires on a pull request ($GATE_OUTPUT)"
-  assert_contains "$GATE_OUTPUT" "green — 1 build checks passed" "the dispatch's green is the verdict"
-  by_hand_fixture
-  WORKFLOW_YAML='name: ci
-on:
-  workflow_dispatch:
-  pull_request:
-    paths-ignore: ["docs/**", "**.md"]
-jobs:
-  build:
-    runs-on: ubuntu-latest
-'
-  run_gate
-  assert_eq "$GATE_RC" 0 "the pull_request trigger is filtered out by this change ($GATE_OUTPUT)"
-  FILES_JSON='[{"filename":"src/a.ml"}]'
-  run_gate
-  assert_eq "$GATE_RC" 4 "a change the filter does not cover may still get its run ($GATE_OUTPUT)"
+# What the hand-started run concluded says nothing of a check another run has yet to bring.
+test_a_selection_waits_past_a_finished_dispatch_for_the_pr_s_own_run() {
+  local concl
+  for concl in failure cancelled; do
+    by_hand_fixture
+    CHECK_RUNS_SEQ=("$(check_runs_json '[{"name":"lint","conclusion":"'"$concl"'","html_url":"u"}]')"
+      "$(check_runs_json '[{"name":"lint","conclusion":"'"$concl"'","html_url":"u"},
+                           {"name":"build","conclusion":"success","html_url":"v"}]')")
+    RUNS_SEQ=("$(runs_json '[{"name":"ci","event":"workflow_dispatch","status":"completed","conclusion":"'"$concl"'"}]')")
+    run_checks --check '^build$'
+    assert_eq "$GATE_RC" 4 "a $concl dispatch does not show that no build check can appear ($GATE_OUTPUT)"
+    assert_contains "$GATE_OUTPUT" "run-creation grace" "the hold names the grace"
+    rm -f "$TEST_ROOT/CHECK_RUNS_SEQ.calls"
+    run_checks --wait=30 --check '^build$'
+    assert_eq "$GATE_RC" 0 "the PR's own build check is the selection's verdict ($GATE_OUTPUT)"
+  done
 }
 
 # Round 2 of the review of ludics-lite#38, P1: one workflow's green check says nothing about a
@@ -3022,7 +3007,7 @@ tests=(
   test_an_unread_push_still_holds_on_the_pr_clock
   test_green_over_finished_runs_is_green
   test_green_over_a_dispatch_alone_waits_for_the_pr_s_own_run
-  test_a_dispatch_judges_at_once_a_head_no_pr_run_can_be_created_for
+  test_a_selection_waits_past_a_finished_dispatch_for_the_pr_s_own_run
   test_green_over_a_queued_sibling_is_not_green
   test_checkless_red_run_is_red
   test_checkless_red_run_outranks_a_green_check
