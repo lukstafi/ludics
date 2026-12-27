@@ -6,6 +6,7 @@ has no ``ludics``, is the start without a cache that the outputs are compared wi
 scripts/py itself over a whole served checkout.
 """
 
+import ast
 import marshal
 import os
 import shutil
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
@@ -46,10 +48,12 @@ class Served(unittest.TestCase):
         return [sys.executable, "-B", "-X", "utf8", "-P", "-m", "ludics.probe"]
 
     def env(self, home: Path) -> dict[str, str]:
-        return {**os.environ, "HOME": str(home), "PYTHONPATH": str(self.package.parent)}
+        kept = {name: value for name, value in os.environ.items() if name != "PYTHONNODEBUGRANGES"}
+        return {**kept, "HOME": str(home), "PYTHONPATH": str(self.package.parent)}
 
-    def start(self, home: Path | None = None, before: Callable[[], None] | None = None) -> tuple[int, str, str]:
-        done = subprocess.run(self.command(), env=self.env(home or self.home), capture_output=True, text=True,
+    def start(self, home: Path | None = None, before: Callable[[], None] | None = None,
+              extra: dict[str, str] | None = None) -> tuple[int, str, str]:
+        done = subprocess.run(self.command(), env=self.env(home or self.home) | (extra or {}), capture_output=True, text=True,
                               check=False, timeout=60, preexec_fn=before)
         return done.returncode, done.stdout, done.stderr
 
@@ -107,6 +111,26 @@ class Served(unittest.TestCase):
                 self.expect()
                 self.assertEqual(self.kept.read_bytes(), whole)
 
+    def test_no_more_than_the_limit_of_a_file_is_read(self) -> None:
+        self.plant('print("kept")')
+        store, source = bytecode.Store(str(self.cache)), self.module.read_bytes()
+        size = self.kept.stat().st_size
+        for limit, read in ((size, True), (size - 1, False)):
+            with self.subTest(limit - size), mock.patch.object(bytecode, "LIMIT", limit):
+                self.assertEqual(store.load("ludics.probe", str(self.module), source) is not None, read)
+
+    @unittest.skipUnless(sys.platform == "linux", "only Linux bounds the address space")
+    def test_a_file_larger_than_memory_starts_as_before(self) -> None:
+        def bounded() -> None:
+            import resource
+
+            resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+
+        self.expect()
+        os.truncate(self.kept, 8 << 30)  # sparse
+        self.assertEqual(self.start(before=bounded), (0, "one\n", ""))
+        self.assertLess(self.kept.stat().st_size, 10000)
+
     def test_a_file_of_another_python_is_not_run(self) -> None:
         self.plant('print("kept")', version="3.99.0 (another build)")
         self.expect()
@@ -162,6 +186,23 @@ class Served(unittest.TestCase):
         (self.home / ".cache" / "ludics").symlink_to(self.home / "ludics")
         self.expect()
         self.assertEqual([p.name for p in (self.home / "ludics").iterdir()], ["lib"])
+
+    def test_a_checkout_that_is_or_holds_the_cache_directory_gets_nothing_new(self) -> None:
+        for place in (".cache", ".cache/ludics", ".cache/ludics/bytecode"):
+            with self.subTest(place):
+                home = self.top / place.replace("/", "-")
+                clone = home / place
+                clone.parent.mkdir(mode=0o700, parents=True)
+                shutil.copytree(self.home / "ludics", clone)
+                for level in (clone, *clone.parents):
+                    if level == home:
+                        break
+                    level.chmod(0o700)
+                (home / "ludics").symlink_to(clone)
+                env = {**self.env(home), "PYTHONPATH": str(clone / "lib")}
+                done = subprocess.run(self.command(), env=env, capture_output=True, text=True, check=False, timeout=60)
+                self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "one\n", ""))
+                self.assertEqual([p.name for p in clone.iterdir()], ["lib"])
 
     def test_a_directory_or_file_of_another_user_is_not_used(self) -> None:
         self.plant('print("kept")')
@@ -223,6 +264,35 @@ class Served(unittest.TestCase):
                 without = self.start(self.other)
                 self.assertNotEqual(without[0], 0)
                 self.assertEqual((self.start(), self.start()), (without, without))
+
+    def test_a_traceback_has_its_columns_as_this_start_is_set(self) -> None:
+        self.module.write_text("def f():\n    return 1 + [][0] + 2\n\n\nf()\n")
+        settings = {"on": {}, "off": {"PYTHONNODEBUGRANGES": "1"}}
+        without = {name: self.start(self.other, extra=extra) for name, extra in settings.items()}
+        self.assertNotEqual(without["on"], without["off"])
+        for name in ("on", "off", "off", "on", "on"):
+            self.assertEqual(self.start(extra=settings[name]), without[name], name)
+
+    def test_the_package_compiles_with_no_warning(self) -> None:
+        """What a kept file would keep from being printed again."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            for path in PACKAGE.rglob("*.py"):
+                with self.subTest(path.relative_to(PACKAGE)):
+                    compile(path.read_bytes(), str(path), "exec", dont_inherit=True)
+
+    def test_the_package_itself_loads_under_python_3_9(self) -> None:
+        """cache-misses.py's shim imports ludics.winargs with whatever python3 started it."""
+        tree = ast.parse((PACKAGE / "__init__.py").read_text(), feature_version=(3, 9))
+        for node in ast.walk(tree):
+            self.assertFalse(isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr),
+                             "X | Y between types is evaluated, and fails, before 3.10")
+        shutil.copy(PACKAGE / "winargs.py", self.package)
+        old = "/usr/bin/python3"  # a Mac's is 3.9
+        if sys.platform == "darwin" and os.access(old, os.X_OK):
+            done = subprocess.run([old, "-B", "-c", "import ludics.winargs; print('ran')"], env=self.env(self.home),
+                                  capture_output=True, text=True, check=False, timeout=60)
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "ran\n", ""))
 
     def test_a_module_that_does_not_compile_ends_the_start_with_the_same_error(self) -> None:
         self.module.write_text("def f(:\n")
