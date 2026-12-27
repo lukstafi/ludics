@@ -18,6 +18,9 @@
 # (`execution slot --cpu -- ...` for a suite that holds no GPU; a native Claude worker takes the
 # `--bg` form, issue-wave/references/executions.md, *Which form a caller uses*).
 #
+# It refuses to start (125, and nothing runs) with SIGINT ignored, which is how a script's `&` starts a
+# program: put the slot, or issue-wave/scripts/bg-run.sh, around it instead (Exit, below; #2108).
+#
 # The base ref is used as it stands locally: fetch first if origin/main may be stale.
 #
 # WHERE (ludics#1751): the worktree and the run's other scratch go in a fresh directory under
@@ -174,6 +177,19 @@
 #                    run's merged output, every line but this helper's own (`run-against-base: `
 #                    lines, a nested run's included) -- a pattern the case output does not print
 #                    finds nothing, and the report says so. Only with --mutants.
+#   --jobs <n>       run up to <n> mutants of a batch side by side (#2183). Only with --mutants, and only
+#                    BEFORE the suite path, or in the command form before its `--`: after a suite path
+#                    it is the suite's own word, as it always was (test-fleet-worker.sh has a --jobs).
+# SIDE BY SIDE: the run with no mutant is still made first and alone. The report is that of a batch
+# without --jobs, and its table has one column more, `against`: the commit of the row's run, with `and
+# uncommitted edits` when it was a snapshot of an edited working tree. A run's output is shown whole
+# once the batch sees that it has ended, under its `batch: [<k>/<n>]` header, so not in the order of the
+# file. THE CAP grows by one time of the run with no mutant for each run beside it, since they share the box. Each
+# mutant may hold as much as MEMORY says, so <n> is lowered, and the batch says so, until that many
+# limits fit the box's physical memory; where not one does, or with no limit (0) for an <n> above 1,
+# the batch is refused (125). BOUNDARY: the
+# memory is all that the box has, not what is free, nor a container's share. The CPUs are not counted,
+# and what two runs of the suite would share, a port or a fixed path in /tmp, is the caller's to know.
 # BOUNDARY of the report: these lines, after every run, and nothing else --
 #   run-against-base: batch: [<k>] <file>: <sed-expr>: <verdict>
 #   run-against-base: batch: [<k>]   <red line>          (at most 10, then `... <n> more red lines`)
@@ -281,7 +297,8 @@ mutants() {
 }
 
 [ $# -ge 1 ] || die "usage: run-against-base.sh [options] <suite-path> [--base <ref>] [--also <path>]... [--mutate <file> <sed-expr>]... [--revert <commit> <path>]... [--timeout <s>] [--tally <ERE>] [--mutants <file> [--red <ERE>]] [suite args...]
-       run-against-base.sh [options] --command [the same options] -- <program> [args...]"
+       run-against-base.sh [options] --command [the same options] -- <program> [args...]
+       run-against-base.sh --jobs <n> --mutants <file> [the same options] <suite-path> [suite args...]"
 case "$1" in -h | --help)
   sed -n '2,/^$/s/^# \{0,1\}//p' "$0"
   exit 0
@@ -312,7 +329,7 @@ case "$1" in
   CMD_MODE=1
   shift
   ;;
---base | --also | --mutate | --revert | --timeout | --tally | --mutants | --red) ;;
+--base | --also | --mutate | --revert | --timeout | --tally | --mutants | --red | --jobs) ;;
 *)
   suite_arg=$1
   have_suite=1
@@ -332,6 +349,10 @@ MUTANTS_FILE=
 RED_FLAG=
 RED=${RUN_AGAINST_BASE_RED:-'^(FAIL|ERROR)[: ]'}
 OPTS=()
+# --jobs, apart from OPTS: a printed command has it before the suite path, where alone it is an option.
+# Every name of --jobs's own starts BM_: a caller's exported JOBS stays the suite's.
+BM_JOBS=1
+LEAD=()
 ended=
 # The helper's options, up to the first word that is not one: that word and the rest are the
 # suite's. No `--` terminator in suite mode (a leading bare `--` is refused below with the corrected
@@ -352,8 +373,8 @@ while [ $# -gt 0 ]; do
       # Two retries, since which was meant is not ours to guess: the suite form (the working
       # tree's suite) drops the `--`; the command form runs the run tree's copy of a checkout file.
       shift
-      [ $# -ge 1 ] || die "$(shell_join ${OPTS[@]+"${OPTS[@]}"} --) names no suite path and no program after the --; usage: run-against-base.sh [options] <suite-path> [options] [suite args...], or run-against-base.sh [options] --command [options] -- <program> [args...]"
-      die "a \`--\` ends the options only in the command form, after --command; for the working tree's suite, drop the \`--\`: $(shell_join "$SELF" ${OPTS[@]+"${OPTS[@]}"} "$@") (or for the command form, which runs the run tree's copy of a checkout file unless --also carries it: $(shell_join "$SELF" --command ${OPTS[@]+"${OPTS[@]}"} -- "$@"))"
+      [ $# -ge 1 ] || die "$(shell_join ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} --) names no suite path and no program after the --; usage: run-against-base.sh [options] <suite-path> [options] [suite args...], or run-against-base.sh [options] --command [options] -- <program> [args...]"
+      die "a \`--\` ends the options only in the command form, after --command; for the working tree's suite, drop the \`--\`: $(shell_join "$SELF" ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} "$@") (or for the command form, which runs the run tree's copy of a checkout file unless --also carries it: $(shell_join "$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} -- "$@"))"
     fi
     [ -n "$CMD_MODE" ] || break
     shift
@@ -414,6 +435,13 @@ while [ $# -gt 0 ]; do
     OPTS+=(--red "$2")
     shift 2
     ;;
+  --jobs)
+    [ -z "$have_suite" ] || break
+    case "${2-}" in '' | 0* | *[!0-9]* | ?????*) die "--jobs needs a whole number from 1 to 9999: $(printf '%q' "${2-}")" ;; esac
+    BM_JOBS=$2
+    LEAD=(--jobs "$2")
+    shift 2
+    ;;
   *)
     [ -z "$CMD_MODE" ] || die "--command takes its options, then -- and the command; got $(printf '%q' "$1") before any --"
     [ -z "$have_suite" ] || break
@@ -425,7 +453,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$CMD_MODE" ] || [ -n "$have_suite" ] \
-  || die "$(shell_join ${OPTS[@]+"${OPTS[@]}"}) names no suite path and no --command; usage: run-against-base.sh [options] <suite-path> [options] [suite args...], or run-against-base.sh [options] --command [options] -- <program> [args...]"
+  || die "$(shell_join ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"}) names no suite path and no --command; usage: run-against-base.sh [options] <suite-path> [options] [suite args...], or run-against-base.sh [options] --command [options] -- <program> [args...]"
 if [ -n "$CMD_MODE" ]; then
   [ -n "$ended" ] || die "--command needs -- <program> [args...] after its options"
   [ $# -ge 1 ] || die "--command needs a program after the --"
@@ -434,6 +462,7 @@ if [ -n "$CMD_MODE" ]; then
 fi
 
 [ -z "$RED_FLAG" ] || [ -n "$MUTANTS_FILE" ] || die "--red names a mutant batch's red lines; it takes --mutants <file>"
+[ "${#LEAD[@]}" -eq 0 ] || [ -n "$MUTANTS_FILE" ] || die "--jobs runs a batch's mutants side by side; it takes --mutants <file>"
 # check_ere <what> <pattern>: grep -E accepts it (exit 1 on empty input; a malformed pattern is 2).
 check_ere() {
   printf '' | grep -a -E -e "$2" >/dev/null 2>&1
@@ -631,11 +660,11 @@ refuse_external_abs() {
   case "$prog" in
   *=*)
     # shellcheck disable=SC2016 # literal command shown to the caller
-    fixed=("$SELF" --command ${OPTS[@]+"${OPTS[@]}"} -- sh -c 'exec "$@"' sh "$prog" ${@+"$@"})
+    fixed=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} -- sh -c 'exec "$@"' sh "$prog" ${@+"$@"})
     how="through sh (env would read '=' as an assignment)"
     ;;
   *)
-    fixed=("$SELF" --command ${OPTS[@]+"${OPTS[@]}"} -- env "$prog" ${@+"$@"})
+    fixed=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} -- env "$prog" ${@+"$@"})
     how="through env (or by bare name on PATH)"
     ;;
   esac
@@ -758,17 +787,17 @@ else
     --base | --also | --mutate | --revert | --timeout | --tally | --mutants | --red)
       # Dropping `--` would let the helper consume the suite's own leading option; use --command
       # to pass it verbatim (with $TOP/scripts/py so lib/ commands work from any subdirectory).
-      fixed=("$SELF" --command ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" ${@+"$@"})
+      fixed=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" ${@+"$@"})
       if [ -z "$module" ]; then
-        verbatim=("$SELF" --command ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" "${orig_args[@]}")
+        verbatim=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" "${orig_args[@]}")
         die "in the suite form, there is no \`--\` before a suite's arguments (\`--\` belongs in \`--command [options] -- <program> [args...]\`), and $(printf '%q' "$1") is a helper option name -- use --command to pass it to $(printf '%q' "$rel") verbatim (or place helper options directly after the suite path): $(shell_join "${fixed[@]}") (or with the literal \`--\` preserved: $(shell_join "${verbatim[@]}"))"
       fi
       die "in the suite form, there is no \`--\` before a suite's arguments (\`--\` belongs in \`--command [options] -- <program> [args...]\`), and $(printf '%q' "$1") is a helper option name -- use --command to pass it to $(printf '%q' "$rel") verbatim (or place helper options directly after the suite path): $(shell_join "${fixed[@]}")"
       ;;
     *)
-      fixed=("$SELF" "$suite_arg" ${OPTS[@]+"${OPTS[@]}"} ${@+"$@"})
+      fixed=("$SELF" ${LEAD[@]+"${LEAD[@]}"} "$suite_arg" ${OPTS[@]+"${OPTS[@]}"} ${@+"$@"})
       if [ -z "$module" ]; then
-        verbatim=("$SELF" --command ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" "${orig_args[@]}")
+        verbatim=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" "${orig_args[@]}")
         die "in the suite form, there is no \`--\` before a suite's arguments (\`--\` belongs in \`--command [options] -- <program> [args...]\`; the first non-option word ends the helper's options, so \`--\` would go straight to $(printf '%q' "$rel")); drop the \`--\`: $(shell_join "${fixed[@]}") (or to pass a literal \`--\` to $(printf '%q' "$rel") verbatim: $(shell_join "${verbatim[@]}"))"
       fi
       die "in the suite form, there is no \`--\` before a suite's arguments (\`--\` belongs in \`--command [options] -- <program> [args...]\`; the first non-option word ends the helper's options, so \`--\` would go straight to $(printf '%q' "$rel")); drop the \`--\`: $(shell_join "${fixed[@]}")"
@@ -965,6 +994,8 @@ MUTANT=
 MEMORY=${RUN_AGAINST_BASE_MEMORY:-$([ -z "$MUTANT" ] && echo 0 || echo 8192)}
 case "$MEMORY" in *[!0-9]*) die "RUN_AGAINST_BASE_MEMORY must be whole MiB: $MEMORY" ;; esac
 MEMORY=$((10#$MEMORY))
+[ "$BM_JOBS" = 1 ] || [ "$MEMORY" -gt 0 ] \
+  || die "--jobs $BM_JOBS needs a memory limit for each mutant, and RUN_AGAINST_BASE_MEMORY=0 sets none"
 
 # The cleanup is armed before the scratch directory exists, so no signal can land between the
 # allocation and the trap; until SCRATCH is set it has nothing to do.
@@ -978,7 +1009,7 @@ KILLED=
 UNREAD=
 stopped= # the status of a run the helper stopped: 124 or 123
 teepid=
-inner_pid=
+inner_pids=() # by the mutant's number: the runs of a batch now going
 INNER_LEAK=
 # live PID: whether that process is still running. An exited child of this shell stays a zombie until it
 # is waited for, and kill -0 still reaches a zombie, so the state is read instead.
@@ -1133,18 +1164,24 @@ stop_group() {
   wait "$child" 2>/dev/null
   return 0
 }
-# stop_inner: a batch's mutant run is this helper again, with a cleanup of its own (its suite's
+# stop_inner: each of a batch's runs now going is this helper again, with a cleanup of its own (its suite's
 # group, its capture, its worktree), so it gets TERM and the time that cleanup takes -- the grace,
 # the drain, and a margin for the worktree's removal -- before KILL, which would leave its worktree.
 stop_inner() {
-  kill -TERM "$inner_pid" 2>/dev/null
-  if ! gone "$inner_pid" $((GRACE + TEE_DRAIN + 30)); then
-    kill -KILL "$inner_pid" 2>/dev/null
-    printf '%s\n' "run-against-base: the mutant run (pid $inner_pid) did not stop after TERM; a run-against-base.* directory under $TMP_ROOT, and its worktree's registration, may be left behind" >&2
-    INNER_LEAK=1
-  fi
-  wait "$inner_pid" 2>/dev/null
-  inner_pid=
+  local pid end left
+  kill -TERM "${inner_pids[@]}" 2>/dev/null
+  end=$((SECONDS + GRACE + TEE_DRAIN + 30))
+  for pid in "${inner_pids[@]}"; do
+    left=$((end - SECONDS))
+    [ "$left" -ge 0 ] || left=0
+    if ! gone "$pid" "$left"; then
+      kill -KILL "$pid" 2>/dev/null
+      printf '%s\n' "run-against-base: the mutant run (pid $pid) did not stop after TERM; a run-against-base.* directory under $TMP_ROOT, and its worktree's registration, may be left behind" >&2
+      INNER_LEAK=1
+    fi
+    wait "$pid" 2>/dev/null
+  done
+  inner_pids=()
 }
 # remove DIR: a suite can leave a directory it made unreadable, so the tree is given its owner's
 # permissions back and tried again rather than leaked.
@@ -1156,7 +1193,7 @@ cleanup() {
   # the EXIT trap before the worktree is removed.
   trap '' INT TERM HUP
   [ -n "$SCRATCH" ] || return 0
-  [ -n "$inner_pid" ] && stop_inner
+  [ "${#inner_pids[@]}" -gt 0 ] && stop_inner
   [ -n "$child" ] && stop_group
   if [ -n "$teepid" ] && ! drain_tee "$TEE_DRAIN"; then
     printf '%s\n' "run-against-base: the output capture never saw its end ($(fifo_holders))" >&2
@@ -1272,13 +1309,49 @@ if [ -n "$MUTANTS_FILE" ]; then
   nm=${#BM_NAME[@]}
   say "batch: $nm mutant(s) of $what against $base ($short), one run each; the report follows the last"
   [ -z "$SNAP_NOTE" ] || say "batch: $SNAP_NOTE"
+  BM_AGAINST=
+  if [ "${#LEAD[@]}" -gt 0 ]; then
+    [ "$BM_JOBS" -le "$nm" ] || BM_JOBS=$nm
+    BM_FIT=$BM_JOBS
+    [ "$MEMORY" -eq 0 ] || BM_FIT=$(mutants "$SCRATCH" fit "$BM_JOBS" "$MEMORY") || die "cannot tell how many mutants fit this box's memory"
+    [ "$BM_FIT" -gt 0 ] \
+      || die "${LEAD[*]}: each mutant may hold $MEMORY MiB, which is more than this box's memory, so not one fits (RUN_AGAINST_BASE_MEMORY sets another limit)"
+    [ "$BM_FIT" -eq "$BM_JOBS" ] \
+      || say "batch: ${LEAD[*]} is lowered to $BM_FIT: each mutant may hold $MEMORY MiB, and no more of them fit this box's memory (RUN_AGAINST_BASE_MEMORY sets another limit)"
+    BM_JOBS=$BM_FIT
+    say "batch: up to $BM_JOBS mutant(s) at a time; each one's output is shown when it has ended"
+    BM_AGAINST=$sha
+    [ -z "$SNAPSHOT" ] || [ "$sha" = "$head" ] || BM_AGAINST="$head and uncommitted edits"
+  fi
   BM_RC=()
-  cap=$TIMEOUT
-  k=$first
-  while [ "$k" -le "$nm" ]; do
+  run_of() { # <k> [suite args...]: sets run
+    local k=$1
+    shift
     run=("${common[@]}" --timeout "$cap")
     [ -n "$BM_SPEC" ] || run+=(--mutate "${BM_ARG[$((k - 1))]}" "${BM_EXPR[$((k - 1))]}")
     if [ -n "$CMD_MODE" ]; then run=(--command "${run[@]}" -- "$cmd_word" "$@"); else run=("$suite_abs" "${run[@]}" "$@"); fi
+  }
+  # `set -m`, as for the suite below: a background job of a non-interactive shell starts with INT
+  # ignored, a disposition nothing it starts could trap or reset, so without it every mutant run
+  # would run its suite with INT ignored -- and a case that signals a child of its own would go
+  # red on every mutant alike, hiding the survivors (it did, in this helper's own batch).
+  # A log is this function's own output, opened by the caller: a failure to open it in the background job
+  # would be the status of a run that never started. A fifo is opened in that job: the open waits for
+  # tee, which a signal to this group may have ended, and here it would hold the deferred signal too.
+  start_run() { # <k> [<fifo>]: the run in the background, in inner_pids; its caller defers signals
+    set -m
+    {
+      [ -z "${2:-}" ] || exec >"$2" || exit 125
+      RUN_AGAINST_BASE_SELF="$SELF" RUN_AGAINST_BASE_MUTANT=${BM_SPEC:+$1} RUN_AGAINST_BASE_PYTHON="$MUTANTS_PY" exec "$BASH" "$SCRATCH/helper" "${run[@]}" 2>&1
+    } </dev/null &
+    inner_pids[$1]=$!
+    set +m
+  }
+  cap=$TIMEOUT
+  k=$first
+  while [ "$k" -le "$nm" ]; do
+    [ "$k" -eq 0 ] || [ "${#LEAD[@]}" -eq 0 ] || break
+    run_of "$k" "$@"
     if [ "$k" -eq 0 ]; then
       say "batch: [0/$nm] no mutant: every mutant is checked against this tree, and it must pass"
     else
@@ -1291,21 +1364,14 @@ if [ -n "$MUTANTS_FILE" ]; then
     trap 'pending=143' TERM HUP
     tee "$SCRATCH/mutant.$k" <"$SCRATCH/fifo" &
     teepid=$!
-    # `set -m`, as for the suite below: a background job of a non-interactive shell starts with INT
-    # ignored, a disposition nothing it starts could trap or reset, so without it every mutant run
-    # would run its suite with INT ignored -- and a case that signals a child of its own would go
-    # red on every mutant alike, hiding the survivors (it did, in this helper's own batch).
     began=$SECONDS
-    set -m
-    RUN_AGAINST_BASE_SELF="$SELF" RUN_AGAINST_BASE_MUTANT=${BM_SPEC:+$k} RUN_AGAINST_BASE_PYTHON="$MUTANTS_PY" "$BASH" "$SCRATCH/helper" "${run[@]}" >"$SCRATCH/fifo" 2>&1 </dev/null &
-    inner_pid=$!
-    set +m
+    start_run "$k" "$SCRATCH/fifo"
     trap 'exit 130' INT
     trap 'exit 143' TERM HUP
     [ -z "$pending" ] || exit "$pending"
-    wait "$inner_pid"
+    wait "${inner_pids[$k]}"
     inner_rc=$?
-    inner_pid=
+    inner_pids=()
     if drain_tee "$TEE_DRAIN"; then
       wait "$teepid"
       tee_rc=$?
@@ -1323,16 +1389,41 @@ if [ -n "$MUTANTS_FILE" ]; then
     elif [ -z "$TIMEOUT_GIVEN" ]; then
       # SECONDS counts whole seconds, so the run may have taken one more than the difference.
       took=$((SECONDS - began + 1))
-      cap=$((5 * took))
+      cap=$(((4 + BM_JOBS) * took))
       [ "$cap" -ge "$CAP_FLOOR" ] || cap=$CAP_FLOOR
       [ "$cap" -gt 0 ] || cap=1
       say "batch: the run with no mutant took ${took}s, so each mutant is stopped after ${cap}s (--timeout <s> sets another limit, 0 none)"
     fi
     k=$((k + 1))
   done
+  # --jobs: the runs write straight to their logs, with no fifo, since nothing of them is shown live. A
+  # log that cannot be opened is refused here; what the suite writes is captured in the run itself,
+  # whose helper refuses a capture that failed, or that an escaped process holds.
+  while [ "$k" -le "$nm" ] || [ "${#inner_pids[@]}" -gt 0 ]; do
+    while [ "$k" -le "$nm" ] && [ "${#inner_pids[@]}" -lt "$BM_JOBS" ]; do
+      run_of "$k" "$@"
+      pending=
+      trap 'pending=130' INT
+      trap 'pending=143' TERM HUP
+      start_run "$k" >"$SCRATCH/mutant.$k" || die "cannot write mutant [$k]'s output; the batch has no report"
+      trap 'exit 130' INT
+      trap 'exit 143' TERM HUP
+      [ -z "$pending" ] || exit "$pending"
+      k=$((k + 1))
+    done
+    for i in "${!inner_pids[@]}"; do
+      ! live "${inner_pids[$i]}" || continue
+      wait "${inner_pids[$i]}"
+      BM_RC[i - 1]=$?
+      unset "inner_pids[$i]"
+      say "batch: [$i/$nm] ${BM_NAME[$((i - 1))]}"
+      cat "$SCRATCH/mutant.$i"
+    done
+    [ "${#inner_pids[@]}" -eq 0 ] || sleep 0.2
+  done
   # The report's heading says what the table is evidence for: the tree, and the run that shows it.
   [ -n "$SNAPSHOT" ] || tree="$base ($sha), with the files carried in from $tree"
-  mutants "$SCRATCH" report "$RED" "$cap" "$MEMORY" \
+  mutants "$SCRATCH" report "$RED" "$cap" "$MEMORY" "$BM_AGAINST" \
     "Mutants of \`$what\` at $tree${BG_RUN_DIR:+, run \`$BG_RUN_DIR\`}" "${BM_RC[@]}"
   exit "$?"
 fi

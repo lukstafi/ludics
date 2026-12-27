@@ -98,9 +98,22 @@
 #     a batch whose unmutated run does not fit is refused, a suite's own 123 exits 1, and a run whose
 #     processes cannot be read is stopped with 125 (#2108);
 #   - a mutant's suite gets a TMPDIR of its own, which goes with it, on a signal too (#2108);
-#   - a table's heading calls a tree git only warned about unreadable, not clean (#2108).
+#   - a table's heading calls a tree git only warned about unreadable, not clean (#2108);
+#   - --jobs <n> gives the report and exit status of a batch without it, from at most <n> runs at once,
+#     each one's output whole, and a table whose rows name the commit; the count is lowered to what
+#     fits the box's memory; a bad one, one of which not even one fits, or one with no memory limit or
+#     no --mutants, exits 125; after a suite path it is the suite's word, and an exported JOBS is the
+#     suite's too; TERM and INT end every run then going (#2183);
+#   - this suite runs the sections it is given and refuses a name that matches none, reads nothing a
+#     BASH_ENV file prints, and ends the helpers it runs when it is stopped itself (#2183).
 #
-# Usage: test-run-against-base.sh   (exit 0 all pass, 1 otherwise)
+# Usage: test-run-against-base.sh [section ...]          (exit 0 all pass, 1 otherwise)
+#        test-run-against-base.sh --list [section ...]   (the sections the same arguments run)
+#
+# With no arguments every section runs. Each argument selects every section whose name contains it, as
+# in test-fleet-worker.sh, and one that matches none is refused before anything runs (#2183), so a
+# mutant of one part of the helper runs that part's cases alone. The scratch repository is made
+# whatever is selected, and a section reads nothing that another one left.
 
 set -uo pipefail
 
@@ -120,6 +133,72 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG
 # So do the helper's own settings, which its batch over this suite hands down: a case sets its own.
 unset RUN_AGAINST_BASE_DIR RUN_AGAINST_BASE_TIMEOUT RUN_AGAINST_BASE_TALLY RUN_AGAINST_BASE_RED \
   RUN_AGAINST_BASE_GRACE RUN_AGAINST_BASE_TEE_DRAIN RUN_AGAINST_BASE_CAP_FLOOR RUN_AGAINST_BASE_MEMORY
+# And a startup file: every bash below would run it first, and one that prints would stand in what a
+# case reads, the SIGINT probe's output first of all (#2183).
+unset BASH_ENV
+# The sections, in the order they run. The foot holds this list to the sections that ran.
+SECTIONS=(
+  "base run"
+  "base refs"
+  "refusals"
+  "worktree add"
+  "signals"
+  "scratch location"
+  "leftovers"
+  "paths and interpreters"
+  "output capture and grace"
+  "checkout shapes"
+  "also"
+  "mutate"
+  "timeout"
+  "python suites"
+  "command form"
+  "tally"
+  "mutants (sed lines)"
+  "mutants (signals)"
+  "mutants (table)"
+  "mutants (spec)"
+  "mutants (memory limit)"
+  "mutants (TMPDIR)"
+  "mutants (spec refusals)"
+  "mutants (side by side)"
+  "revert"
+  "carried-everything warning"
+  "this suite"
+)
+LIST=
+WANTED=()
+for arg in "$@"; do
+  case "$arg" in
+  --list) LIST=1 ;;
+  -*)
+    printf 'FAIL: unknown option: %q\n' "$arg" >&2
+    exit 1
+    ;;
+  *)
+    matched=
+    for name in "${SECTIONS[@]}"; do case "$name" in *"${arg:-(empty)}"*) matched=1 ;; esac; done
+    [ -n "$matched" ] || {
+      printf 'FAIL: no section matches: %q (--list prints the names)\n' "$arg" >&2
+      exit 1
+    }
+    WANTED+=("$arg")
+    ;;
+  esac
+done
+# selected NAME: whether this run takes that section.
+selected() {
+  local arg
+  [ "${#WANTED[@]}" -gt 0 ] || return 0
+  for arg in "${WANTED[@]}"; do case "$1" in *"$arg"*) return 0 ;; esac; done
+  return 1
+}
+DUE=
+for name in "${SECTIONS[@]}"; do ! selected "$name" || DUE="$DUE$name"$'\n'; done
+[ -z "$LIST" ] || {
+  printf '%s' "$DUE"
+  exit 0
+}
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 RAB="$HERE/run-against-base.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/run-against-base-test.XXXXXX") || exit 1
@@ -135,7 +214,41 @@ suite_foot() {
     exit 1
   }
 }
-trap 'suite_rc=$?; rm -rf "$TMP"; suite_foot "$suite_rc"' EXIT
+# stop_started: ends what this suite started and still runs as it leaves. A signal to the suite reaches
+# no helper in a process group of its own, and none at all when it is sent to the suite alone (#2183).
+# Each gets TERM, on which a helper stops its suite and removes its tree, then KILL past the 45 s that
+# the cases give a helper for that. BOUNDARY: the descendants of this shell, as ps shows them then; a
+# process whose parent has exited is seen no more. The one that test-escape.sh makes ends by itself; and
+# a helper in the suite's own group whose $(...) died of a signal to that group had the signal too. Bash
+# 3.2 comes here only once such a $(...) has ended, and its helper with it.
+stop_started() {
+  local pids pid left i
+  trap '' INT TERM HUP
+  # ps-pipe-ok: awk reads to its END; only its -v operand expands
+  pids=$(ps -A -o pid=,ppid= 2>/dev/null | awk -v me="$$" '
+    { parent[$1] = $2 }
+    END {
+      ours[me] = 1
+      do {
+        more = 0
+        for (p in parent) if (!(p in ours) && (parent[p] in ours)) more = ours[p] = 1
+      } while (more)
+      for (p in ours) if (p != me) print p
+    }')
+  # shellcheck disable=SC2086 # one pid per word
+  kill -TERM $pids 2>/dev/null
+  for i in $(seq 1 450); do
+    left=
+    for pid in $pids; do
+      case $(ps -o stat= -p "$pid" 2>/dev/null) in '' | Z*) ;; *) left="$left $pid" ;; esac
+    done
+    [ -n "$left" ] || return 0
+    sleep 0.1
+  done
+  # shellcheck disable=SC2086 # one pid per word
+  kill -KILL $left 2>/dev/null
+}
+trap 'suite_rc=$?; stop_started; rm -rf "$TMP"; suite_foot "$suite_rc"' EXIT
 # A shell without job control starts `suite &` with SIGINT ignored, and bash cannot trap a signal
 # ignored on entry: the INT cases would fail, and dozens after them. A child inherits the ignore, so
 # it survives its own INT exactly when these cases cannot run. Below the trap, where test-suite-foot.sh
@@ -155,6 +268,13 @@ ok() {
 ko() {
   fail=$((fail + 1))
   printf '%s\n' "FAIL: $*"
+}
+# section NAME: whether this run takes the section; every one below is `section "..." && { ... }`.
+RAN=
+section() {
+  selected "$1" || return 1
+  RAN="$RAN$1"$'\n'
+  printf '%s\n' "--- $1 ($(date +%T))"
 }
 
 g() { git -c user.name=t -c user.email=t@example.invalid -c init.defaultBranch=main "$@"; }
@@ -276,10 +396,11 @@ printf '#!/usr/bin/env /run-against-base/no/such/interpreter\nexit 0\n' >"$R/scr
 printf '#!/usr/bin/env -S /run-against-base/no/such/interpreter -e\nexit 0\n' >"$R/scripts/test-envSabs.sh"
 printf '#!/usr/bin/env --split-string=run-against-base-no-such-interpreter\nexit 0\n' >"$R/scripts/test-envlong.sh"
 # A suite that leaves a holder of its output in a session of its own, outside the group the helper
-# stops: the capture never ends (#479).
+# stops: the capture never ends (#479). No lookup finds that one again for certain, so it watches the
+# process it is given, this suite, and ends by itself within 0.1 s of it, or after 30 s.
 cat >"$R/scripts/test-escape.sh" <<'EOF2'
 #!/usr/bin/env bash
-perl -MPOSIX -e 'POSIX::setsid(); open(my $f, ">", $ARGV[0]) or die; print $f "$$\n"; close $f; exec "sleep", "30"' "$1" &
+perl -MPOSIX -e 'POSIX::setsid(); open(my $f, ">", $ARGV[0]) or die; print $f "$$\n"; close $f; for (1..300) { kill(0, $ARGV[1]) or last; select(undef, undef, undef, 0.1) }' "$1" "$2" &
 for i in $(seq 1 100); do [ -s "$1" ] && break; sleep 0.1; done
 echo "1 passed, 0 failed"
 EOF2
@@ -317,6 +438,10 @@ EOF
 chmod +x "$R/scripts/test-fix.sh"
 ln -s "$TMP/outside-suite.sh" "$R/scripts/fixlink.sh"
 status_before=$(git -C "$R" status --porcelain)
+lib_before=$(cksum <"$R/scripts/lib.sh")
+printf '#!/usr/bin/env bash\n' >"$TMP/outside.sh"
+chmod +x "$TMP/outside.sh"
+BM="$TMP/mutants"
 
 # worktrees_clean LABEL: nothing but the checkout itself registered, and no helper scratch left.
 worktrees_clean() {
@@ -336,7 +461,17 @@ run_rab() {
   rc=$?
 }
 
+# spec_refusal LABEL WANT_TEXT: the last run was refused, and no mutant ran.
+spec_refusal() {
+  if [ "$rc" -eq 125 ] && grep -qF -- "$2" <<<"$out" && ! grep -qF 'batch: [1/' <<<"$out"; then
+    ok "$1 is refused before any mutant runs"
+  else
+    ko "$1: rc=$rc -- $out"
+  fi
+}
+
 # ---- the control: the working tree's suite passes on the working tree ------------------------
+section "base run" && {
 wt_out=$(cd "$R" && scripts/test-toy.sh 2>&1)
 wt_rc=$?
 if [ "$wt_rc" -eq 0 ] && grep -qF '2 passed, 0 failed' <<<"$wt_out"; then
@@ -480,8 +615,10 @@ if [ "$(git -C "$R" status --porcelain)" = "$status_before" ]; then
 else
   ko "working tree changed: $(git -C "$R" status --porcelain)"
 fi
+}
 
 # ---- --base: a fixed base passes; a suite new in the working tree runs ------------------------
+section "base refs" && {
 run_rab test-toy.sh --base fixed
 if [ "$rc" -eq 0 ] && grep -qF 'run-against-base: exit 0 on fixed: 2 passed, 0 failed' <<<"$out"; then
   ok "--base fixed: the suite passes"
@@ -495,16 +632,16 @@ if [ "$rc" -eq 0 ] && grep -qF 'exit 0 on origin/main: 1 passed, 0 failed' <<<"$
 else
   ko "new suite: rc=$rc -- $out"
 fi
+}
 
 # ---- refusals exit 125 and leave nothing ------------------------------------------------------
+section "refusals" && {
 run_rab test-toy.sh --base no-such-ref
 if [ "$rc" -eq 125 ] && grep -qF 'no such commit: no-such-ref' <<<"$out"; then
   ok "unknown base refused with 125"
 else
   ko "unknown base: rc=$rc -- $out"
 fi
-printf '#!/usr/bin/env bash\n' >"$TMP/outside.sh"
-chmod +x "$TMP/outside.sh"
 run_rab "$TMP/outside.sh"
 if [ "$rc" -eq 125 ] && grep -qF 'is not inside this checkout' <<<"$out"; then
   ok "a suite outside the checkout refused with 125"
@@ -514,8 +651,10 @@ fi
 run_rab test-missing.sh
 if [ "$rc" -eq 125 ]; then ok "a missing suite refused with 125"; else ko "missing suite: rc=$rc -- $out"; fi
 worktrees_clean "after refusals"
+}
 
 # ---- runs at once in one repository do not compete for git's name of the worktree (#2027) --------
+section "worktree add" && {
 run_rab --command --base main -- git rev-parse --absolute-git-dir
 admin_one=$(grep -m 1 '/worktrees/' <<<"$out")
 run_rab --command --base main -- git rev-parse --absolute-git-dir
@@ -637,8 +776,10 @@ else
   ko "an add that cannot make its directory: rc=$rc after $adds adds -- $out"
 fi
 worktrees_clean "after an add that failed in another way"
+}
 
 # ---- a signal mid-run: the worktree still goes, and so does the suite ------------------------
+section "signals" && {
 # signal_case SIG WANT_RC [MODE [twice]]: `set -m` gives the helper its own process group with default signal
 # dispositions -- a non-interactive shell starts background jobs with INT ignored, and a signal
 # ignored on entry cannot be trapped.
@@ -720,8 +861,10 @@ fi
 # A suite that ignores TERM: the helper's own wait is bounded, and KILL follows the grace.
 signal_case TERM 143 --stubborn
 signal_case TERM 143 --stubborn twice
+}
 
 # ---- where the tree goes without RUN_AGAINST_BASE_DIR (ludics#1751) ----------------------------
+section "scratch location" && {
 # No case of this section sets it, and an empty one is an unset one. TMPDIR is a directory of the
 # section's own, so a tree made there is seen, and the suite's own TMPDIR is still it.
 WTMP="$TMP/where-tmp"
@@ -863,8 +1006,10 @@ else
   ko "unmakeable root: rc=$rc -- $out"
 fi
 rm -f "$R/scripts/test-where.sh"
+}
 
 # ---- what the suite leaves behind is not the helper's to wait on ------------------------------
+section "leftovers" && {
 # An orphan that inherited the suite's stdout holds the output pipe open after the suite exits;
 # the helper must still report and clean up promptly, and the orphan must not outlive it.
 SECONDS=0
@@ -896,7 +1041,9 @@ else
   ko "graceful: rc=$rc, marker $( [ -s "$TMP/graceful.done" ] && echo present || echo absent) -- $out"
 fi
 worktrees_clean "after a graceful child"
+}
 
+section "paths and interpreters" && {
 # A base whose suite path is a symlink out of the checkout: removed, never written through.
 run_rab test-link.sh --base linked
 if [ "$rc" -eq 0 ] && [ "$(cat "$TMP/victim.sh")" = VICTIM ]; then
@@ -1089,11 +1236,13 @@ else
   ko "exec failure: rc=$rc -- $out"
 fi
 worktrees_clean "after path-shape cases"
+}
 
+section "output capture and grace" && {
 # A capture that never ends is the helper's 125, and the refusal names what holds it (#479): here
 # a process the suite moved to a session of its own, which the group stop cannot reach.
 rm -f "$TMP/escape.pid"
-out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_TEE_DRAIN=2 "$RAB" test-escape.sh "$TMP/escape.pid" 2>&1)
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_TEE_DRAIN=2 "$RAB" test-escape.sh "$TMP/escape.pid" "$$" 2>&1)
 rc=$?
 epid=$(cat "$TMP/escape.pid" 2>/dev/null)
 if command -v lsof >/dev/null 2>&1 || command -v fuser >/dev/null 2>&1; then
@@ -1108,6 +1257,7 @@ else
   ko "escaped holder: rc=$rc holder=$epid -- $out"
 fi
 [ -z "$epid" ] || kill "$epid" 2>/dev/null
+rm -f "$TMP/escape.pid"
 worktrees_clean "after an escaped holder"
 # A capture whose reader lost its last writer's EOF (#479: the macOS kernel can, and a tee that
 # has read every byte then sleeps on with no writer left) is released by the drain, which opens
@@ -1184,7 +1334,9 @@ else
   ko "suite 125: rc=$rc -- $out"
 fi
 worktrees_clean "after grace and 125 cases"
+}
 
+section "checkout shapes" && {
 # A suite that leaves an unreadable directory behind: the scratch still goes (as root the
 # permissions never bite, so this passes trivially there).
 run_rab test-toy.sh --lockout
@@ -1237,8 +1389,10 @@ if grep -qF 'note: linked has 1 submodule(s), not checked out here' <<<"$out"; t
 else
   ko "submodule note missing -- $out"
 fi
+}
 
 # ---- --also: a fixture library that changed with the suite rides into the base (#501) ---------
+section "also" && {
 run_rab test-fix.sh
 if [ "$rc" -eq 2 ] && grep -qF 'NO FIXTURE LIBRARY' <<<"$out"; then
   ok "without --also only the suite is copied: the base run lacks the new library"
@@ -1282,9 +1436,10 @@ else
   ko "--also bare: rc=$rc -- $out"
 fi
 worktrees_clean "after --also cases"
+}
 
 # ---- --mutate: a mutant of the change, made in the throwaway worktree only (#501, #545) ---------
-lib_before=$(cksum <"$R/scripts/lib.sh")
+section "mutate" && {
 run_rab test-toy.sh --mutate lib.sh 's/+/-/'
 if [ "$rc" -eq 1 ] && grep -qF 'FAIL: add 2 3' <<<"$out" \
   && grep -qF 'run-against-base: mutant: scripts/lib.sh: s/+/-/' <<<"$out" \
@@ -1376,8 +1531,10 @@ else
   ko "interrupted mutant: rc=$mrc, lib.sh $( [ "$(cksum <"$R/scripts/lib.sh")" = "$lib_before" ] && echo same || echo CHANGED) -- $(cat "$TMP/mut.out")"
 fi
 worktrees_clean "after --mutate cases"
+}
 
 # ---- --timeout: a hang is a failing base, not a run without a verdict (#501, #549) -------------
+section "timeout" && {
 # timeout_case LABEL MODE [helper env...]: the hanging suite is stopped, the run exits 124, and the
 # suite and the worktree are gone, well inside the bound that a missing timeout would cross.
 timeout_case() {
@@ -1433,8 +1590,10 @@ worktrees_clean "after --timeout cases"
 run_rab test-toy.sh --lock
 if [ "$rc" -eq 1 ]; then ok "a locked worktree: the suite's status is still reported"; else ko "lock: rc=$rc -- $out"; fi
 worktrees_clean "after the suite locked its worktree"
+}
 
 # ---- a *.py suite: a lib/ module through the base's scripts/py, any other under python3 --------
+section "python suites" && {
 # A second scratch repo shaped like this one: scripts/py (this checkout's own) and a package under
 # lib/ whose unit file imports it by name and relatively. The base's library is buggy, the working
 # tree fixes it and adds the case the base fails. No PYTHONPATH reaches the helper, so the case
@@ -1984,8 +2143,10 @@ else
   ko "lib/ *.py subdir -- --base: rc=$rc -- $out"
 fi
 py_clean "after the *.py cases"
+}
 
 # ---- --command: a project's own runner, from the root of the run's tree (ludics-lite#765) -------
+section "command form" && {
 # run_rab runs from scripts/, so a command spelled from the root only resolves if it runs there.
 run_rab --command --also test-toy.sh -- bash scripts/test-toy.sh one
 if [ "$rc" -eq 1 ] && grep -qF 'FAIL: add 2 3' <<<"$out" && grep -qF 'ARGS=[one]' <<<"$out" \
@@ -2308,8 +2469,10 @@ if [ "$(git -C "$R" status --porcelain)" = "$status_before" ]; then
 else
   ko "working tree changed: $(git -C "$R" status --porcelain)"
 fi
+}
 
 # ---- --tally: a project names its own verdict line (#779) ------------------------------------
+section "tally" && {
 # A runner whose last line is a trace row: the default reads that row; --tally reads the verdict.
 # shellcheck disable=SC2016 # expanded by the inner sh
 noisy='echo "verdict: 2 red of 9"; echo "0.69 0 ocamlopt.opt trace"; exit 1'
@@ -2353,9 +2516,10 @@ if [ "$rc" -eq 125 ] && grep -qF -- 'it takes --mutants' <<<"$out"; then
 else
   ko "--red alone: rc=$rc -- $out"
 fi
+}
 
 # ---- --mutants: a batch of mutant runs, and which cases each turned red (#779) ----------------
-BM="$TMP/mutants"
+section "mutants (sed lines)" && {
 printf '%s\n' '# a comment, then a blank line' '' 'lib.sh s/+/-/' '  lib.sh	 s/$/ # mutated/' \
   'lib.sh s/no-such-text/x/' >"$BM"
 run_rab test-toy.sh --mutants "$BM" one
@@ -2493,6 +2657,8 @@ if [ "$rc" -eq 125 ] && grep -qF 'is not a readable file' <<<"$out"; then
 else
   ko "--mutants missing list: rc=$rc -- $out"
 fi
+}
+section "mutants (signals)" && {
 # A signal mid-batch reaches the mutant run in flight: its suite and its worktree go too.
 printf '%s\n' 'lib.sh s/$/ # mutated/' 'lib.sh s/+/-/' >"$BM"
 for bsig in TERM INT; do
@@ -2525,6 +2691,8 @@ for bsig in TERM INT; do
   fi
   worktrees_clean "after $bsig mid-batch"
 done
+}
+section "mutants (table)" && {
 # The report ends in a table for the PR body, whose heading names the tree and the run directory.
 printf '%s\n' 'lib.sh s/+/-/' >"$BM"
 head_sha=$(git -C "$R" rev-parse HEAD)
@@ -2569,8 +2737,10 @@ fi
 chmod 700 "$T/shut"
 printf 'x' >"$T/.git/index"
 table_says ', its status unreadable' --base origin/main
+}
 
 # ---- --mutants <spec>.toml: exact text, and the test each mutant must turn red (#1622) ---------
+section "mutants (spec)" && {
 # The spec's own rules are lib/ludics/tests/test_mutants.py's; here, what the helper does with it.
 cat >"$TMP/m.toml" <<'EOF'
 [[mutant]]
@@ -2627,14 +2797,6 @@ if [ "$(cksum <"$R/scripts/lib.sh")" = "$lib_before" ] && [ "$(git -C "$R" statu
 else
   ko "the spec batch reached the live tree: $(git -C "$R" status --porcelain)"
 fi
-# spec_refusal LABEL WANT_TEXT: the last run was refused, and no mutant ran.
-spec_refusal() {
-  if [ "$rc" -eq 125 ] && grep -qF -- "$2" <<<"$out" && ! grep -qF 'batch: [1/' <<<"$out"; then
-    ok "$1 is refused before any mutant runs"
-  else
-    ko "$1: rc=$rc -- $out"
-  fi
-}
 printf '%s\n' '[[mutant]]' 'name = "stale"' 'red = "x"' 'file = "scripts/lib.sh"' 'old = "gone"' 'new = ""' >>"$TMP/m.toml"
 run_rab test-toy.sh --mutants "$TMP/m.toml" one
 spec_refusal "a spec with one stale anchor" '[6] stale: old text found 0 times in scripts/lib.sh, not once'
@@ -2671,6 +2833,8 @@ if [ "$rc" -eq 0 ] && ! grep -qF 'is stopped after' <<<"$out" && ! grep -qF 'run
 else
   ko "--timeout 0 with a spec: rc=$rc -- $out"
 fi
+}
+section "mutants (memory limit)" && {
 # A mutant that fills the memory is stopped and named (#2108). This one holds 300 MiB, in a session of
 # its own, for at most 20 s, so a helper with no limit fails the case and leaves the box alone.
 cat >"$TMP/grow.py" <<'EOF'
@@ -2835,6 +2999,8 @@ else
 fi
 run_rab test-toy.sh --rc123
 if [ "$rc" -eq 123 ] && ! grep -qF 'memory limit' <<<"$out"; then ok "...and with none set it has no limit"; else ko "a base run's memory limit: rc=$rc -- $out"; fi
+}
+section "mutants (TMPDIR)" && {
 # What a mutant leaves in TMPDIR goes with its run (#2108): here a directory nothing can enter.
 MTMP="$TMP/mutant-tmp"
 mkdir "$MTMP"
@@ -2862,6 +3028,9 @@ if [ -n "$left" ] && [ -z "$(ls -A "$MTMP")" ]; then
 else
   ko "a mutant's TMPDIR after TERM: left [$left], now [$(ls -A "$MTMP")] -- $(cat "$TMP/mtmp.out")"
 fi
+}
+
+section "mutants (spec refusals)" && {
 printf '%s\n' '[[mutant]]' 'name = "bare"' >"$TMP/m.toml"
 run_rab test-toy.sh --mutants "$TMP/m.toml"
 spec_refusal "a spec whose mutant names no test" "[1] 'bare': red must be a non-blank string"
@@ -2894,8 +3063,243 @@ if sed -e 'ant]]' </dev/null >/dev/null 2>&1; then
   rm -f "$R/scripts/[[mut"
 fi
 worktrees_clean "after --mutants cases"
+}
+
+section "mutants (side by side)" && {
+# ---- --jobs (#2183) --------------------------------------------------------------------------------
+# 100 MiB a mutant, since the default does not fit every box; a case about the memory sets its own.
+export RUN_AGAINST_BASE_MEMORY=100
+# Each run marks that it is there and waits for two marks, so the first two mutants pass that wait only
+# side by side; the most that ever stood there at once is what a third, held back, would raise. Under the
+# plain batch the wait is off.
+cat >"$TMP/jobs.sh" <<'EOF'
+#!/usr/bin/env bash
+at=$1
+if grep -q MUTANT scripts/lib.sh && [ -d "$at" ]; then
+  : >"$at/on.$$"
+  for i in $(seq 1 "${JOBS_WAIT:-100}"); do [ "$(ls "$at" | grep -c '^on')" -lt 2 ] || { echo met; break; }; sleep 0.1; done
+  ls "$at" | grep -c '^on' >"$at/seen.$$"
+  sleep 1
+  ls "$at" | grep -c '^on' >>"$at/seen.$$"
+  rm "$at/on.$$"
+fi
+exec scripts/test-toy.sh
+EOF
+cat >"$TMP/jobs.toml" <<'EOF'
+[[mutant]]
+name = "killed"
+red = "add 2 3"
+file = "scripts/lib.sh"
+old = "$1 + $2)); }"
+new = "$1 - $2)); } # MUTANT"
+
+[[mutant]]
+name = "survives"
+red = "add 2 3"
+file = "scripts/lib.sh"
+old = "}"
+new = "} # MUTANT"
+
+[[mutant]]
+name = "misses"
+red = "add 2 4"
+file = "scripts/lib.sh"
+old = "$1 + $2)); }"
+new = "$1 - $2)); } # MUTANT 3"
+
+[[mutant]]
+name = "killed too"
+red = "add 2 3"
+from = "main"
+paths = ["scripts/lib.sh"]
+EOF
+# jobs_run ARGS...: the batch over that spec.
+JOBS_WAIT='' JOBS_MEMORY=100
+jobs_run() {
+  rm -rf "$TMP/jobs-at"
+  [ "$1" != --jobs ] || mkdir "$TMP/jobs-at"
+  out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_MEMORY="$JOBS_MEMORY" BG_RUN_DIR= \
+    "$RAB" "$@" --command --also test-toy.sh --mutants "$TMP/jobs.toml" -- env JOBS_WAIT="$JOBS_WAIT" bash "$TMP/jobs.sh" "$TMP/jobs-at" 2>&1)
+  rc=$?
+}
+report() { sed -nE 's/^run-against-base: batch: (\[[0-9]+\] |[0-9]+ killed)/\1/p' <<<"$out"; }
+jobs_run --timeout 60
+plain=$(report)
+plain_rc=$rc
+plain_table=$(grep '^|' <<<"$out")
+if [ "$rc" -eq 1 ] && grep -qxF '2 killed, 1 survived, 1 missed, 0 refused, of 4; survived: [2]; missed: [3]' <<<"$plain" \
+  && ! grep -qF 'at a time' <<<"$out" && ! grep -qF 'against |' <<<"$out"; then
+  ok "control: the batch without --jobs has every kind of verdict, and no column for the commit"
+else
+  ko "the batch without --jobs: rc=$rc -- $out"
+fi
+jobs_run --jobs 2
+if [ "$rc" -eq "$plain_rc" ] && [ "$(report)" = "$plain" ]; then
+  ok "--jobs 2 gives the same report and exit status, in the spec's order"
+else
+  ko "--jobs 2: rc=$rc want $plain_rc, report [$(report)] want [$plain] -- $out"
+fi
+most=$(cat "$TMP"/jobs-at/seen.* 2>/dev/null | sort -n | tail -n 1)
+if [ "$(grep -c '^met$' <<<"$out")" -ge 2 ] && [ "$most" = 2 ] \
+  && [ "$(grep -c 'batch: \[0/4\]' <<<"$out")" -eq 1 ]; then
+  ok "...from two runs at a time and no more, after one with no mutant"
+else
+  ko "--jobs 2 side by side: $(grep -c '^met$' <<<"$out") met, at most ${most:-none} at once -- $out"
+fi
+row=" $(git -C "$R" rev-parse HEAD) and uncommitted edits |"
+if [ "$(grep '^|' <<<"$out" | sed -e "1s/ against |\$//" -e '2s/---|$//' -e "s/$row\$//")" = "$plain_table" ] \
+  && [ "$(grep -cF "|$row" <<<"$out")" -eq 4 ]; then
+  ok "...and the same table, each row with the commit that it was made against"
+else
+  ko "--jobs 2 table, want |$row in each row of: $plain_table -- $out"
+fi
+# Each run's output is whole between its header and its result, though two went at once.
+if awk '/^run-against-base: batch: \[[1-4]\/4\]/ { if (open) bad = 1; open = 1; n++ }
+    /^run-against-base: exit [0-9]+ on / && n { if (!open) bad = 1; open = 0 }
+    END { exit !(n == 4 && !bad && !open) }' <<<"$out"; then
+  ok "...and no run's output is mixed with another's"
+else
+  ko "--jobs 2 output: $out"
+fi
+worktrees_clean "after --jobs"
+run_rab --jobs 2 --mutants "$TMP/jobs.toml" --base fixed test-toy.sh one
+if [ "$rc" -eq 1 ] && [ "$(grep -cF "| $(git -C "$R" rev-parse fixed) |" <<<"$out")" -eq 4 ] && [ "$(grep -c '^ARGS=\[one\]$' <<<"$out")" -eq 5 ]; then
+  ok "in the suite form it stands before the suite path, and with --base each row has that commit"
+else
+  ko "--jobs before a suite path: rc=$rc -- $out"
+fi
+printf '%s\n' 'lib.sh s/+/-/' 'lib.sh s/$/ # quiet/' >"$BM"
+run_rab --jobs 2 --mutants "$BM" test-toy.sh --jobs 3
+if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: batch: 1 killed, 1 survived, 0 refused, of 2; survived: [2]' <<<"$out" \
+  && [ "$(grep -c '^ARGS=\[--jobs 3\]$' <<<"$out")" -eq 2 ]; then
+  ok "a batch of sed lines takes it too, and after the suite path --jobs is still the suite's"
+else
+  ko "--jobs with sed lines: rc=$rc -- $out"
+fi
+# Two thirds of the box's memory each: one fits, and two do not.
+box=$("$HERE/py" -c 'import os; print(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") >> 20)')
+JOBS_WAIT=2 JOBS_MEMORY=$((box * 2 / 3)) jobs_run --jobs 3
+if [ "$rc" -eq "$plain_rc" ] && grep -qF "batch: --jobs 3 is lowered to 1: each mutant may hold $((box * 2 / 3)) MiB" <<<"$out" \
+  && [ "$(cat "$TMP"/jobs-at/seen.* | sort -n | tail -n 1)" = 1 ]; then
+  ok "a count whose limits together do not fit the box's memory is lowered, and the batch says so"
+else
+  ko "--jobs over the memory: rc=$rc -- $out"
+fi
+# The cap has room for the run beside it: 6 times the unmutated run's time where a plain batch has 5.
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_CAP_FLOOR=1 \
+  "$RAB" --jobs 2 --command --mutants "$TMP/jobs.toml" -- true 2>&1)
+read -r took cap <<<"$(sed -nE 's/^run-against-base: batch: the run with no mutant took ([0-9]+)s, so each mutant is stopped after ([0-9]+)s .*/\1 \2/p' <<<"$out")"
+if [ -n "$cap" ] && [ "$cap" -eq $((6 * took)) ]; then ok "--jobs 2 gives each mutant one time more before its cap"; else ko "the cap under --jobs 2: ${cap:-none} for ${took:-none}s -- $out"; fi
+jobs_refused() { # LABEL WANT_TEXT
+  if [ "$rc" -eq 125 ] && grep -qF -- "$2" <<<"$out" && ! grep -qF 'batch: [' <<<"$out"; then ok "--jobs $1 is refused, and nothing runs"; else ko "--jobs $1: rc=$rc -- $out"; fi
+}
+for n in 1 2; do
+  JOBS_MEMORY=$((box + 1)) jobs_run --jobs "$n"
+  jobs_refused "$n where not one mutant fits the memory" "--jobs $n: each mutant may hold $((box + 1)) MiB, which is more than this box's memory"
+done
+JOBS_MEMORY=0 jobs_run --jobs 2
+jobs_refused "with no memory limit" '--jobs 2 needs a memory limit for each mutant'
+for bad in 0 x 02 1.5 99999; do
+  run_rab --jobs "$bad" --mutants "$BM" test-toy.sh
+  jobs_refused "$bad" '--jobs needs a whole number'
+done
+run_rab --jobs 2 test-toy.sh
+jobs_refused "without --mutants" 'it takes --mutants <file>'
+run_rab --jobs 2 --mutants "$BM" test-toy.sh -- one
+jobs_refused "with a stray --" "run-against-base.sh --jobs 2 test-toy.sh --mutants $BM one"
+# The run with no mutant leaves a directory where the first mutant's log goes, so that it cannot be made.
+printf '%s\n' '[[mutant]]' 'name = "minus"' 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "$1 + $2"' 'new = "$1 - $2"' >"$TMP/m.toml"
+# shellcheck disable=SC2016 # expanded by the inner sh
+run_rab --jobs 2 --command --mutants "$TMP/m.toml" -- sh -c 'for d in "$1"/run-against-base.*; do [ ! -e "$d/helper" ] || mkdir "$d/mutant.1"; done' - "$HTMP"
+if [ "$rc" -eq 125 ] && grep -qF "cannot write mutant [1]'s output; the batch has no report" <<<"$out"; then
+  ok "a run whose log cannot be made is no killed mutant: the batch is refused"
+else
+  ko "a mutant's log that cannot be made: rc=$rc -- $out"
+fi
+worktrees_clean "after a log that cannot be made"
+# Under noclobber a log opened twice is refused the second time: the survivor must run, and survive.
+printf '%s\n' 'lib.sh s/$/ # quiet/' >"$BM"
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$BASH" -C "$RAB" --jobs 1 --mutants "$BM" test-toy.sh one 2>&1)
+rc=$?
+if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: batch: 0 killed, 1 survived, 0 refused, of 1; survived: [1]' <<<"$out" && grep -qxF 'ARGS=[one]' <<<"$out"; then
+  ok "under noclobber a mutant's run starts, and a survivor survives"
+else
+  ko "--jobs under noclobber: rc=$rc -- $out"
+fi
+# The caller's own JOBS is not the helper's to set.
+JOBS=7 run_rab --command -- sh -c 'echo "JOBS=[$JOBS]"'
+single=$(grep -cxF 'JOBS=[7]' <<<"$out")
+JOBS=7 run_rab --jobs 1 --command --mutants "$BM" -- sh -c 'echo "JOBS=[$JOBS]"'
+if [ "$single" -eq 1 ] && [ "$(grep -cxF 'JOBS=[7]' <<<"$out")" -eq 1 ]; then
+  ok "an exported JOBS reaches the command as it was, with --jobs and without"
+else
+  ko "an exported JOBS: $single without --jobs, and with it -- $out"
+fi
+# A signal reaches every run now going.
+for jsig in TERM INT; do
+  rm -rf "$TMP/jobs-pids"
+  mkdir "$TMP/jobs-pids"
+  printf '%s\n' 'lib.sh s/$/ # 1/' 'lib.sh s/$/ # 2/' 'lib.sh s/$/ # 3/' >"$BM"
+  set -m
+  # shellcheck disable=SC2016 # expanded by the inner sh
+  (cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 exec "$RAB" --jobs 2 --command --mutants "$BM" -- \
+    sh -c 'trap "" TERM; echo "$$" >"$1/$$"; while :; do sleep 1; done' - "$TMP/jobs-pids") >"$TMP/jobs.out" 2>&1 &
+  jpid=$!
+  set +m
+  for i in $(seq 1 300); do [ "$(cat "$TMP"/jobs-pids/* 2>/dev/null | grep -c .)" -ge 2 ] && break; sleep 0.1; done
+  kill -"$jsig" "$jpid"
+  for i in $(seq 1 600); do
+    case $(ps -o stat= -p "$jpid" 2>/dev/null) in '' | Z*) break ;; esac
+    sleep 0.1
+  done
+  kill -KILL "$jpid" 2>/dev/null
+  wait "$jpid"
+  jrc=$?
+  want=143
+  [ "$jsig" = TERM ] || want=130
+  left=
+  for pid in $(cat "$TMP"/jobs-pids/*); do
+    case $(ps -o stat= -p "$pid" 2>/dev/null) in '' | Z*) ;; *) left="$left $pid" ;; esac
+  done
+  if [ "$jrc" -eq "$want" ] && [ -z "$left" ] && [ "$(ls "$TMP/jobs-pids" | grep -c .)" -eq 2 ]; then
+    ok "$jsig ends both runs that go, and no further one starts: exit $want"
+  else
+    ko "$jsig with two runs going: rc=$jrc, started [$(ls "$TMP/jobs-pids")], still there [$left] -- $(cat "$TMP/jobs.out")"
+    # shellcheck disable=SC2086 # one pid per word
+    [ -z "$left" ] || kill -KILL $left 2>/dev/null
+  fi
+  worktrees_clean "after $jsig with two runs going"
+done
+# A TERM to the helper's group just after the live capture's reader is forked ends that reader, so the
+# helper itself may not wait for one. A DEBUG trap puts the signal there.
+cat >"$TMP/launch-env.sh" <<'EOF'
+trap 'if [ "$BASH_COMMAND" = "began=\$SECONDS" ]; then sleep 0.3; : >"$LAUNCH_AT"; kill -TERM 0; sleep 0.3; fi' DEBUG
+EOF
+mkdir "$TMP/launch-tmp"
+printf '%s\n' 'lib.sh s/$/ # 1/' >"$BM"
+set -m
+(cd "$R/scripts" && BASH_ENV="$TMP/launch-env.sh" LAUNCH_AT="$TMP/launch.at" RUN_AGAINST_BASE_DIR="$TMP/launch-tmp" RUN_AGAINST_BASE_GRACE=1 \
+  exec "$RAB" --mutants "$BM" test-toy.sh) >"$TMP/launch.out" 2>&1 &
+jpid=$!
+set +m
+for i in $(seq 1 200); do
+  case $(ps -o stat= -p "$jpid" 2>/dev/null) in '' | Z*) break ;; esac
+  sleep 0.1
+done
+kill -KILL -- "-$jpid" 2>/dev/null
+wait "$jpid"
+jrc=$?
+if [ -e "$TMP/launch.at" ] && [ "$jrc" -eq 143 ] && [ -z "$(ls -A "$TMP/launch-tmp")" ]; then
+  ok "a TERM to the group as a plain batch starts a run ends the helper, and nothing is left: exit 143"
+else
+  ko "TERM as a run starts: $([ -e "$TMP/launch.at" ] || echo "never sent, ")rc=$jrc, scratch [$(ls -A "$TMP/launch-tmp")] -- $(cat "$TMP/launch.out")"
+fi
+worktrees_clean "after TERM as a run starts"
+unset RUN_AGAINST_BASE_MEMORY
+}
 
 # ---- --revert: the head with one committed change undone (ludics-lite#765) ---------------------
+section "revert" && {
 # History: B0 (buggy add and mul) -> C1 (the fix: add, mul, a new extra.sh, tools.sh made
 # executable) -> C2 (the cases) -> C3 (a later, independent fix to sub, a far line of lib.sh, and
 # its case; docs.txt). The branch `overlap` adds C4, which rewrites C1's line of lib.sh again.
@@ -3110,8 +3514,10 @@ if [ "$(git -C "$V" worktree list --porcelain | grep -c '^worktree ')" -eq 1 ] &
 else
   ko "revert checkout after the batch: $(git -C "$V" worktree list; git -C "$V" status --porcelain)"
 fi
+}
 
 # ---- the carried-everything warning (ludics-lite#501) ---------------------------------------------
+section "carried-everything warning" && {
 # A base run that carries every file the branch changes is the branch's own run, not a control.
 Wr="$TMP/warn"
 g init -q "$Wr"
@@ -3167,7 +3573,119 @@ if grep -qF 'warning:' <<<"$out"; then
 else
   ko "no warning on the committed branch -- $out"
 fi
+}
 
+section "this suite" && {
+# ---- its own arguments, environment and end (#2183) ------------------------------------------------
+run_suite() {
+  out=$("$BASH" "$HERE/test-run-against-base.sh" "$@" 2>&1)
+  rc=$?
+}
+run_suite --list
+if [ "$rc" -eq 0 ] && [ "$out" = "$(printf '%s\n' "${SECTIONS[@]}")" ]; then ok "--list prints every section"; else ko "--list: rc=$rc -- $out"; fi
+run_suite "base refs" --list "mutants (s"
+if [ "$rc" -eq 0 ] && [ "$out" = "$(printf '%s\n' "base refs" "mutants (sed lines)" "mutants (signals)" "mutants (spec)" "mutants (spec refusals)" "mutants (side by side)")" ]; then
+  ok "...and with arguments the ones that they select, each argument being a part of a name"
+else
+  ko "--list with arguments: rc=$rc -- $out"
+fi
+run_suite "base refs"
+if [ "$rc" -eq 0 ] && [ "$(grep -c '^--- ' <<<"$out")" -eq 1 ] && grep -q '^--- base refs (' <<<"$out" \
+  && grep -qxF 'PASS: --base fixed: the suite passes' <<<"$out" && grep -qE '^[1-9][0-9]* passed, 0 failed$' <<<"$out"; then
+  ok "one section runs by itself"
+else
+  ko "one section: rc=$rc -- $out"
+fi
+# Two of the names go through --list, since a suite that took one for every section would run itself on end.
+for bad in "no such section" '' $'base refs\nunknown'; do
+  if [ "$bad" = "no such section" ]; then run_suite "base refs" "$bad"; else run_suite --list "$bad"; fi
+  if [ "$rc" -eq 1 ] && grep -qF "no section matches: $(printf '%q' "$bad")" <<<"$out" && ! grep -qE '^(---|PASS)' <<<"$out"; then
+    ok "a name that matches nothing is refused before anything runs: $(printf '%q' "$bad")"
+  else
+    ko "an unknown section $(printf '%q' "$bad"): rc=$rc -- $out"
+  fi
+done
+printf 'echo loaded\n' >"$TMP/bash-env.sh"
+BASH_ENV="$TMP/bash-env.sh" run_suite "base refs"
+if [ "$rc" -eq 0 ] && grep -qE '^[1-9][0-9]* passed, 0 failed$' <<<"$out"; then
+  ok "a BASH_ENV file that prints does not reach the cases"
+else
+  ko "this suite under a BASH_ENV file that prints: rc=$rc -- $out"
+fi
+# A TERM to the suite alone, while a helper runs a toy suite that ignores TERM. The copy is this suite's
+# setup and that one run: as signal_case starts its helper, and as run_rab does. Bash 3.2 would wait for
+# the second to end by itself, which this one never does.
+mkdir "$TMP/stop" "$TMP/stop-tmp"
+ln -s "$RAB" "$TMP/stop/run-against-base.sh"
+forms=('a process group of its own')
+[ "${BASH_VERSINFO[0]}" -le 3 ] || forms+=('the foreground')
+for form in "${forms[@]}"; do
+  {
+    sed '/^# ---- the control: /,$d' "$HERE/test-run-against-base.sh"
+    if [ "$form" = 'the foreground' ]; then
+      printf '%s\n' 'run_rab test-toy.sh --stubborn "$STOP_PID"'
+    else
+      printf '%s\n' 'set -m' \
+        '(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 exec "$RAB" test-toy.sh --stubborn "$STOP_PID") &' \
+        'set +m' 'wait'
+    fi
+    printf '}\n'
+  } >"$TMP/stop/test-run-against-base.sh"
+  rm -f "$TMP/stop.pid"
+  set -m
+  STOP_PID="$TMP/stop.pid" TMPDIR="$TMP/stop-tmp" "$BASH" "$TMP/stop/test-run-against-base.sh" >"$TMP/stop.out" 2>&1 &
+  stop_suite=$!
+  set +m
+  for i in $(seq 1 300); do [ -s "$TMP/stop.pid" ] && break; sleep 0.1; done
+  toy=$(cat "$TMP/stop.pid" 2>/dev/null)
+  helper=$([ -z "$toy" ] || ps -o ppid= -p "$toy" | tr -d ' ') # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
+  kill -TERM "$stop_suite"
+  for i in $(seq 1 600); do
+    case $(ps -o stat= -p "$stop_suite" 2>/dev/null) in '' | Z*) break ;; esac
+    sleep 0.1
+  done
+  left=
+  for pid in "$stop_suite" $helper $toy; do
+    case $(ps -o stat= -p "$pid" 2>/dev/null) in '' | Z*) ;; *) left="$left $pid" ;; esac
+  done
+  if [ -n "$helper" ] && [ -z "$left" ] && [ -z "$(ls -A "$TMP/stop-tmp")" ]; then
+    ok "a TERM to the suite ends the helper it runs in $form, and what that one runs"
+  else
+    ko "TERM with a helper in $form: helper ${helper:-never started}, toy suite ${toy:-none}, still there [$left], scratch [$(ls -A "$TMP/stop-tmp")] -- $(cat "$TMP/stop.out")"
+    # shellcheck disable=SC2086 # one pid per word
+    [ -z "$left" ] || kill -KILL $left 2>/dev/null
+  fi
+  wait "$stop_suite"
+done
+# test-escape.sh's process outlives its parent and is in no process group of the suite, so it has to end
+# with the one it watches. It must be there first: one that never started would end nothing.
+rm -f "$TMP/escape.pid"
+sleep 30 &
+watched=$!
+"$R/scripts/test-escape.sh" "$TMP/escape.pid" "$watched" >/dev/null 2>&1
+epid=$(cat "$TMP/escape.pid" 2>/dev/null)
+sleep 0.5
+live=
+[ -z "$epid" ] || live=$(ps -o stat= -p "$epid" 2>/dev/null)
+kill "$watched" 2>/dev/null
+wait "$watched" 2>/dev/null
+for i in $(seq 1 50); do
+  left=
+  [ -z "$epid" ] || left=$(ps -o stat= -p "$epid" 2>/dev/null)
+  case $left in '' | Z*) left='' && break ;; esac
+  sleep 0.1
+done
+case $live in '' | Z*) live='' ;; esac
+if [ -n "$live" ] && [ -z "$left" ]; then
+  ok "test-escape.sh's process lives on after its parent, and ends with the process it watches"
+else
+  ko "test-escape.sh's process [${epid:-never started}]: ${live:-not} live while the watched one ran, ${left:-gone} after it"
+  [ -z "$left" ] || kill -KILL "$epid" 2>/dev/null
+fi
+}
+
+# A section that is not in the list, or that the list names and nothing below is, would not run unseen.
+[ "$RAN" = "$DUE" ] || ko "the sections that ran are not the ones selected, in order: ran [$RAN], want [$DUE]"
 printf '\n%s\n' "$pass passed, $fail failed"
 SUITE_AT_FOOT=1
 [ "$fail" -eq 0 ]

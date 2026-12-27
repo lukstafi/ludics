@@ -313,7 +313,7 @@ class Report(Case):
         mutants.write_plan([Mutant("f: s/x/y/")], self.dir)
         (self.dir / "mutant.1").write_bytes(b"FAIL: \xff\r\n")
         ran = subprocess.run(
-            [sys.executable, "-I", "-X", "utf8", mutants.__file__, "report", str(self.dir), RED, "0", "0", "At X", "1"],
+            [sys.executable, "-I", "-X", "utf8", mutants.__file__, "report", str(self.dir), RED, "0", "0", "", "At X", "1"],
             capture_output=True,
             check=False,
         )
@@ -324,6 +324,18 @@ class Report(Case):
         self.assertEqual(self.report(plan, (1, "FAIL: t1\nERROR: t2\n"))[1], 0)
         lines, status = self.report(plan, (1, "FAIL: t1\n"))
         self.assertEqual((status, lines[0]), (1, "run-against-base: batch: [1] a: MISSED, exit 1, 1 red, no red line names t2"))
+
+    def test_a_row_names_what_it_ran_against_when_the_batch_asks(self) -> None:
+        plan = [Mutant("a", ["t"], [Edit("f", "x", "y")]), Mutant("b", ["t"], [Edit("f", "x", "z")])]
+        plain, _ = self.report(plan, (1, "FAIL: t\n"), (0, ""))
+        lines, status = mutants.report(self.dir, RED, set(), "At X", [1, 0], "c0ffee and uncommitted edits")
+        added = {"|": " c0ffee and uncommitted edits |", "| #": " against |", "|--": "---|"}
+        want = [line + added.get(line[:3], added["|"]) if line.startswith("|") else line for line in plain]
+        self.assertEqual((lines, status), (want, 1))
+
+    def test_as_many_runs_as_fit_the_memory_and_none_where_one_does_not(self) -> None:
+        for jobs, memory, fit in (4, 32768, 4), (5, 32768, 4), (4, 32767, 3), (4, 8192, 1), (4, 8191, 0), (1, 8191, 0):
+            self.assertEqual(mutants.fitting(jobs, 8192, memory), fit, (jobs, memory))
 
     def test_the_table(self) -> None:
         far = "y" * 200
