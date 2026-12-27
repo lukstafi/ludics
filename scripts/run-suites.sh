@@ -237,4 +237,5 @@ else
 fi
 printf 'run-suites: exit: %s\n' "$rc"
 exit "$rc"
+exit "$?"
 }
