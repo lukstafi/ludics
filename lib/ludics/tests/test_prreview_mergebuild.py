@@ -40,7 +40,7 @@ from ludics.prreview.core import GhSession, Json, load_config
 from ludics.fleetworker.config import SHORT_BOUND
 from ludics.prreview.mergebuild import AboveGrammar, BuildConfig, build_inputs, build_reason, parse_config
 from ludics.tests.mergebuild_harness import API, REMOTE_URLS, Repo, git
-from ludics.tests.fake import failing_git
+from ludics.tests.fake import FakeTool, failing_git
 
 
 def parsed_any(text: str) -> tuple[BuildConfig | AboveGrammar | None, str]:
@@ -1190,11 +1190,12 @@ class Build(Repo):
         """#2104: a failed partial-clone read is no full clone, nor are remotes git does not list a
         clone of another repository."""
         head, _ = self.sides("keep", "seam() { :; }")
+        self.clone = shutil.move(self.clone, os.path.join(self.dir, "a clone"))  # messages quote it
         for words, says in (
             ("partialclone", f"git could not say whether the clone this merge runs in ({self.clone}) is partial (timed out)"),
             ("--is-shallow-repository", f"git could not say whether the clone this merge runs in ({self.clone}) is shallow (timed out)"),
-            (REMOTE_URLS, f"git could not list the remotes of {self.clone} (timed out)"),
-            ("--show-toplevel", f"git could not say which checkout {self.clone} is in (timed out)"),
+            (REMOTE_URLS, f"git could not list the remotes of {shlex.quote(self.clone)} (timed out)"),
+            ("--show-toplevel", f"git could not say which checkout {shlex.quote(self.clone)} is in (timed out)"),
         ):
             with self.subTest(says=says):
                 with failing_git(words):
@@ -1204,6 +1205,7 @@ class Build(Repo):
                 self.assertNotIn("PASSED", out)
 
     def test_the_preflight_leaves_an_unread_clone_to_the_build_step(self) -> None:
+        self.clone = shutil.move(self.clone, os.path.join(self.dir, "a clone"))  # messages quote it
         for words, says in ((REMOTE_URLS, "list the remotes of {}"), ("--show-toplevel", "say which checkout {} is in")):
             with self.subTest(says=says):
                 said = io.StringIO()
@@ -1211,12 +1213,12 @@ class Build(Repo):
                 session.retry.side_effect = AssertionError("the config was read")
                 with failing_git(words), contextlib.redirect_stderr(said):
                     mergebuild.clone_preflight(session, "owner/repo", "7", self.clone)
-                self.assertIn(f"git could not {says.format(self.clone)} (timed out)", said.getvalue())
+                self.assertIn(f"git could not {says.format(shlex.quote(self.clone))} (timed out)", said.getvalue())
                 self.assertIn("is unknown until its build step", said.getvalue())
 
     def test_only_gits_own_words_say_a_directory_is_in_no_checkout(self) -> None:
         """ludics#2191: git exits 128 for that and for every other fatal error."""
-        outside, bare = os.path.join(self.dir, "outside"), os.path.join(self.dir, "bare.git")
+        outside, bare = os.path.join(self.dir, "out side"), os.path.join(self.dir, "bare.git")
         os.mkdir(outside)
         git(self.dir, "init", "-q", "--bare", bare)
         with mock.patch.dict(os.environ, {"LC_ALL": "de_DE.UTF-8", "LANGUAGE": "de"}):
@@ -1227,14 +1229,32 @@ class Build(Repo):
                 with self.assertRaises(mergebuild.CloneUnread) as unread:
                     mergebuild.clone_of("owner/repo", outside)
                 self.assertEqual((unread.exception.rc, unread.exception.message),
-                                 (3, f"git could not say which checkout {outside} is in (timed out)."))
+                                 (3, f"git could not say which checkout {shlex.quote(outside)} is in (timed out)."))
         Path(outside, ".git").write_text(f"gitdir: {self.dir}/gone\n", encoding="utf-8")
         # Git 2.55 says "not a git repository: (null)" of it, 2.56 "gitfile does not point to a valid repository".
-        with self.assertRaisesRegex(mergebuild.CloneUnread, "outside is in \\(fatal: (not a git repository: |gitfile )"):
+        with self.assertRaisesRegex(mergebuild.CloneUnread, "out side' is in \\(fatal: (not a git repository: |gitfile )"):
             mergebuild.clone_of("owner/repo", outside)
         Path(self.clone, ".git", "config").write_text("[core\n", encoding="utf-8")
-        with self.assertRaisesRegex(mergebuild.CloneUnread, "bad config"):
-            mergebuild.clone_of("owner/repo", self.clone)
+        for trace in ("0", "1"):  # its records come before git's fatal line
+            with self.subTest(trace=trace), mock.patch.dict(os.environ, GIT_TRACE2=trace):
+                with self.assertRaisesRegex(mergebuild.CloneUnread, "is in \\(fatal: bad config"):
+                    mergebuild.clone_of("owner/repo", self.clone)
+
+    def test_what_git_says_before_it_fails_does_not_hide_the_cause(self) -> None:
+        """Review of ludics#2208: a warning or a trace record is no cause."""
+        for status, said, cause in ((128, "a trace record\nfatal: bad config\n", "fatal: bad config"),
+                                    (129, "usage: first\nfatal: second\n", "usage: first"), (3, "", "exit 3")):
+            with self.subTest(status=status), failing_git(REMOTE_URLS, status=status, said=said):
+                with self.assertRaises(mergebuild.CloneUnread) as unread:
+                    mergebuild.remotes_of(self.clone, "owner/repo")
+                self.assertTrue(unread.exception.message.endswith(f" ({cause})."), unread.exception.message)
+        git_defaults = mergebuild._git.__kwdefaults__  # pyright: ignore[reportPrivateUsage]
+        with FakeTool("git") as fake, mock.patch.dict(git_defaults, timeout=2):
+            Path(fake.dir, "git").write_text("#!/bin/sh\necho 'warning: first' >&2\nexec sleep 60\n", encoding="utf-8")
+            with self.assertRaisesRegex(mergebuild.CloneUnread, r"is in \(git: no answer in 2s\)\.$"):
+                mergebuild.clone_of("owner/repo", self.clone)
+            with self.assertRaisesRegex(mergebuild.CloneUnread, r"list the remotes of .* \(git: no answer in 2s\)\.$"):
+                mergebuild.remotes_of(self.clone, "owner/repo")
 
     def test_a_textual_conflict_is_refused(self) -> None:
         head, _ = self.sides("keep", "seam() { :; }")
@@ -3932,11 +3952,13 @@ class PostMerge(Repo):
 
     def test_a_clone_read_git_does_not_answer_stops_it(self) -> None:
         """#2104: it neither runs in a clone that may be partial nor changes merge's exit."""
+        self.clone = shutil.move(self.clone, os.path.join(self.dir, "a clone"))  # messages quote it
+        clone = shlex.quote(self.clone)
         for words, says in (
-            ("partialclone", f"did not run: git could not say whether the clone {self.clone} is partial (timed out)"),
-            ("--is-shallow-repository", f"did not run: git could not say whether the clone {self.clone} is shallow (timed out)"),
-            (REMOTE_URLS, f"did not run: git could not list the remotes of {self.clone} (timed out)"),
-            ("--show-toplevel", f"did not run: git could not say which checkout {self.clone} is in (timed out)"),
+            ("partialclone", f"did not run: git could not say whether the clone {clone} is partial (timed out)"),
+            ("--is-shallow-repository", f"did not run: git could not say whether the clone {clone} is shallow (timed out)"),
+            (REMOTE_URLS, f"did not run: git could not list the remotes of {clone} (timed out)"),
+            ("--show-toplevel", f"did not run: git could not say which checkout {clone} is in (timed out)"),
         ):
             with self.subTest(says=says):
                 with failing_git(words):

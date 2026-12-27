@@ -4,6 +4,7 @@ import dataclasses
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -183,7 +184,7 @@ class Slots(unittest.TestCase):
 class StatusFlags(unittest.TestCase):
     def test_a_git_status_that_warns_keeps_its_count_and_the_line_says_it_is_short(self) -> None:
         """ludics#2191: wave drive's A STALL goes on reading the line; a `?` would end its watch."""
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory(prefix="a state ") as d:
             repo, record = os.path.join(d, "repo"), os.path.join(d, "workers", "w")
             os.makedirs(record)
             git = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@localhost"]
@@ -193,7 +194,7 @@ class StatusFlags(unittest.TestCase):
                                (os.path.join(record, "exit"), "0\n"), (os.path.join(record, "meta"), f"kind=codex\ncwd={repo}\nresumes=0\n")):
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(text)
-            head = f"STATE={d}\nBOX=box\n" + farside.HELPERS
+            head = f"STATE={shlex.quote(d)}\nBOX=box\n" + farside.HELPERS
             bash = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash") or "bash"  # 3.2 on macOS
 
             def line() -> str:

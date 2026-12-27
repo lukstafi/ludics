@@ -212,13 +212,13 @@ class SlotHolder:
 
 
 @contextlib.contextmanager
-def failing_git(*text: str, status: int = 124) -> Generator[FakeTool]:
+def failing_git(*text: str, status: int = 124, said: str = "timed out\n") -> Generator[FakeTool]:
     """The real git first on PATH, but for the calls whose words hold every ``text``: those fail with
-    ``status``, saying ``timed out``."""
+    ``status``, writing ``said`` to stderr."""
     real = shutil.which("git")
     assert real is not None
     with FakeTool("git") as git:
-        git.route((When(text=text), Answer(status, "", "timed out\n")), through=os.path.abspath(real))
+        git.route((When(text=text), Answer(status, "", said)), through=os.path.abspath(real))
         yield git
 
 

@@ -3,6 +3,7 @@ and the outcome over real git histories -- a bare remote, a clone and a stubbed 
 through ``pr-review.sh merge`` and a real local registry is test_prreview_mergeholds.py's ``Holds``."""
 
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -108,12 +109,13 @@ class Gate(unittest.TestCase):
         return [hold.record["request_id"] for hold in out.holds]
 
     def test_a_clone_git_does_not_name_is_a_note_that_says_so(self) -> None:
+        self.repo.clone = shutil.move(self.repo.clone, os.path.join(self.dir, "a clone"))  # messages quote it
         for words, says in ((r"^remote\..*\.url$", "list the remotes of {}"), ("--show-toplevel", "say which checkout {} is in")):
             with self.subTest(says=says):
                 with failing_git(words):
                     out = self.check(record(sha=self.run_at))
                 self.assertEqual((out.holds, out.notes), ((), (
-                    f"git could not {says.format(self.repo.clone)} (timed out); not checked against r1",)))
+                    f"git could not {says.format(shlex.quote(self.repo.clone))} (timed out); not checked against r1",)))
 
     def test_no_run_reads_nothing(self) -> None:
         self.assertEqual(self.check(record(state="concluded")), a.Checked())

@@ -1123,9 +1123,21 @@ def _command_env(base_ref: str, tip: str, gated: str, refresh: bool) -> dict[str
     }
 
 
-def _git(args: list[str], cwd: str, *, timeout: float = GIT_TIMEOUT, env: dict[str, str] | None = None) -> proc.Completed:
+@dataclass(frozen=True)
+class _Supervised(proc.Completed):
+    """The supervisor's deadline is distinct from the child's own exit status."""
+
+    timed_out: bool = False
+
+
+def _git(args: list[str], cwd: str, *, timeout: float = GIT_TIMEOUT, env: dict[str, str] | None = None) -> _Supervised:
     """A bounded git call, supervised (INTERRUPTS): a signal to merge ends it."""
     return _supervised(["git", *args], cwd, timeout, _clean_env(env))
+
+
+def _clone_read(args: list[str], cwd: str) -> _Supervised:
+    """A read of what a clone is, in git's own language: ``_cause`` and ``clone_of`` go by its words."""
+    return _git(args, cwd, env={**os.environ, "LC_ALL": "C"})
 
 
 def _first_line(done: proc.Completed) -> str:
@@ -1134,6 +1146,16 @@ def _first_line(done: proc.Completed) -> str:
             if line.strip():
                 return line.strip()
     return f"exit {done.rc}"
+
+
+def _cause(done: _Supervised) -> str:
+    """Why a git call failed, past any warning or trace (``GIT_TRACE2``) git wrote before it: the
+    supervisor's own line, which is the last, when it timed out; git's ``fatal:`` line at its fatal exit;
+    else the first line."""
+    said = [line.strip() for line in done.stderr.splitlines() if line.strip()]
+    if done.timed_out:
+        return said[-1]
+    return next((line for line in said if done.rc == 128 and line.startswith("fatal: ")), _first_line(done))
 
 
 def _remote_matches(url: str, repo: str) -> bool:
@@ -1150,15 +1172,15 @@ class CloneUnread(cli.Exit):
     that there is none, or that none names the repository (ludics#2104, #2191). Uncaught it is exit 3; a
     caller that goes on without the clone catches it."""
 
-    def __init__(self, what: str, done: proc.Completed) -> None:
-        super().__init__(3, f"git could not {what} ({_first_line(done)}).")
+    def __init__(self, what: str, done: _Supervised) -> None:
+        super().__init__(3, f"git could not {what} ({_cause(done)}).")
 
 
 def remotes_of(root: str, repo: str, hooks: str | None = None) -> list[tuple[str, bool]]:
     """The remotes of the checkout ``root``, one entry per URL, and whether that URL names ``repo``;
     raises ``CloneUnread``."""
     quiet = ["-c", f"core.hooksPath={hooks}"] if hooks else []
-    listed = _git([*quiet, "config", "--null", "--get-regexp", r"^remote\..*\.url$"], root)
+    listed = _clone_read([*quiet, "config", "--null", "--get-regexp", r"^remote\..*\.url$"], root)
     if listed.rc not in (0, 1):  # 1 is git's "no such setting"
         raise CloneUnread(f"list the remotes of {shlex.quote(root)}", listed)
     found: list[tuple[str, bool]] = []
@@ -1183,7 +1205,7 @@ def clone_of(repo: str, where: str, hooks: str | None = None) -> tuple[str | Non
     ``CloneUnread``."""
     if not os.path.isdir(where):
         return None, None
-    top = _git(["rev-parse", "--show-toplevel"], where, env={**os.environ, "LC_ALL": "C"})
+    top = _clone_read(["rev-parse", "--show-toplevel"], where)
     if top.rc == 128 and any(line.startswith(_NO_CHECKOUT) for line in top.stderr.splitlines()):
         return None, None
     if top.rc != 0 or not top.stdout.strip():
@@ -1428,13 +1450,6 @@ def _end_group_held(child: subprocess.Popen[bytes]) -> None:
         child.wait(timeout=5)
     except subprocess.TimeoutExpired:
         pass
-
-
-@dataclass(frozen=True)
-class _Supervised(proc.Completed):
-    """The supervisor's deadline is distinct from the child's own exit status."""
-
-    timed_out: bool = False
 
 
 def _supervised(
@@ -2090,14 +2105,14 @@ class _Gap:
 def _history_gap(quiet: list[str], root: str) -> _Gap | None:
     """Why the clone ``root`` cannot lend its objects (HOSTS AND CLONES): shallow, partial, or a read
     of either that git did not answer; None for a full clone."""
-    shallow = _git([*quiet, "rev-parse", "--is-shallow-repository"], root)
+    shallow = _clone_read([*quiet, "rev-parse", "--is-shallow-repository"], root)
     if shallow.rc != 0:
-        return _Gap("unread", f"shallow ({_first_line(shallow)})")
+        return _Gap("unread", f"shallow ({_cause(shallow)})")
     if shallow.stdout.strip() != "false":
         return _Gap("shallow", _first_line(shallow))
-    partial = _git([*quiet, "config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$"], root)
+    partial = _clone_read([*quiet, "config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$"], root)
     if partial.rc not in (0, 1):  # 1 is git's "no such setting"
-        return _Gap("unread", f"partial ({_first_line(partial)})")
+        return _Gap("unread", f"partial ({_cause(partial)})")
     return _Gap("partial", "") if partial.stdout.strip() else None
 
 
