@@ -311,32 +311,55 @@ if [ -n "$JOBS" ]; then
   if [ "${#JOBS}" -gt "${#count}" ] || [ "$JOBS" -gt "$count" ]; then JOBS=$count; fi
   weights=() totals=() parts=()
   for ((i=0; i<JOBS; i++)); do totals[i]=0; done
-  # Serial seconds on macbook-pro (#1898). Unmeasured sections get one typical minute.
+  # Serial seconds on GitHub's Ubuntu runner (run 52036924053, #2202). An unmeasured section gets one
+  # typical minute.
   for name in "${ordered[@]}"; do
     case "$name" in
-      "base gate") seconds=55 ;;
-      "launch / attach / status / log with a project repo and --repo/--branch") seconds=89 ;;
-      "board") seconds=72 ;;
-      "execution run and conclude --from-run") seconds=99 ;;
-      "execution conclude --from-bg-run") seconds=54 ;;
-      "execution tip-run") seconds=144 ;;
-      "execution revisions resolve") seconds=50 ;;
-      "execution assign") seconds=71 ;;
-      "execution windows-witness") seconds=33 ;;
-      "execution conclude --standing-handback") seconds=95 ;;
-      "execution leg") seconds=128 ;;
-      "execution leg (pins, files, slot plan)") seconds=72 ;;
-      "execution leg (reports, owed record, failing lines)") seconds=101 ;;
-      "execution leg (under bg-run, over ssh, stops, holds)") seconds=85 ;;
-      "execution leg (windows, floor, close-out)") seconds=75 ;;
-      "execution leg (gate)") seconds=29 ;;
-      "prs (the supervision read)") seconds=26 ;;
-      "refresh (execution-only boxes)") seconds=33 ;;
-      "execution slot pipeline warning") seconds=3 ;;
-      "execution slot") seconds=160 ;;
-      "execution slot (sleep guard, holds, windows, groups)") seconds=214 ;;
-      "wave kit") seconds=192 ;;
-      "wave kit (queue waits, lease loss, deliveries)") seconds=164 ;;
+      "the real checkout under the README's install loops") seconds=42 ;;
+      "base gate") seconds=38 ;;
+      "coordinator lease") seconds=31 ;;
+      "preflight (probes, reach, slots and box tools)") seconds=58 ;;
+      "preflight (GitHub and git credentials)") seconds=54 ;;
+      "preflight (CLI probes, served checkout and skill links)") seconds=65 ;;
+      "preflight (tmux server environment)") seconds=58 ;;
+      "load") seconds=1 ;;
+      "launch / attach / status / log with a project repo and --repo/--branch") seconds=103 ;;
+      "failure verdicts") seconds=71 ;;
+      "unstick") seconds=161 ;;
+      "unstick (locks, ownership and retries)") seconds=137 ;;
+      "codex workers") seconds=78 ;;
+      "gemini workers") seconds=118 ;;
+      "log --last-result (fixture streams)") seconds=7 ;;
+      "halt") seconds=39 ;;
+      "board") seconds=67 ;;
+      "execution run and conclude --from-run") seconds=79 ;;
+      "execution conclude --from-bg-run") seconds=38 ;;
+      "execution tip-run") seconds=142 ;;
+      "execution revisions resolve") seconds=32 ;;
+      "execution assign") seconds=57 ;;
+      "execution windows-witness") seconds=20 ;;
+      "execution conclude --standing-handback") seconds=71 ;;
+      "execution leg") seconds=112 ;;
+      "execution leg (pins, files, slot plan)") seconds=64 ;;
+      "execution leg (reports, owed record, failing lines)") seconds=70 ;;
+      "execution leg (under bg-run, over ssh, stops, holds)") seconds=54 ;;
+      "execution leg (windows, floor, close-out)") seconds=69 ;;
+      "execution leg (gate)") seconds=66 ;;
+      "prs (the supervision read)") seconds=17 ;;
+      "last-pushed") seconds=1 ;;
+      "sibling-scan (a new scan on the open sibling heads)") seconds=3 ;;
+      "refresh (execution-only boxes)") seconds=26 ;;
+      "execution slot pipeline warning") seconds=2 ;;
+      "execution slot") seconds=75 ;;
+      "execution slot (sleep guard, holds, windows, groups)") seconds=97 ;;
+      "fixture copy") seconds=1 ;;
+      "wave kit") seconds=145 ;;
+      "wave kit (queue waits, lease loss, deliveries)") seconds=110 ;;
+      "usage") seconds=13 ;;
+      "section call listing") seconds=1 ;;
+      "shard selection") seconds=2 ;;
+      "section leftover check") seconds=9 ;;
+      "section watchdog") seconds=40 ;;
       *) seconds=60 ;;
     esac
     weights+=("$seconds")
@@ -9671,11 +9694,13 @@ for gr in 12 0; do
     sh -c "$GRUN" "$TMP/grace-clean-$gr" "$TMP/grace-ready-$gr" > "$TMP/grace-$gr.out" 2>&1
   for _ in $(seq 100); do [ -e "$TMP/grace-ready-$gr" ] && break; sleep 0.2; done
 done
+grace_stop() {
+  [ -e "$TMP/grace-ready-$1" ] || return 0
+  env -u FLEET_RUNNER_GRACE "$BGR" stop "$(tail -n 1 "$TMP/grace-$1.out")" > "$TMP/grace-stop-$1" 2>&1
+  echo $? > "$TMP/grace-stop-$1.rc"
+}
 for gr in 12 0; do
-  [ ! -e "$TMP/grace-ready-$gr" ] || {
-    env -u FLEET_RUNNER_GRACE "$BGR" stop "$(tail -n 1 "$TMP/grace-$gr.out")" > "$TMP/grace-stop-$gr" 2>&1
-    echo $? > "$TMP/grace-stop-$gr.rc"
-  } &
+  grace_stop "$gr" &
   graces[gr]=$!
 done
 wait "${graces[12]}" "${graces[0]}"
