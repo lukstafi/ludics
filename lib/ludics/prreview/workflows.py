@@ -17,15 +17,14 @@ immutable, so ``commit_files`` caches valid API answers (WIDE AND EMPTY COMMITS,
 under the ship-pr state directory
 (``session.budget.dir`` when non-empty) at ``commit-files/<sha[:2]>/<sha>.json``, keyed by full
 40-char lowercase hex commit SHA, with no expiry. Only valid JSON objects
-``{"v": 2, "sha": "<sha>", "parent": "<sha>", "files": ["..."], "sha256": "<hex>"}`` (0 < len < 6000,
+``{"v": 3, "sha": "<sha>", "parent": "<sha>", "files": ["..."], "sha256": "<hex>"}`` (0 < len < 6000,
 each entry a non-empty string with no NUL/CR/LF/TAB, no duplicate keys, and ``sha256`` matching the
-SHA-256 of canonical ``[v, sha, parent, files]``) are trusted; any other content (a version 1 entry,
-which has no parent, included), truncation, checksum mismatch, or read error is treated as absent and
-re-read from GitHub. Cache failures never change a verdict. ``MAX_CACHED_PATHS`` fits the longest list
+SHA-256 of canonical ``[v, sha, parent, files]``) are trusted; any other content, truncation, checksum
+mismatch, or read error is treated as absent and re-read from GitHub. So is an entry of another version,
+which a checkout of another age wrote: version 1 has no parent, and version 2 was written without a
+check that the list was whole (WIDE AND EMPTY COMMITS). Cache failures never change a verdict. ``MAX_CACHED_PATHS`` fits the longest list
 accepted, with both names of every rename. An entry past ``MAX_COMMIT_CACHE_BYTES`` (such a list at
-some 170 bytes a name) is not written, and each process reads that commit again. Checkouts of different
-ages share the directory: one whose own limits are lower ignores a longer entry, or proves with it, and
-the list in it is whole either way.
+some 170 bytes a name) is not written, and each process reads that commit again.
 
 LONG RANGES (ludics#1950). A merge-commit repository adds several commits per first-parent step, so
 the range's total says little about the proof's cost. ``range_files`` asks for one compare page: a
@@ -104,7 +103,7 @@ COMPARE_PAGE = 250
 FILTERED_PUSH_MAX = 1000
 
 COMMIT_CACHE_DIR = "commit-files"
-COMMIT_CACHE_VERSION = 2
+COMMIT_CACHE_VERSION = 3
 MAX_COMMIT_CACHE_BYTES = 1_048_576
 MAX_COMMIT_FILES = 3000  # WIDE AND EMPTY COMMITS
 COMMIT_PAGE = 100  # the most files GitHub serves a page of a commit's list for
@@ -200,6 +199,12 @@ class Reads:
         self.range_edits: dict[str, str] = {}
         # ``check_apps``'s answers, by commit.
         self._apps: dict[str, list[str] | None] = {}
+
+    @property
+    def range_unproven(self) -> str:
+        """Why the most recent ``range_files`` call proved nothing, for a reader: its refusal, or the
+        read that failed, or ""."""
+        return self.range_refusal or (f"{self.range_failed}; reading again may answer" if self.range_failed else "")
 
     def _commit_cache_paths(self, sha: str) -> tuple[str, str, str] | None:
         budget = self.session.budget

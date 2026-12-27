@@ -3154,7 +3154,7 @@ class LongRangePathFilterCache(unittest.TestCase):
             # 5) Escaped lone surrogate in files triggers UnicodeEncodeError in digest: treat as miss.
             with open(self._cache_file(state, commits[6]), "w", encoding="utf-8") as f:
                 f.write(
-                    f'{{"v":2,"sha":"{commits[6]}","parent":"{commits[5]}","files":["src/\\ud800.ml"],'
+                    f'{{"v":3,"sha":"{commits[6]}","parent":"{commits[5]}","files":["src/\\ud800.ml"],'
                     f'"sha256":"{"0" * 64}"}}\n'
                 )
             # 6) Symlink pointing at a valid JSON file: must neither be trusted nor replaced.
@@ -3364,6 +3364,25 @@ class LongRangePathFilterCache(unittest.TestCase):
                 rc, out, err, _ = base_run(world, ["main", "--snapshot"])
                 self.assertEqual(rc, 4, out + err)
                 self.assertIn(f"commit {at[:8]} could not be read", out)
+
+    def test_an_older_checkouts_entry_is_read_again_as_its_list_may_be_cut(self) -> None:
+        # Version 2 was written from any list of under 300 files, a first page alone included.
+        commits = self._chain(3)
+        at = commits[1]
+        files = [*({"filename": f"src/{i}.ml"} for i in range(449)), {"filename": "lean/Proof.lean"}]
+        answers = self._range_world(commits, file_overrides={at: files})
+        for kept in (100, 200):
+            with self.subTest(kept=kept), tempfile.TemporaryDirectory() as state:
+                dest = self._cache_file(state, at)
+                os.makedirs(os.path.dirname(dest))
+                cut = [f["filename"] for f in files[:kept]]
+                digest = hashlib.sha256(json.dumps([2, at, commits[0], cut], separators=(",", ":")).encode()).hexdigest()
+                with open(dest, "w", encoding="utf-8") as f:
+                    json.dump({"v": 2, "sha": at, "parent": commits[0], "files": cut, "sha256": digest}, f)
+                rc, out, err, gh = base_run(answers, ["main", "--snapshot"], state=state)
+                self.assertEqual(rc, 4, out + err)
+                self.assertNotIn("outside the paths filter", out)
+                self.assertIn(f"repos/o/r/commits/{at}?per_page=100", gh.asked)
 
     def test_a_wide_commits_pages_count_against_the_read_cap(self) -> None:
         commits = self._chain(4)
