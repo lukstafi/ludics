@@ -271,9 +271,9 @@ class DryRun(Repo):
         lead = f"merge-build --recheck-only: head {head}, base {tip} (origin/main), exit "
         pair = ("--base", "origin/main", "--head", head)
         for what, lines, rc in (("passed", "recheck true", 0), ("failed", "recheck echo no; exit 1", 1),
-                                ("nothing to run", "input *.sh", 0), ("unread config", "nonsense", 2)):
+                                ("nothing to run", "", 0), ("unread config", "nonsense", 2)):
             with self.subTest(what=what):
-                args = ("--recheck-only", *pair, "--config", self.config(f"command true\n{lines}\n"))
+                args = ("--recheck-only", *pair, "--config", self.config(f"command true\ninput *.sh\n{lines}\n"))
                 done = self.dry(*args, extra_env={"BG_RUN_DIR": run})
                 self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
                 # The variable alone is another run's: this output is not in its log.

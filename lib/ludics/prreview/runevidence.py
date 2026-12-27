@@ -34,7 +34,8 @@ it ended, since a suite's own output may quote any of them:
   nested slot's line, and is taken only where the leg's own ``held for:`` ends in it. A
   ``{file}`` a leg shipped is written as that word, and its text is a fact the log does not hold;
 - the commit and the tree at the start: treestate.py's ``tree at start`` line, directly after the slot's
-  own lines (a batch without ``--own-checkout`` has none); a leg's ``observed_sha`` line.
+  own lines (a batch without ``--own-checkout`` has none, and one whose first output line is exactly that
+  form, naming its own box, is misread); a leg's ``observed_sha`` line.
 
 What it does not read: the tree at the end, a leg's ``--control`` verdict, and what a script named as the
 command ran.
