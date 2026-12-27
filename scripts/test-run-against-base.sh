@@ -104,6 +104,10 @@
 #     fits the box's memory; a bad one, one of which not even one fits, or one with no memory limit or
 #     no --mutants, exits 125; after a suite path it is the suite's word, and an exported JOBS is the
 #     suite's too; TERM and INT end every run then going (#2183);
+#   - the command of a run, of a batch and of one side by side gets the caller's value of every variable
+#     whose name stands anywhere in the helper's own text (#2238);
+#   - --check-mutants names every mutant of a spec that does not apply, one spelled wrongly included,
+#     with 125, says so with 0 when all do, and runs nothing either way (#2238);
 #   - this suite runs the sections it is given and refuses a name that matches none, reads nothing a
 #     BASH_ENV file prints, and ends the helpers it runs when it is stopped itself (#2183).
 #
@@ -153,6 +157,7 @@ SECTIONS=(
   "timeout"
   "python suites"
   "command form"
+  "caller's environment"
   "tally"
   "mutants (sed lines)"
   "mutants (signals)"
@@ -161,6 +166,7 @@ SECTIONS=(
   "mutants (memory limit)"
   "mutants (TMPDIR)"
   "mutants (spec refusals)"
+  "mutants (check only)"
   "mutants (side by side)"
   "revert"
   "carried-everything warning"
@@ -2471,6 +2477,52 @@ else
 fi
 }
 
+# ---- the names the helper uses are not taken from the caller (#2238) -----------------------------
+section "caller's environment" && {
+# Every word of the helper's text, its comments' too, that no program below reads for itself, the helper's settings included: a superset
+# of the names it assigns, which a name added later joins with no edit here.
+names=$(LC_ALL=C grep -oE '[A-Za-z_][A-Za-z0-9_]*' "$RAB" | sort -u \
+  | grep -vxE '_|BASH.*|SHELLOPTS|IFS|P?PID|E?UID|(OLD)?PWD|SHLVL|PATH|HOME|TMPDIR|CDPATH|ENV|LANG.*|LC_.*|GIT_.*|XDG_.*|PYTHON.*|RUN_AGAINST_BASE_(DIR|TIMEOUT|TALLY|RED|GRACE|TEE_DRAIN|CAP_FLOOR|MEMORY|SELF|MUTANT|PYTHON)|SECONDS|RANDOM|POSIX.*' | tr '\n' ' ')
+missing=
+for name in RED TIMEOUT SELF TOP OPTS RUN WT SCRATCH BM_JOBS MUTANTS_FILE RUN_AGAINST_BASE_ENV base child i; do
+  case " $names" in *" $name "*) ;; *) missing="$missing $name" ;; esac
+done
+if [ -z "$missing" ]; then ok "the names exported below include the helper's own"; else ko "names not found in the helper:$missing"; fi
+# Only the values made up here are printed: the log is no place for the rest of the environment.
+printf '%s\n' '#!/bin/sh' 'echo ENV-START' "env | grep \"=caller's \"" 'echo ENV-END' >"$TMP/show-env"
+chmod +x "$TMP/show-env"
+env_run() { # ARGS...: run_rab with each name exported, as "caller's <name>"
+  local name
+  local -a vars=()
+  for name in $names; do vars+=("$name=caller's $name"); done
+  out=$(cd "$R/scripts" && env "${vars[@]}" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_MEMORY=200 "$RAB" "$@" -- env "$TMP/show-env" 2>&1)
+  rc=$?
+}
+env_is() { # LABEL RUNS: the last helper's command ran so many times, each with every variable as exported
+  local runs wrong
+  runs=$(grep -cxF ENV-START <<<"$out")
+  wrong=$(awk -v runs="$2" -v names="$names" '
+    BEGIN { n = split(names, name, " ") }
+    /^ENV-START$/ { on = 1; next }
+    /^ENV-END$/ { on = 0; next }
+    on { seen[$0]++ }
+    END { for (i = 1; i <= n; i++) if (seen[name[i] "=caller\047s " name[i]] != runs) printf " %s", name[i] }' <<<"$out")
+  if [ "$runs" -eq "$2" ] && [ -z "$wrong" ]; then
+    ok "$1 gives the command the caller's own variables"
+  else
+    ko "$1: rc=$rc, $runs runs, not the caller's:$wrong -- $(grep -v "=caller's " <<<"$out" | tail -n 30)"
+  fi
+}
+env_run --command
+env_is "a run" 1
+printf '%s\n' '[[mutant]]' 'name = "one"' 'red = "x"' 'file = "scripts/lib.sh"' 'old = "add()"' 'new = "add() "' \
+  '[[mutant]]' 'name = "two"' 'red = "x"' 'file = "scripts/lib.sh"' 'old = "add()"' 'new = "add()  "' >"$TMP/m.toml"
+env_run --command --mutants "$TMP/m.toml"
+env_is "a spec's batch" 3
+env_run --jobs 2 --command --mutants "$TMP/m.toml"
+env_is "a batch side by side" 3
+}
+
 # ---- --tally: a project names its own verdict line (#779) ------------------------------------
 section "tally" && {
 # A runner whose last line is a trace row: the default reads that row; --tally reads the verdict.
@@ -3063,6 +3115,105 @@ if sed -e 'ant]]' </dev/null >/dev/null 2>&1; then
   rm -f "$R/scripts/[[mut"
 fi
 worktrees_clean "after --mutants cases"
+}
+
+# ---- --check-mutants: the spec alone (#2238) ---------------------------------------------------------
+section "mutants (check only)" && {
+cat >"$TMP/m.toml" <<'EOF'
+[[mutant]]
+name = "a minus for the plus"
+red = "add 2 3"
+file = "scripts/lib.sh"
+old = "$1 + $2"
+new = "$1 - $2"
+
+[[mutant]]
+name = "the same text, in a tree the first did not reach"
+red = "add 2 3"
+file = "scripts/lib.sh"
+old = "$1 + $2"
+new = "$1"
+
+[[mutant]]
+name = "the base's library"
+red = "add 2 3"
+from = "main"
+paths = ["scripts/lib.sh"]
+EOF
+check_run() { # OPTIONS...
+  run_rab "$@" test-toy.sh --check-mutants "$TMP/m.toml" one
+}
+check_run
+if [ "$rc" -eq 0 ] && ! grep -q '^ARGS=' <<<"$out" && grep -qE '^run-against-base: check: every mutant of .*/m\.toml applies to the working tree \([0-9a-f]+\), 3 in all; nothing ran$' <<<"$out"; then
+  ok "a spec whose every mutant applies is said to, and no suite runs"
+else
+  ko "--check-mutants of a good spec: rc=$rc -- $out"
+fi
+cat >>"$TMP/m.toml" <<'EOF'
+[[mutant]]
+name = "stale"
+red = "add 2 3"
+file = "scripts/lib.sh"
+old = "gone"
+new = ""
+
+[[mutant]]
+name = "no test"
+file = "scripts/lib.sh"
+old = "add()"
+new = "sub()"
+
+[[mutant]]
+name = "twice"
+red = "add 2 3"
+file = "scripts/lib.sh"
+old = "$"
+new = ""
+EOF
+check_run --jobs 2
+if [ "$rc" -eq 125 ] && ! grep -q '^ARGS=' <<<"$out" \
+  && [ "$(sed -nE "s/^(\\[[0-9]+\\] '[^']*'): (red|old text found [03]).*/\\1 \\2/p" <<<"$out")" = "$(printf '%s\n' "[4] 'stale' old text found 0" "[5] 'no test' red" "[6] 'twice' old text found 3")" ]; then
+  ok "...and of a spec with several faults, every mutant that does not apply is named, and no other"
+else
+  ko "--check-mutants of a bad spec: rc=$rc -- $out"
+fi
+run_rab test-toy.sh --check-mutants "$BM" one
+if [ "$rc" -eq 125 ] && grep -qF -- '--check-mutants reads a *.toml spec, not ' <<<"$out"; then
+  ok "...and a list of sed lines is refused"
+else
+  ko "--check-mutants of sed lines: rc=$rc -- $out"
+fi
+# A base with a symlink where the working tree has a directory: a --mutate there would write through it.
+mkdir -p "$TMP/outdir/deep"
+echo OUTSIDE >"$TMP/outdir/deep/test-deep.sh"
+through_link() { # LABEL COMMAND...: the helper's run with that mutation is refused, and the outside file is as it was
+  local label=$1
+  shift
+  "$@" --base linked --mutate lnk/deep/test-deep.sh s/OUTSIDE/CHANGED/
+  if [ "$rc" -eq 125 ] && grep -qF 'the mutation would write outside it' <<<"$out" && [ "$(cat "$TMP/outdir/deep/test-deep.sh")" = OUTSIDE ]; then
+    ok "$label below a symlinked directory of the base is refused, and writes nothing"
+  else
+    ko "$label through a symlink: rc=$rc, [$(cat "$TMP/outdir/deep/test-deep.sh")] -- $out"
+  fi
+}
+through_link "a checked mutation" check_run
+through_link "a mutation" run_rab test-toy.sh
+rm -rf "${TMP:?}/outdir/deep"
+run_rab test-toy.sh --mutants "$BM" --check-mutants "$TMP/m.toml" one
+later=$rc
+printf '%s\n' 'lib.sh s/+/-/' >"$BM"
+run_rab test-toy.sh --check-mutants "$TMP/m.toml" --mutants "$BM" one
+if [ "$later" -eq 125 ] && [ "$rc" -eq 0 ] && grep -qF 'batch: 1 killed' <<<"$out"; then
+  ok "...and of it and --mutants the later wins"
+else
+  ko "--mutants with --check-mutants: check last $later, batch last $rc -- $out"
+fi
+worktrees_clean "after --check-mutants"
+if [ "$(cksum <"$R/scripts/lib.sh")" = "$lib_before" ] && [ "$(git -C "$R" status --porcelain)" = "$status_before" ]; then
+  ok "...and the live tree is untouched"
+else
+  ko "--check-mutants reached the live tree: $(git -C "$R" status --porcelain)"
+fi
 }
 
 section "mutants (side by side)" && {

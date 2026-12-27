@@ -38,7 +38,7 @@ class Spec(Case):
         doc = mutants.__doc__ or ""
         example = doc.split("escaped::\n", 1)[1].split("\nFiles and paths are", 1)[0]
         example = "\n".join(line[4:] for line in example.split("\n")).replace("f7f9440c", "HEAD")
-        repo = Tree.make(self.dir / "repo")
+        repo = Repo.make(self.dir / "repo")
         one, two, old = spec(example, str(repo))
         self.assertEqual(one.red, ["test_a_hold_holds_the_line_off"])
         self.assertEqual(one.edits[0].old, "            if hold is not None:\n                return")
@@ -67,14 +67,22 @@ class Spec(Case):
             'name = "a"\nred = "t"\nedits = ["x"]\n': "edits must be a list",
             'name = "a"\nred = "t"\nfrom = "HEAD"\npaths = ["f", ":(glob,exclude)f"]\n': "starts with a colon",
             'name = "a"\nred = "t"\nfrom = "no-such"\npaths = ["f"]\n': "no such commit: no-such",
+            'name = "a"\nred = "t"\nfrom = "HEAD\\u0000"\npaths = ["f"]\n': "from holds a NUL",
+            'name = "a"\nred = "t"\nfrom = "HEAD"\npaths = ["f\\u0000"]\n': "paths holds a NUL",
         }.items():
             with self.subTest(what), self.assertRaises(Refused) as caught:
                 spec(f"[[mutant]]\n{bad}[[mutant]]\n{good.replace('"a"', '"b"')}[[mutant]]\nname = 3\n")
             first, *rest = str(caught.exception).split("\n")
             self.assertRegex(first, r"^\[1\] .*" + what)
             self.assertEqual(rest, ["[3]: name must be a non-blank string"])
+        with self.assertRaises(Refused) as caught:
+            spec(f'red = "t"\n[[mutant]]\n{good}[[mutant]]\nname = 3\n')
+        self.assertRegex(str(caught.exception), r"^unknown or misplaced key red .*\n\[2\]: name must be")
         with self.refused(r"^\[2\] 'a': its name is an earlier mutant's$"):
             spec(f"[[mutant]]\n{good}[[mutant]]\n{good}")
+        with self.assertRaises(Refused) as caught:  # the first, bad for another reason, has the name too
+            spec(f"[[mutant]]\n{good.replace('"t"', '""')}[[mutant]]\n{good}")
+        self.assertRegex(str(caught.exception), r"^\[1\] 'a': red .*\n\[2\] 'a': its name is an earlier mutant's$")
 
     def test_a_file_that_is_no_spec(self) -> None:
         for source, what in (("a file s/x/y/", "not TOML"), ("", r"no \[\[mutant\]\]"), ("x = 1", "key x")):
@@ -82,8 +90,8 @@ class Spec(Case):
                 spec(source)
 
 
-class Tree(Case):
-    """A mutant in a run's tree: here a repository whose second commit changed two files."""
+class Repo(Case):
+    """A run's tree: here a repository whose second commit changed two files."""
 
     @staticmethod
     def git(repo: Path, *args: str) -> str:
@@ -94,20 +102,24 @@ class Tree(Case):
     @staticmethod
     def make(repo: Path) -> Path:
         (repo / "lib/tests").mkdir(parents=True)
-        Tree.git(repo, "init", "-q")
+        Repo.git(repo, "init", "-q")
         for text in ("old", "new"):
             (repo / "lib/code").write_text(f"{text} code\nkept\n")
             (repo / "lib/tests/case").write_text(f"{text} case\n")
             if text == "new":
                 (repo / "lib/added").write_text("added\n")
-            Tree.git(repo, "add", "-A")
-            Tree.git(repo, "commit", "-qm", text)
+            Repo.git(repo, "add", "-A")
+            Repo.git(repo, "commit", "-qm", text)
         return repo
 
     def setUp(self) -> None:
         super().setUp()
-        self.repo = Tree.make(self.dir / "repo")
+        self.repo = Repo.make(self.dir / "repo")
         self.code = self.repo / "lib/code"
+
+
+class Tree(Repo):
+    """A mutant in a run's tree."""
 
     def test_edits_apply_and_keep_the_mode(self) -> None:
         self.code.chmod(0o755)
@@ -221,6 +233,92 @@ class Tree(Case):
         self.git(self.repo, "rm", "-q", "--cached", "lib/code")
         with self.refused("it leaves the run's tree as it was"):
             mutants.apply(Mutant("m", ["t"], rev=head, paths=["lib/code"]), str(self.repo))
+
+
+class Attempt(Repo):
+    """``--check-mutants``: every mutant of a spec applied, each to a copy of one tree (ludics#2238)."""
+
+    def files(self) -> dict[str, tuple[int, bytes] | None]:
+        paths = [path for path in self.repo.rglob("*") if ".git" not in path.parts]
+        return {str(path): mutants.state(path) for path in paths if mutants.state(path)}
+
+    def attempt(self, *tables: str) -> list[str]:
+        """The names of the refused, each with its reason; the tree is as it was."""
+        before = self.files()
+        try:
+            mutants.read_spec("".join(f"[[mutant]]\n{table}\n" for table in tables).encode(), str(self.repo), str(self.repo))
+            refused: list[str] = []
+        except Refused as refusal:
+            refused = str(refusal).split("\n")
+        self.assertEqual(self.files(), before)
+        return refused
+
+    def test_every_mutant_that_does_not_apply_is_named_whichever_step_refuses_it(self) -> None:
+        def edit(name: str, old: str, more: str = "") -> str:
+            return f'name = "{name}"\nred = "t"\nfile = "lib/code"\nold = "{old}"\nnew = "x"\n{more}'
+
+        self.git(self.repo, "rm", "-q", "--cached", "lib/added")
+        self.assertEqual(
+            self.attempt(
+                edit("good", "new"),
+                edit("absent", "gone"),
+                edit("misspelled", "kept", 'test = "t"'),
+                edit("good again", "new"),
+                edit("twice", "e"),
+                'name = "same"\nred = "t"\nfrom = "HEAD"\npaths = ["lib/code"]',
+                'name = "only git sees it"\nred = "t"\nfrom = "HEAD"\npaths = ["lib/added"]',
+                'name = "old"\nred = "t"\nfrom = "HEAD^"\npaths = ["lib"]',
+            ),
+            [
+                "[2] 'absent': old text found 0 times in lib/code, not once: 'gone'",
+                "[3] 'misspelled': unknown or misplaced key test (see lib/ludics/mutants.py)",
+                "[5] 'twice': old text found 3 times in lib/code, not once: 'e'",
+                f"[6] 'same': lib/code holds nothing that differs from {self.git(self.repo, 'rev-parse', 'HEAD')[:12]}",
+                f"[7] 'only git sees it': {mutants.UNCHANGED}",
+            ],
+        )
+
+    def test_a_file_that_cannot_be_written_does_not_end_the_check(self) -> None:
+        self.code.chmod(0o444)
+        if os.access(self.code, os.W_OK):
+            self.skipTest("this user writes every file")
+        table = 'name = "{}"\nred = "t"\nfile = "{}"\nold = "{}"\nnew = "x"'
+        one, two = self.attempt(table.format("a", "lib/code", "new"), table.format("b", "lib/added", "gone"))
+        self.assertRegex(one, r"^\[1\] 'a': it cannot be read or written: .*lib/code")
+        self.assertRegex(two, r"^\[2\] 'b': old text found 0 times")
+
+    def test_a_worktree_that_names_its_repository_by_a_relative_path(self) -> None:
+        tree = self.dir / "scratch/tree"
+        self.git(self.repo, "worktree", "add", "-q", "--detach", str(tree))
+        link = tree / ".git"
+        # As worktree.useRelativePaths has it, written here since git before 2.48 does not know it.
+        link.write_text(f"gitdir: {os.path.relpath(link.read_text().split(': ')[1].strip(), tree)}\n")
+        table = '[[mutant]]\nname = "old"\nred = "t"\nfrom = "HEAD^"\npaths = ["lib"]\n'
+        self.assertEqual(len(mutants.read_spec(table.encode(), str(self.repo), str(tree))), 1)
+        self.assertEqual(self.git(tree, "status", "--porcelain"), "")
+
+    def test_no_mutant_reaches_the_next_one_or_out_of_the_tree(self) -> None:
+        # Old code that has a directory where the tree has a link out of it, and a file where it has a
+        # directory with an untracked file.
+        outside = self.dir / "outside"
+        outside.mkdir()
+        (outside / "file").write_text("theirs")
+        (self.repo / "link").mkdir()
+        (self.repo / "link/file").write_text("old")
+        (self.repo / "package").write_text("old")
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-qm", "old")
+        self.git(self.repo, "rm", "-qr", "link", "package")
+        (self.repo / "link").symlink_to(outside)
+        (self.repo / "package").mkdir()
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-qm", "new")
+        (self.repo / "package/carried").write_text("carried")
+        old = 'red = "t"\nfrom = "HEAD^"\npaths = ["link", "package"]\n'
+        edit = 'red = "t"\nfile = "package/carried"\nold = "carried"\nnew = "x"\n'
+        tables = [f'name = "{k}"\n{table}' for k, table in enumerate((old, edit, old, edit))]
+        self.assertEqual(self.attempt(*tables), [])
+        self.assertEqual((outside / "file").read_text(), "theirs")
 
 
 class Report(Case):

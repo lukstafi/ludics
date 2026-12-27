@@ -52,6 +52,8 @@ BOUNDARY:
 - A batch first runs the tree with no mutant. Before its command starts, every mutant is checked
   against that tree, and each bad mutant is named with the first thing wrong in it. That run must
   pass. A red line it printed too is never a mutant's.
+- ``--check-mutants`` (ludics#2238) reads the spec and applies its mutants in one go, each to a
+  copy of the tree, so what it names is every mutant that either step refuses.
 - A mutant is ``killed`` when its run fails and each string of ``red`` stands in some red line (a
   line ``--red`` matches) as whole words: ``test_a`` is not named by ``test_a_b``. A run that fails
   otherwise is ``MISSED``: a build error, a filter that selected no test, another test. So is a run
@@ -71,8 +73,10 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -126,6 +130,8 @@ def text(table: dict[str, object], key: str, *, lines: bool = False, empty: bool
         raise Refused(f"{key} must be a {'' if empty else 'non-blank '}string")
     if not lines and re.search(r"[\r\n]", value):
         raise Refused(f"{key} must be one line")
+    if not lines and "\0" in value:
+        raise Refused(f"{key} holds a NUL")
     return value
 
 
@@ -180,28 +186,36 @@ def mutant_of(table: dict[str, object], top: str) -> Mutant:
     return mutant
 
 
-def read_spec(source: bytes, top: str) -> list[Mutant]:
+def read_spec(source: bytes, top: str, tree: str = "") -> list[Mutant]:
+    """The spec's mutants, each bad one refused by name; given a tree, one that does not apply there too."""
     try:
         spec = cast(dict[str, object], tomllib.loads(source.decode()))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise Refused(f"not TOML: {error}") from None
-    only(spec, "mutant")
-    tables = spec.get("mutant")
-    if not isinstance(tables, list) or not tables:
-        raise Refused("it lists no [[mutant]]")
     mutants: list[Mutant] = []
     problems: list[str] = []
+    try:
+        only(spec, "mutant")
+    except Refused as refusal:
+        problems.append(str(refusal))
+    tables = spec.get("mutant")
+    if not isinstance(tables, list) or not tables:
+        raise Refused("\n".join([*problems, "it lists no [[mutant]]"]))
+    earlier: list[object] = []
     for k, table in enumerate(cast(list[object], tables), 1):
+        named = cast(dict[str, object], table).get("name") if isinstance(table, dict) else None
         try:
             if not isinstance(table, dict):
                 raise Refused("not a table")
             mutant = mutant_of(cast(dict[str, object], table), top)
-            if any(mutant.name == other.name for other in mutants):
+            if mutant.name in earlier:
                 raise Refused("its name is an earlier mutant's")
+            if tree:
+                attempt(mutant, tree)
             mutants.append(mutant)
         except Refused as refusal:
-            named = cast(dict[str, object], table).get("name") if isinstance(table, dict) else None
             problems.append(f"[{k}]{f' {named!r}' if isinstance(named, str) else ''}: {refusal}")
+        earlier.append(named)
     if problems:
         raise Refused("\n".join(problems))
     return mutants
@@ -308,6 +322,18 @@ def apply(mutant: Mutant, tree: str) -> None:
             raise Refused(f"git restore refused {' '.join(mutant.paths)}: {restore.stderr.strip()}")
     if all(state(path) == was for path, was in before.items()):
         raise Refused(UNCHANGED)
+
+
+def attempt(mutant: Mutant, tree: str) -> None:
+    """Applies the mutant to a copy of the tree: undoing one in place would have to know all that
+    ``git restore`` can displace, an untracked file or a link out of the tree included. The copy is the
+    tree's sibling, since a worktree's ``.git`` may name its repository by a relative path."""
+    try:
+        with tempfile.TemporaryDirectory(dir=Path(tree).parent) as copy:
+            shutil.copytree(tree, copy, symlinks=True, dirs_exist_ok=True)
+            apply(mutant, copy)
+    except OSError as error:
+        raise Refused(f"it cannot be read or written: {error}") from None
 
 
 def check_all(mutants: list[Mutant], tree: str) -> None:
@@ -455,7 +481,8 @@ def report(
 
 def main(argv: list[str]) -> int:
     """``spec <dir> <file> <checkout>``, ``lines <dir> <label>...``: write the plan; ``spec``
-    prints the names. ``check <dir> <tree>``, ``apply <dir> <k> <tree>``. ``report <dir> <red ERE>
+    prints the names. ``try <dir> <file> <checkout> <tree>`` writes no plan: it applies each mutant to a
+    copy of the tree, and prints how many there are. ``check <dir> <tree>``, ``apply <dir> <k> <tree>``. ``report <dir> <red ERE>
     <timeout or cap> <memory limit> <against> <heading> <status>...``, a limit of 0 being none and an empty
     ``against`` no such column. ``fit <dir> <jobs> <memory limit>`` prints how many of them fit this box's
     physical memory, in MiB. A refusal is printed on stdout, exit 3."""
@@ -467,6 +494,8 @@ def main(argv: list[str]) -> int:
                 mutants = read_spec(Path(rest[0]).read_bytes(), rest[1])
                 write_plan(mutants, directory)
                 print("\n".join(mutant.name for mutant in mutants))
+            case "try":
+                print(len(read_spec(Path(rest[0]).read_bytes(), rest[1], rest[2])))
             case "lines":
                 write_plan([Mutant(label) for label in rest], directory)
             case "check":
