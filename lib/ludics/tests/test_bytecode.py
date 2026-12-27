@@ -270,7 +270,8 @@ class Served(unittest.TestCase):
         settings = {"on": {}, "off": {"PYTHONNODEBUGRANGES": "1"}}
         without = {name: self.start(self.other, extra=extra) for name, extra in settings.items()}
         self.assertNotEqual(without["on"], without["off"])
-        for name in ("on", "off", "off", "on", "on"):
+        # Off first: Python drops the columns of a kept file as it loads one, and cannot make them.
+        for name in ("off", "on", "on", "off", "off", "on"):
             self.assertEqual(self.start(extra=settings[name]), without[name], name)
 
     def test_the_package_compiles_with_no_warning(self) -> None:
