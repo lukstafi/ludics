@@ -262,6 +262,10 @@ class SuiteMapReport(unittest.TestCase):
                 Path(tmp, "report").write_text(lines)
                 done = subprocess.run(["bash", "-c", count], env=dict(os.environ, RUNNER_TEMP=tmp), capture_output=True, text=True)
                 self.assertEqual(done.stdout.strip(), want)
+        # Between the two jobs: the count is the judge's output, and its result the reporter's.
+        self.assertIn("\n      gaps: ${{ steps.judge.outputs.gaps }}\n", text.split("\n  report:\n")[0])
+        self.assertIn("\n          RESULT: ${{ needs.judge.result }}\n", text.split("\n  report:\n")[1])
+        self.assertIn("\n          REPORT: ${{ needs.judge.outputs.report }}\n", text.split("\n  report:\n")[1])
         # The report job runs after a judge that failed, and the judge after a row that did.
         self.assertIn("\n    needs: judge\n", text)
         self.assertIn("\n    needs: trace\n", text)

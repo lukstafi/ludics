@@ -101,8 +101,9 @@ from typing import cast
 
 from ludics import cijobs, cli, fs, owed, proc, trackedfiles
 from ludics.checkprompts import suitemap as sm
-from ludics.checkprompts.bytes_view import lat
+from ludics.checkprompts.bytes_view import lat, u
 from ludics.checkprompts.tree import Report, Tree
+from ludics.shellquote import shell_quote
 
 USAGE = "usage: scripts/py -m ludics.suitetrace (run OUT [--row I/N] [--jobs K] | judge OUT)"
 KNOB = re.compile(r"(?:.*_)?TEST_.*")  # as SHIP_PR_TEST_CASES, TEST_FLEET_WORKER_WATCH
@@ -168,6 +169,11 @@ _suite_trace(@HITS@)
 '''
 
 
+def shown(path: str) -> str:
+    """A path of the tree in a printed line: one word, on that line alone."""
+    return shell_quote(u(path))
+
+
 @dataclass(frozen=True)
 class Item:
     """One run: a suite, or one section of it, by its place in SECTIONS."""
@@ -179,7 +185,13 @@ class Item:
 
     @property
     def title(self) -> str:
+        """The run's name in its trace, the same under any locale."""
         return f"{self.suite} {self.section!r}" if self.section else self.suite
+
+    @property
+    def shown(self) -> str:
+        """Its name in a printed line, as shell_quote spells a path."""
+        return shown(self.suite) + (f" {self.section!r}" if self.section else "")
 
     @property
     def stem(self) -> str:
@@ -191,7 +203,7 @@ class Item:
 
     def command(self) -> tuple[list[str], dict[str, str]]:
         if self.unit:
-            return ["scripts/py", "scripts/run-python-tests.py", "--modules", Path(self.suite).stem], {}
+            return ["scripts/py", "scripts/run-python-tests.py", "--modules", Path(u(self.suite)).stem], {}
         prefix = ["python3"] if self.suite.endswith(".py") else []
         if not self.section:
             return [*prefix, self.suite], {}
@@ -205,7 +217,7 @@ def items(tree: Tree, jobs: cijobs.Jobs) -> list[Item]:
     for suite in sorted(units | {suite for own in jobs.suites.values() for suite in own if not suite.endswith(".ps1")}):
         names = sm.sections(tree, suite)
         if isinstance(names, str):
-            cli.exit_with(2, f"cannot read the sections of {suite}: {names}")
+            cli.exit_with(2, f"cannot read the sections of {shown(suite)}: {names}")
         found += [Item(suite, name, i, tuple(names)) for i, name in enumerate(names)] if names else [Item(suite)]
     return found
 
@@ -299,7 +311,7 @@ def trace(commit: str, out: Path, item: Item) -> int:
                                       "files": was_read(clone, names)}, indent=1) + "\n", encoding="utf-8")
         for made, name in zip((log, record), outputs(item, out), strict=True):
             os.replace(made, name)
-    cli.say(f"rc={rc} {time.monotonic() - began:.0f}s {item.title}")
+    cli.say(f"rc={rc} {time.monotonic() - began:.0f}s {item.shown}")
     return rc
 
 
@@ -316,7 +328,7 @@ def run_items(chosen: list[Item], out: Path, jobs: int) -> int:
         codes = list(pool.map(partial(trace, commit, out), chosen))
     failed = [item for item, rc in zip(chosen, codes, strict=True) if rc]
     for item in failed:
-        cli.say(f"FAILED {item.title}: {outputs(item, out)[0]}")
+        cli.say(f"FAILED {item.shown}: {shell_quote(str(outputs(item, out)[0]))}")
     return 1 if failed else 0
 
 
@@ -452,9 +464,9 @@ def read_trace(item: Item, out: Path, modules: set[str]) -> Trace | str:
         if module.startswith("tests/") or module.endswith("__init__.py"):
             continue
         if module not in modules:
-            return f"its trace names {module}, which is no module of this checkout"
+            return f"its trace names {shell_quote(module)}, which is no module of this checkout"
         if not isinstance(functions, list) or not all(isinstance(one, str) for one in cast(list[object], functions)):
-            return f"its trace of {module} is no list of names"
+            return f"its trace of {shell_quote(module)} is no list of names"
         # A nested function, a lambda or a comprehension is its outermost function's.
         called[module] = {function.split(".<locals>")[0] for function in cast(list[str], functions)}
     return Trace(item, commit, rc, called, [lat(cast(str, name)) for name in files])
@@ -508,7 +520,7 @@ def gaps(runs: list[tuple[Item, Reach]], sources: Sources, mapping: sm.SuiteMap,
         for key, names in lines_reached(reached, sources, mapping):
             for job in needed - jobs.running({run[0] for run in mapping[key]}):
                 found[key, job].names |= names
-                found[key, job].titles.add(item.title)
+                found[key, job].titles.add(item.shown)
     return [f"{key}: its line misses {job}, which runs {some(gap.names)} (in {some(gap.titles)})"
             for (key, job), gap in sorted(found.items())]
 
@@ -532,7 +544,7 @@ def left_out(runs: list[tuple[Item, Reach]], sources: Sources, mapping: sm.Suite
             if not any(suite == item.suite and (not args or any(arg in item.section for arg in args))
                        for suite, *args in mapping[key]):
                 found[key].names |= names
-                found[key].titles.add(item.title)
+                found[key].titles.add(item.shown)
     return found
 
 
@@ -559,7 +571,7 @@ def not_inputs(traces: list[Trace], tree: Tree, mapping: sm.SuiteMap) -> dict[st
     selected = {path: owed.select(owed.Change(path), [], tree, mapping)[0] for path in sorted({path for _, path in unlisted})}
     for item, path in unlisted:
         if not owed.voids(item.suite, item.section, path, selected[path]):
-            found[path].add(item.title)
+            found[path].add(item.shown)
     return found
 
 
@@ -581,8 +593,8 @@ def judge(out: Path, tree: Tree) -> int:
     left = left_out(whole, sources, mapping, share, few,
                     {item.suite: owed.imported(tree.read(item.suite) or "") for item, _ in whole if item.unit})
     unlisted = not_inputs(traces, tree, mapping)
-    unknown = [f"{item.title}: {one}" for item, one in read if isinstance(one, str)]
-    unknown += [f"{one.item.title}: it exited {one.rc}, so its trace may be short" for one in traces if one.rc]
+    unknown = [f"{item.shown}: {one}" for item, one in read if isinstance(one, str)]
+    unknown += [f"{one.item.shown}: it exited {one.rc}, so its trace may be short" for one in traces if one.rc]
     for commit in sorted({one.commit for one in traces}):
         # Markdown aside, so a corrected map is judged by the trace that found it short.
         if proc.run_tool("git", ["diff", "--quiet", commit, "--", ".", ":(exclude)*.md"],
@@ -592,11 +604,11 @@ def judge(out: Path, tree: Tree) -> int:
         cli.say(line)
     for suite, count in sorted(short.items()):
         what = "of them" if suite == UNIT_MODULES else "of its sections"
-        cli.say(f"NOT REPORTED {suite}: {count} {what} not traced to a pass, so which runs the map leaves out is unknown")
+        cli.say(f"NOT REPORTED {suite if suite == UNIT_MODULES else shown(suite)}: {count} {what} not traced to a pass, so which runs the map leaves out is unknown")
     for key, gap in sorted(left.items()):
         cli.say(f"LEFT OUT {key}: {', '.join(sorted(gap.titles))} (reached by {some(gap.names)})")
     for path, titles in sorted(unlisted.items()):
-        cli.say(f"NOT AN INPUT {path}: read by {', '.join(sorted(titles))}")
+        cli.say(f"NOT AN INPUT {shown(path)}: read by {', '.join(sorted(titles))}")
     cli.say(f"{len(unlisted)} files read that owed.INPUTS gives no entry")
     cli.say(f"{sum(len(gap.titles) for gap in left.values())} runs left out by {len(left)} lines of the suite map")
     cli.say(f"{len(missed)} missing jobs in the suite map, {len(traces)} of {len(read)} runs traced")

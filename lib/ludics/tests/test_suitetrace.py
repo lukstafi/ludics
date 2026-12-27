@@ -14,8 +14,9 @@ from pathlib import Path
 from typing import cast
 from unittest.mock import patch
 
-from ludics import cijobs, cli, owed, suitetrace
+from ludics import cijobs, cli, owed, proc, suitetrace
 from ludics.checkprompts import suitemap
+from ludics.checkprompts.bytes_view import lat
 from ludics.checkprompts.registers import SKILL_SCRIPTS
 from ludics.checkprompts.tree import Tree
 
@@ -350,6 +351,22 @@ class Files(Checkout):
             self.assertEqual(self.judge()[1][1], "1 files read that owed.INPUTS gives no entry")
             self.assertEqual(self.judge()[0], 0)
         self.assertEqual(self.judge()[1][0], NO_INPUTS)  # without an entry it reads every path
+
+    def test_a_printed_name_is_one_word_of_its_line(self) -> None:
+        """A file's, and a suite's own: bash reads each back, by whichever form the locale gives it."""
+        files, suite = ["caf\u00e9.txt", "notes\nLEFT OUT extra"], "scripts/test-caf\u00e9\nLEFT OUT x.sh"
+        self.trace(ONE, {}, files=(*files,))
+        for locale in ("C", "C.UTF-8"):
+            with self.subTest(locale), patch.dict(os.environ, {"LC_ALL": locale}), patch.dict(owed.INPUTS, {ONE: ()}):
+                printed = self.judge()[1]
+                self.assertEqual([line for line in printed if line.startswith("LEFT OUT")], [])
+                named = [line for line in printed if line.startswith("NOT AN INPUT ")]
+                item = suitetrace.Item(lat(suite))
+                for texts, want in (([line.removeprefix("NOT AN INPUT ").removesuffix(f": read by {ONE}") for line in named], files),
+                                    ([item.shown], [suite])):
+                    self.assertNotIn("\n", "".join(texts))
+                    back = proc.run_tool("bash", ["-c", "printf '<%s>' " + " ".join(texts)]).stdout
+                    self.assertEqual(back, "".join(f"<{one}>" for one in want))
 
     @traced
     def test_a_read_shows_and_a_look_does_not(self) -> None:
