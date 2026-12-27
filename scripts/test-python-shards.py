@@ -893,12 +893,14 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
     def test_a_run_gives_what_its_tests_start_compiled_modules_that_an_edit_outdates(self):
         """#2276: a -B start under each kind of run reads the package's module and the standard library's
         from the run's directory, runs an edit that keeps the source's size and time, and finds the
-        directory gone afterwards. The module's import fails in the fill, which holds it to its source all the same."""
+        directory gone afterwards. The module's import fails in the fill, which holds it to its source all the same.
+        The temp directory's own path holds both modules' names, which is no hit of either."""
         with tempfile.TemporaryDirectory(prefix="python-shards-kept-") as temporary:
             root = Path(temporary).resolve()
             package = root / "lib" / "ludics"
             package.mkdir(parents=True)
-            (root / "tmp").mkdir()
+            tmp = root / "probe" / "json"
+            tmp.mkdir(parents=True)
             (root / "scripts").mkdir()
             shutil.copy(ROOT / "scripts/run-python-tests.py", root / "scripts")
             (package / "__init__.py").write_text("", encoding="utf-8")
@@ -907,11 +909,12 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                 "import json, os, subprocess, sys, unittest\nfrom pathlib import Path\n"
                 f"PROBE = Path({str(probe)!r})\n"
                 "def start():\n"
-                "    done = subprocess.run([sys.executable, '-B', '-v', '-c', 'import ludics.probe'], capture_output=True,\n"
+                "    say = 'import ludics.probe, json; print(json.dumps([[m.__spec__.cached, m.__spec__.origin] for m in (ludics.probe, json)]))'\n"
+                "    done = subprocess.run([sys.executable, '-B', '-v', '-c', say], capture_output=True,\n"
                 f"        text=True, check=True, env={{**os.environ, 'PROBED': '1', 'PYTHONPATH': {str(root / 'lib')!r}}})\n"
-                "    kept = [line for line in done.stderr.splitlines() if ' matches ' in line\n"
-                "            and line.lstrip('# ').startswith(os.environ['PYTHONPYCACHEPREFIX'])]\n"
-                "    return [done.stdout.strip(), any('probe' in k for k in kept), any(os.sep + 'json' + os.sep in k for k in kept)]\n"
+                "    said, modules = done.stdout.splitlines()\n"
+                "    return [said, *(cached.startswith(os.environ['PYTHONPYCACHEPREFIX'] + os.sep)\n"
+                "                    and f'# {cached} matches {origin}\\n' in done.stderr for cached, origin in json.loads(modules))]\n"
                 "class T(unittest.TestCase):\n    def test_seen(self):\n"
                 "        first, was = start(), PROBE.stat()\n"
                 "        PROBE.write_text(PROBE.read_text().replace('one', 'two'))\n"
@@ -924,14 +927,14 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                     done = subprocess.run(
                         [sys.executable, "-B", str(root / "scripts/run-python-tests.py"), *argv],
                         capture_output=True, text=True, check=False,
-                        env={**os.environ, "PYTHON_TEST_CUTS": "", "TMPDIR": str(root / "tmp")})
+                        env={**os.environ, "PYTHON_TEST_CUTS": "", "TMPDIR": str(tmp)})
                     self.assertEqual(done.returncode, 0, done.stderr)
                     rows = re.findall(r"^SEEN (.*)$", done.stdout + done.stderr, re.M)
                     self.assertEqual(len(rows), 1, done.stderr)
                     before, after, kept = json.loads(rows[0])
                     self.assertEqual((before, after), (["one", True, True], ["two", False, True]))
-                    self.assertEqual(Path(kept).parent, root / "tmp")
-                    self.assertEqual(os.listdir(root / "tmp"), [])
+                    self.assertEqual(Path(kept).parent, tmp)
+                    self.assertEqual(os.listdir(tmp), [])
                     self.assertEqual(list(package.rglob("__pycache__")), [])
 
     def test_a_fill_that_fails_or_stalls_leaves_a_run_without_compiled_modules(self):
@@ -939,12 +942,16 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
             lib = Path(temporary)
             (lib / "ludics").mkdir()
             (lib / "ludics" / "__init__.py").write_text("", encoding="utf-8")
-            for code, bound in (("raise SystemExit(1)", 60), ("import time; time.sleep(60)", 0.5)):
+            # No room for a .pyc by hash, where an import would still have found some for its own.
+            full = "import py_compile\ndef full(*_, **__): raise OSError(28, 'full')\npy_compile.compile = full\n"
+            real = shards.FILL_BYTECODE
+            for code, bound, used in ((real, 60, True), (full + real, 60, False), ("raise SystemExit(1)", 60, False),
+                                      ("import time; time.sleep(60)", 0.5, False)):
                 with self.subTest(code), mock.patch.object(shards, "FILL_BYTECODE", code), \
                         mock.patch.object(shards, "FILL_SECONDS", bound), mock.patch.dict(os.environ):
                     os.environ.pop("PYTHONPYCACHEPREFIX", None)
                     with shards.kept_bytecode(lib):
-                        self.assertNotIn("PYTHONPYCACHEPREFIX", os.environ)
+                        self.assertEqual("PYTHONPYCACHEPREFIX" in os.environ, used)
 
     def test_a_bad_cut_refuses_all_before_the_fill(self):
         with mock.patch.object(shards, "kept_bytecode", side_effect=AssertionError("filled")), \

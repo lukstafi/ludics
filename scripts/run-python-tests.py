@@ -545,28 +545,25 @@ FOREIGN_FORMS = {
 }
 
 
-# Run by a second interpreter, so that this one imports nothing of the package. Importing writes the
-# .pyc of the standard library's modules; the package's own are then written over by hash.
+# Run by a second interpreter, so that this one imports nothing of the package. The package's modules are
+# compiled first, by hash, so that no import writes a .pyc of one that is checked by time alone; a compile
+# that fails fails the fill. The imports are for the standard library's .pyc, which no test edits.
 FILL_BYTECODE = """\
 import importlib, py_compile, sys
 from pathlib import Path
 lib = Path(sys.argv[1])
 sys.path.insert(0, str(lib))
-for path in sorted((lib / "ludics").rglob("*.py")):
+paths = [path for path in sorted((lib / "ludics").rglob("*.py")) if "tests" not in path.relative_to(lib).parts]
+for path in paths:
+    py_compile.compile(str(path), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+for path in paths:
     parts = path.relative_to(lib).with_suffix("").parts
-    if "tests" in parts:
+    if parts[-1] == "__main__":
         continue
-    # Apart from the import, which leaves a .pyc checked by time alone even when the module's body fails.
-    # What fails in either is for the module's own tests to report.
     try:
-        if parts[-1] != "__main__":
-            importlib.import_module(".".join(parts[:-1] if parts[-1] == "__init__" else parts))
+        importlib.import_module(".".join(parts[:-1] if parts[-1] == "__init__" else parts))
     except Exception:
-        pass
-    try:
-        py_compile.compile(str(path), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
-    except Exception:
-        pass
+        pass  # for the module's own tests to report
 """
 
 

@@ -5,17 +5,22 @@ the first call for ``make`` and gives each call a copy of its own, so no case se
 
 WHAT A COPY CORRECTS (closed), so that it reads as repositories made in place would: the directory's
 own path in each repository's ``config`` (a remote's URL), and each index, which names its files by inode.
+Git writes a path of ``PLAIN`` characters into ``config`` as it is; where either directory's has any other,
+the case has repositories made in its own directory instead.
 Nothing else that holds a path is looked for, so ``make`` leaves no linked worktree. The hooks git installs
 as samples are left out. Every copy has the commits of the first, with their dates.
 """
 
 import glob
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable
 from typing import Any
+
+PLAIN = re.compile(r"[\w ./:@%+=,~-]+", re.ASCII)
 
 # Each held directory goes with the interpreter, as ludics.tests' own state does.
 _MADE: dict[Callable[[str], Any], tuple["tempfile.TemporaryDirectory[str]", list[str], Any]] = {}
@@ -39,10 +44,13 @@ def copied[T](make: Callable[[str], T], into: str) -> T:
     """A copy, in the directory ``into``, of what ``make`` made in the directory it was given, and what it
     returned (the same object each time, which no case may change). ``make`` is a function of a module, the
     key of what is held."""
+    into = os.path.realpath(into)
+    if not PLAIN.fullmatch(os.path.realpath(tempfile.gettempdir()) + into):
+        return make(into)
     if make not in _MADE:
         _MADE[make] = _first(make)
     held, repositories, said = _MADE[make]
-    top, into = os.path.realpath(held.name), os.path.realpath(into)
+    top = os.path.realpath(held.name)
     shutil.copytree(top, into, symlinks=True, dirs_exist_ok=True)
     for repository in (os.path.join(into, path) for path in repositories):
         config = os.path.join(repository, "config")

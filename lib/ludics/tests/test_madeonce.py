@@ -4,6 +4,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
@@ -33,6 +34,7 @@ def pair(top: str) -> str:
 
 class Copied(unittest.TestCase):
     def test_each_copy_is_its_own_and_reads_as_made_in_place(self) -> None:
+        MADE.clear()
         for case in ("the first", "the second"):
             with self.subTest(case), tempfile.TemporaryDirectory(prefix="ludics made ") as into:
                 sha = copied(pair, into)
@@ -45,6 +47,24 @@ class Copied(unittest.TestCase):
                 git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
                 self.assertNotEqual(git(origin, "rev-parse", "main"), sha)
         self.assertEqual(len(MADE), 1)
+
+    def test_a_path_git_escapes_leaves_no_case_with_anothers_remote(self) -> None:
+        for name in ('a"quote', "a\\backslash", "a;semicolon", "a#hash"):
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="ludics-made-") as scratch:
+                odd = os.path.join(scratch, name)
+                os.mkdir(odd)
+                # The key is a new function each time, so that what is held would be held in this TMPDIR.
+                def make(top: str) -> str:
+                    return pair(top)
+                with mock.patch.object(tempfile, "tempdir", odd):
+                    first, second = tempfile.mkdtemp(), tempfile.mkdtemp()
+                    shas = [copied(make, into) for into in (first, second)]
+                work = os.path.join(first, "work")
+                self.assertEqual(git(work, "remote", "get-url", "origin"), os.path.join(os.path.realpath(first), "origin.git"))
+                git(work, "commit", "-q", "--allow-empty", "-m", "the case's own")
+                git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+                self.assertNotEqual(git(os.path.join(first, "origin.git"), "rev-parse", "main"), shas[0])
+                self.assertEqual(git(os.path.join(second, "origin.git"), "rev-parse", "main"), shas[1])
 
 
 if __name__ == "__main__":
