@@ -14,6 +14,22 @@ Positive push filters (#1859), closed list for ``push_paths`` only:
 * An unrecognised mapping gives no proof. An unsupported list raises UnsupportedPaths.
   Dropping even one unsupported pattern could turn a match into a proof of absence.
 
+paths-ignore filters (#2234), closed list for ``workflow_filter``:
+* on: (or "on":) at column 0, the event a direct child of it and the filter a direct child of the
+  event. The first child sets its level's column. Every key met at either level is plain (_IDENT),
+  a sibling of the filter also quoted; and the three on the way to the list hold nothing on their
+  own line but, for on: and the event, a comment. Deeper lines are another key's value, a description's text included, and are skipped,
+  as are the dashes of a sibling filter's list at that filter's own column.
+* The filter is a one-line flow list, or a block list whose dashes share one column, which may be
+  the filter key's own. Items are single/double quoted, or plain ones that start with no YAML
+  indicator (_INDICATOR: an unquoted leading star is an alias, not a glob, and & an anchor); any
+  other item refuses the whole filter. ``glob_ere`` says which patterns are read.
+* Anything else is None, no proof: whole-list anchors and aliases, merge keys, a quoted event or
+  filter, flow mappings. A valid file may be refused, an alias among its items included, and
+  ``checks``/``merge`` then hold its run-less head past the run-creation grace too, never ABSENT
+  (decided in #2234): a pattern not known may be a negation, so the others prove nothing. Valid mappings are assumed: a repeated key is not looked for, nor a quoted
+  scalar whose continuation is indented less than YAML allows.
+
 Two narrow state machines over a workflow file's text, and the path-filter translation:
 
   workflow_filter  ``WORKFLOW_YAML_FILTER``: the aligned items of ``on: <want>: <seq>``
@@ -35,6 +51,9 @@ from dataclasses import dataclass
 
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 _IDENT_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*[ ]*:")
+_SIBLING_KEY = re.compile(r"""(["']?)""" + _IDENT.pattern + r"""\1[ ]*:""")
+# What a plain item cannot start with, or starts another node by.
+_INDICATOR = re.compile(r"""[&*!|>%@`{}\[\]#]|[-?:](?: |$)""")
 _ON_KEY = re.compile(r'(on|"on")[ ]*:')
 _FLOW = re.compile(r"\[.*\]")
 
@@ -99,6 +118,10 @@ def _no_value(rest: str) -> bool:
     return rest == "" or rest.startswith("#")
 
 
+def _is_item(line: _Line) -> bool:
+    return line.key == "-" or line.key.startswith("- ")
+
+
 def _item_column(line: _Line, column: int) -> int | None:
     """The column every item of one block list shares (``column`` is -1 before the first item),
     or None for a line elsewhere: YAML folds a deeper dash into the plain or quoted item above
@@ -108,19 +131,21 @@ def _item_column(line: _Line, column: int) -> int | None:
 
 def workflow_filter(text: str, want: str, seq: str) -> list[str] | None:
     """The items of ``on: <want>: <seq>`` in a workflow file, or None when they cannot be
-    established (the file does not parse this narrowly, or the key is not there). ``want`` and
-    ``seq`` are matched as the awk program matched them: as regular expressions anchored at the
-    key's start."""
+    established (the file is not in the module header's closed list, or the key is not there).
+    ``want`` and ``seq`` are matched as the awk program matched them: as regular expressions
+    anchored at the key's start."""
     want_re = re.compile("^" + want + "[ ]*:")
     seq_re = re.compile("^" + seq + "[ ]*:")
     pats: list[str] = []
     state = 0
     on_ind = push_ind = seq_ind = 0
-    item_ind = -1
+    ev_ind = kw_ind = item_ind = -1
     ok = False
     bad = False
 
     def emit(item: str) -> bool:
+        if _INDICATOR.match(item.strip(" ")):
+            return False
         item = _unquote(item)
         if item == "":
             return False
@@ -142,6 +167,13 @@ def workflow_filter(text: str, want: str, seq: str) -> list[str] | None:
             if ln.ind <= on_ind:
                 bad = True
                 break
+            if ev_ind < 0:
+                ev_ind = ln.ind
+            if ln.ind > ev_ind:
+                continue
+            if ln.ind < ev_ind or not _IDENT_KEY.match(ln.key):
+                bad = True
+                break
             if want_re.search(ln.key):
                 if not _no_value(ln.rest):
                     bad = True
@@ -150,6 +182,14 @@ def workflow_filter(text: str, want: str, seq: str) -> list[str] | None:
             continue
         if state == 2:
             if ln.ind <= push_ind:
+                bad = True
+                break
+            # A list may stand at its own key's column: the dashes there are the sibling's above.
+            if kw_ind >= 0 and (ln.ind > kw_ind or ln.ind == kw_ind and _is_item(ln)):
+                continue
+            if kw_ind < 0:
+                kw_ind = ln.ind
+            if ln.ind < kw_ind or not _SIBLING_KEY.match(ln.key):
                 bad = True
                 break
             if seq_re.search(ln.key):
@@ -168,7 +208,7 @@ def workflow_filter(text: str, want: str, seq: str) -> list[str] | None:
                 break
             continue
         # state 3: the block sequence's items
-        if ln.key == "-" or ln.key.startswith("- "):
+        if _is_item(ln):
             column = _item_column(ln, item_ind)
             if column is None or not emit(ln.key[1:]):
                 bad = True

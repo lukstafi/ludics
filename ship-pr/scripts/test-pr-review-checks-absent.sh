@@ -956,6 +956,62 @@ test_a_push_after_a_bare_carriage_return_keeps_the_head_waiting() {
   assert_contains "$GATE_OUTPUT" ": ABSENT" "and settles"
 }
 
+# Text that only looks like the filter explains nothing: a filter spelled in an input's description
+# beside an unrestricted pull_request, and an alias, whose pattern is written elsewhere (#2234).
+test_text_that_is_no_paths_ignore_keeps_the_head_waiting() {
+  local on
+  for on in '  workflow_call:
+    inputs:
+      note:
+        description: |
+          pull_request:
+            paths-ignore: ["docs/**", "**.md"]
+        type: string
+  pull_request:' '  pull_request:
+    paths-ignore: ["docs/**", *md]'; do
+    reset_fixture
+    PUSH_AGE=5
+    WORKFLOW_YAML="name: ci
+on:
+$on
+jobs:
+  build:
+    runs-on: ubuntu-latest
+"
+    run_gate
+    assert_eq "$GATE_RC" 4 "the pull_request run may be coming ($GATE_OUTPUT)"
+    assert_contains "$GATE_OUTPUT" "creation grace" "the grace is what answers"
+    assert_not_contains "$GATE_OUTPUT" ": ABSENT" "and no absence is claimed"
+  done
+}
+
+# Past the grace a head no run came for is ABSENT only on the recognition's word (ludics#1658), so a
+# valid spelling it stops reading would hold that head for good. Quoted siblings and a list at its
+# key's own column are read. An alias is not, whatever covers this change: the pattern it names may be
+# a negation, which would bring the run back (#2234).
+test_a_valid_paths_ignore_still_settles_past_the_grace() {
+  local want filter
+  while IFS='|' read -r want filter; do
+    reset_fixture
+    PUSH_AGE=1800
+    PR_UPDATED_AGE=1800
+    WORKFLOW_YAML="name: &md README.md
+on:
+  pull_request:
+$(printf '%b' "$filter")
+jobs:
+  build:
+    runs-on: ubuntu-latest
+"
+    run_gate
+    assert_eq "$GATE_RC" "$want" "$filter ($GATE_OUTPUT)"
+  done <<'EOF'
+0|    "branches": [main]\n    paths-ignore: ["docs/**"]
+0|    branches:\n    - main\n    paths-ignore:\n    - docs/**
+4|    paths-ignore: ["docs/**", *md]
+EOF
+}
+
 # YAML folds a deeper dash into the item above it, so this filter ignores one path named
 # "release - notes.md" and a change to notes.md is a run that is coming (#1930).
 test_a_folded_paths_ignore_item_keeps_the_head_waiting() {
@@ -1471,7 +1527,7 @@ test_green_over_finished_runs_is_green() {
   PUSH_AGE=5
   PR_UPDATED_AGE=5
   CHECK_RUNS_SEQ=("$(check_runs_json '[{"name":"ci","conclusion":"success","html_url":"u"}]')")
-  RUNS_SEQ=("$(runs_json '[{"name":"ci","status":"completed","conclusion":"success"}]')")
+  RUNS_SEQ=("$(runs_json '[{"name":"ci","event":"pull_request","status":"completed","conclusion":"success"}]')")
   run_gate
   assert_eq "$GATE_RC" 0 "green checks over a finished run list are green"
   assert_contains "$GATE_OUTPUT" "green — 1 build checks passed" "green should headline green"
@@ -1509,6 +1565,34 @@ test_green_over_a_dispatch_alone_waits_for_the_pr_s_own_run() {
   PR_UPDATED_AGE=1800
   run_merge
   assert_eq "$MERGE_RC" 0 "past the grace the dispatch judges the head, as it did ($MERGE_OUTPUT)"
+}
+
+# ludics#2234: a commit pushed to an integration branch has a finished push run before it is a PR's
+# head, and so has a branch pushed before its PR was opened. Neither says anything of the PR's own run.
+test_a_push_run_alone_waits_for_the_pr_s_own_run() {
+  local push='{"name":"ci","event":"push","head_branch":"v2","status":"completed","conclusion":"success"}'
+  local own='{"id":300,"name":"ci","event":"pull_request","status":"completed","conclusion":"failure"}'
+  local branch
+  for branch in v2 "$HEAD_REF"; do
+    by_hand_fixture
+    RUNS_SEQ=("$(runs_json "[${push/v2/$branch}]")")
+    PUSH_AGE=1800 # opened just now over an older push
+    run_gate
+    assert_eq "$GATE_RC" 4 "a push to $branch inside the grace is no verdict ($GATE_OUTPUT)"
+    assert_contains "$GATE_OUTPUT" "none of the 1 judged workflow run(s) for this head was started by a pull request event" \
+      "and says so"
+  done
+  by_hand_fixture
+  RUNS_SEQ=("$(runs_json "[$push]")" "$(runs_json "[$push,$own]")")
+  run_merge --wait=30
+  assert_eq "$MERGE_RC" 1 "the PR's own run, once there, is what judges the head ($MERGE_OUTPUT)"
+  assert_eq "$MERGE_CALLS" "" "and its red merges nothing"
+  by_hand_fixture
+  RUNS_SEQ=("$(runs_json "[$push]")")
+  PUSH_AGE=1800
+  PR_UPDATED_AGE=1800
+  run_merge
+  assert_eq "$MERGE_RC" 0 "past the grace it judges the head, as it did ($MERGE_OUTPUT)"
 }
 
 # What the hand-started run concluded says nothing of a check another run has yet to bring.
@@ -2988,6 +3072,8 @@ tests=(
   test_a_source_file_in_the_range_keeps_the_head_waiting
   test_an_unreadable_workflow_file_keeps_the_head_waiting
   test_a_push_after_a_bare_carriage_return_keeps_the_head_waiting
+  test_text_that_is_no_paths_ignore_keeps_the_head_waiting
+  test_a_valid_paths_ignore_still_settles_past_the_grace
   test_a_folded_paths_ignore_item_keeps_the_head_waiting
   test_an_unreadable_workflow_list_keeps_the_head_waiting
   test_a_head_without_a_base_sha_is_never_recognized
@@ -3020,6 +3106,7 @@ tests=(
   test_an_unread_push_still_holds_on_the_pr_clock
   test_green_over_finished_runs_is_green
   test_green_over_a_dispatch_alone_waits_for_the_pr_s_own_run
+  test_a_push_run_alone_waits_for_the_pr_s_own_run
   test_a_selection_waits_past_a_finished_dispatch_for_the_pr_s_own_run
   test_green_over_a_queued_sibling_is_not_green
   test_checkless_red_run_is_red
