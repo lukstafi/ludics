@@ -40,9 +40,9 @@ def reads_show() -> bool:
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp, "file")
         path.write_text("x", encoding="utf-8")
-        os.utime(path, (suitetrace.OLD, suitetrace.OLD))
+        os.utime(path, (1, 1))
         path.read_bytes()
-        return path.stat().st_atime != suitetrace.OLD
+        return path.stat().st_atime != 1
 
 
 # A volume mounted noatime runs no trace. CI's must, so there a case is never skipped.
