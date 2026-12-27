@@ -674,8 +674,8 @@ out=$(cat "$TMP/late.out")
 #
 # midrun NAME [plain]: a run of a copy of preflight.sh whose first step rewrites that copy, once,
 # through its inode. The rewrite puts a comment of exactly the length that moves `passed=0` to the
-# offset where a shell with no brace group comes back after its steps, so that shell prints the
-# results again; `plain` strips the group, and is the control. test-check-parse-guards.sh rewrites
+# offset where a shell with no brace group comes back after its steps, so that shell runs them all
+# again; `plain` strips the group, and is the control. test-check-parse-guards.sh rewrites
 # the script under --help; this is a run with steps.
 midrun() {
   local copy="$TMP/$1/scripts/preflight.sh" shift_by
@@ -689,15 +689,17 @@ midrun() {
   chmod +x "$copy" "$T/scripts/check-jq-shapes.sh"
   midrun_out=$("$copy" --root "$T" jq-shapes modes 2>&1)
   midrun_rc=$?
-  midrun_sets=$(grep -c '^preflight: 1 passed, 1 failed, 0 skipped$' <<<"$midrun_out")
+  midrun_sets=$(grep -c '^preflight: jq-shapes: PASS$' <<<"$midrun_out")
 }
 midrun midrun_group
-[ ! -e "$T/rewritten" ] && [ "$midrun_rc" -eq 1 ] && [ "$midrun_sets" -eq 1 ] \
+# The rewrite is spent, so this run of the same copy is the one with no edit in it.
+midrun_want=$("$T/scripts/preflight.sh" --root "$T" jq-shapes modes 2>&1)
+[ ! -e "$T/rewritten" ] && [ "$midrun_rc" -eq 1 ] && [ "$midrun_sets" -eq 1 ] && [ "$midrun_out" = "$midrun_want" ] \
   && ok "rewritten in place during a run, the script prints one set of results and exits as they say" \
   || ko "a rewrite during a run: exit $midrun_rc, $midrun_sets set(s) of results -- $midrun_out"
 midrun midrun_plain plain
 [ ! -e "$T/rewritten" ] && [ "$midrun_sets" -gt 1 ] \
-  && ok "...while without the group the same rewrite prints them again" \
+  && ok "...while without the group the same rewrite runs the steps again" \
   || ko "negative control: without the group, exit $midrun_rc, $midrun_sets set(s) -- $midrun_out"
 # Under --jobs 2 the third step starts after the rewrite, which leaves a script that fails.
 tree midrun_jobs
