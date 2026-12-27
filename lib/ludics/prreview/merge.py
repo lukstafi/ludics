@@ -16,7 +16,8 @@ review round:
   mergebuild.py's ``clone_preflight``) and conflict preflight (ludics-lite#729,
   ``conflict_preflight``), the gate (with the override's waiver), the branch tip again after a
   --wait that did not end green, the close-out refusals, the merge-build config, where there is one
-  the review checkpoint's hold (#2246, ``checkpoint_preflight``), the merge lease where
+  the open review threads, the review checkpoint's hold and the evidence the PR owes, a first time
+  (#2246, #2271, ``holds_preflight``), the merge lease where
   the repository's merges take turns (#1921), the base drift, the build of
   the would-be merge commit where the repository asks for one (mergebuild.py, #611), then the
   merge lease where the config itself names it; then before
@@ -1438,13 +1439,36 @@ class Merge:
         self.post_override("--over-checkpoint", "OVER-CHECKPOINT", body)
         self.over_checkpoint_posted = hold
 
-    def checkpoint_preflight(self) -> None:
-        """``checkpoint_gate`` ahead of the wait for a turn and the merge build (#2246), so a head already
-        held pays for neither. Only a repository with a merge-build config can make it pay. Not under
-        --over-checkpoint, which no hold stops: its post belongs to the read the merge call goes on,
-        and a build that then fails must leave no "Merging at head ..." on the PR."""
-        if self.build_config is not None and not self.opts.over_checkpoint:
-            self.checkpoint_gate(read_comments(self.session, self.repo, self.num))
+    def holds_preflight(self) -> None:
+        """The holds only an answer on the PR releases, in ``pre_merge_reads``' order, ahead of the wait for a
+        turn and the merge build (#2246, #2271), so a PR already held pays for neither. Only a repository
+        with a merge-build config can make it pay. Whether THIS merge builds is known only from the drift,
+        which is read inside the turn, so one that then builds nothing has made these reads twice."""
+        if self.build_config is None:
+            return
+        self.refuse_early(lambda: merge_threads_gate(self.session, self.repo, self.num, self.config.threads_page_cap))
+        self.refuse_early(self.comment_holds_preflight)
+
+    def comment_holds_preflight(self) -> None:
+        """Under --over-checkpoint the checkpoint is not judged here: no hold of it stops that merge, and
+        its post belongs to the read the merge call goes on, since a build that then fails must leave no
+        "Merging at head ..." on the PR. No option goes over the evidence, so that is judged."""
+        comments = read_comments(self.session, self.repo, self.num)
+        if not self.opts.over_checkpoint:
+            self.checkpoint_gate(comments)
+        self.evidence_gate(comments)
+
+    def refuse_early(self, gate: Callable[[], None]) -> None:
+        """``gate``, except that a read it could not make (exit 3) decides nothing: ``pre_merge_reads``
+        makes it again, and a failure over by then must not have stopped the merge."""
+        try:
+            gate()
+        except cli.Exit as refusal:
+            if refusal.rc != 3:
+                raise
+            why = refusal.message.removeprefix(f"NOT merging {self.repo}#{self.num}: ")
+            warn(f"EARLY READ of {self.repo}#{self.num}'s holds failed, so nothing is decided on it; it is made again"
+                 f" before the merge call. It said: {why}")
 
     def evidence_owed(self) -> dict[str, str]:
         """What THE EVIDENCE LIST (mergebuild.py) owes the gated head, read at every attempt: the head is
@@ -2079,7 +2103,7 @@ class Merge:
         ceiling = self.ceiling()
         # Read here, this copy (or a turn's later one) is also what a landing runs (AFTER THE LANDING).
         config = self.build_config = self.read_build_config()
-        self.checkpoint_preflight()
+        self.holds_preflight()
         try:
             if config is not None and not config.fleet_lease and read_turns(
                 self.session, self.repo, self.config.limits.contents_dir_cap

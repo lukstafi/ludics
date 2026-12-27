@@ -78,6 +78,52 @@ class Holds(MergeCase):
         self.assertNotEqual(over.returncode, 0, "no clone here to build in: " + over.stdout + over.stderr)
         self.assertEqual([c for c in self.calls() if c[:3] == ["api", "-X", "POST"]], [])
 
+    def test_an_open_thread_or_owed_evidence_refuses_before_the_base_and_the_build(self) -> None:
+        """ludics#2271: with a merge-build config, both end on the read before the build, in the words of the
+        read before the call, and no --over-checkpoint skips them."""
+        hexed: list[Route] = [(w if isinstance(w, When) else [n.replace("headsha", H) for n in w], rc, out.replace("headsha", H), err)
+                              for w, rc, out, err in GREEN]
+        node = {"id": "T1", "isResolved": False, "path": "a.ml", "comments": {"nodes": [{"databaseId": 41, "author": {"login": "codex"}}]}}
+        thread: Route = (["reviewThreads"], 0, json.dumps({"totalCount": 1, "pageInfo": {"hasNextPage": False, "endCursor": None},
+                                                           "nodes": [node]}) + "\n", "")
+        finding: Route = (["issues/7/comments?per_page=100"], 0,
+                          json.dumps([{"html_url": "u", "body": f"{evidence.PREFIX} finding cmp head={H} run=rog:/c"}]) + "\n", "")
+        config: Route = (["contents/.github/ship-pr-merge-build"], 0, "command touch built\ntrigger always\n", "")
+        entry = self.entries()[0]
+        for hold, said in ((thread, "1 review thread(s) still UNRESOLVED"), (finding, "`cmp` ended with a finding nobody has answered")):
+            self.route([hold, *hexed])
+            plain = self.run_cmd(entry, "merge", "o/r#7")
+            for args in ((), ("--over-checkpoint", "the maintainer cleared it")):
+                with self.subTest(said=said, args=args):
+                    self.route([config, hold, *hexed])
+                    held = self.run_cmd(entry, "merge", "o/r#7", *args)
+                    self.assertEqual((held.returncode, held.stderr.splitlines()[-1]), (1, plain.stderr.splitlines()[-1]))
+                    self.assertIn(said, held.stderr)
+                    self.assertFalse(any("compare/" in " ".join(c) for c in self.calls()), "the base's drift is not read")
+                    self.assertEqual([c for c in self.calls() if c[:3] == ["api", "-X", "POST"]], [])
+
+    def test_a_hold_read_that_fails_early_decides_nothing(self) -> None:
+        """ludics#2271: each early read's one failure is noted and the later read merges; with no config the
+        same failure is the read before the call, and refuses."""
+        for needle in ("reviewThreads", "issues/7/comments", "pulls/7/files"):
+            config = "requires-grammar 6\ncommand true\ninput none.c\nevidence gpu run it\nevidence-input gpu sched/*\n"
+            for listed, rc in ((True, 0), (False, 3)):
+                if needle == "pulls/7/files" and not listed:
+                    continue  # read for the config's list alone
+                with self.subTest(needle=needle, listed=listed):
+                    routes: list[Route] = [(["contents/.github/ship-pr-merge-build"], 0, config, "")] if listed else []
+                    self.route([*routes, *GREEN, *self._pr_routes("doc/a.md")])
+                    failed = os.path.join(self.dir, f"failed-{needle.replace('/', '-')}-{listed}")
+                    self.before_gh(f"if {needle!r} in ' '.join(sys.argv) and not os.path.exists({failed!r}):\n"
+                                   f"    open({failed!r}, 'w').close()\n"
+                                   "    sys.stderr.write('gh: HTTP 503\\n')\n    sys.exit(1)\n")
+                    done = self.run_cmd(self.entries()[0], "merge", "o/r#7")
+                    os.replace(os.path.join(self.dir, "gh-plain"), os.path.join(self.dir, "gh"))
+                    self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
+                    self.assertTrue(os.path.exists(failed), "the read was made")
+                    self.assertEqual(done.stderr.count("EARLY READ of o/r#7's holds failed"), 1 if listed else 0, done.stderr)
+                    self.assertEqual("NOT merging" in done.stderr, not listed)
+
     def test_measurement_checkpoint_holds_moved_head_and_override_clears(self) -> None:
         hexed: list[Route] = [(w if isinstance(w, When) else [n.replace("headsha", H) for n in w], rc, out.replace("headsha", H), err)
                               for w, rc, out, err in GREEN]
