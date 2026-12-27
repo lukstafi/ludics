@@ -31,7 +31,8 @@ each state's meaning in brief and what to do on it):
   head's 👍 that lands after the push, with no such record, reads as this head's.
 - A no-findings verdict comment from the reviewer ("Didn't find any major issues") stamped with
   the head (its ``Reviewed commit:`` footer) approves the head without a 👍 or a Completed row, and
-  not over a record of unresolved findings on it either: it can be an earlier round's on that head.
+  not over a record of unresolved findings on it either, nor over a review of it since (ludics#2232):
+  it can be an earlier round's on that head.
 - The app does not always put the 👍 up (ludics-lite#439), so a clean round is also read off the
   summary's newest Code Review row in exactly the ``✅ **Completed**`` shape, naming the head,
   newer than the 👀, with the reviewer silent since that 👀 (a findings round submits its review
@@ -81,7 +82,8 @@ each state's meaning in brief and what to do on it):
 - A run the app started and could not finish (ludics-lite#453): the newest row "⚠️ **Failed**" on
   the head, with no review and no 👍 for it, read fail-closed (only that row shape, only on the
   head, no 👍 on the PR but one from before the head arrived, nothing from the reviewer inside the
-  run, no request since the row). Once a
+  run, no request since the row; a review or a comment naming another commit, from before the head
+  arrived, is not inside it, ludics#2232). Once a
   request stands on the head, a second Failed row reads ``reviewer's run FAILED AGAIN``. A
   ``✅ **Completed**`` row whose Commit cell is "—" (state record ``commit_sha`` null,
   ocannl-staging#1347, ludics-lite#787) is the same run: it counts only when newer than the head's
@@ -344,7 +346,7 @@ def _not_an_approval(ctx: Ctx, head: Head, plus_at: str) -> str:
 
 
 def _before_arrival(at: str, floor: str) -> bool:
-    """Is the reviewer's word at ``at`` (a 👍, or a review of another commit) an earlier head's: from
+    """Is the reviewer's word at ``at`` (a 👍, or one about another commit) an earlier head's: from
     a second before ``floor``, the head's arrival as ``_request_floor`` reads it? A time that does not
     read, or an empty floor, is no proof of it."""
     return is_stamp(at) and to_second(at) < floor
@@ -879,9 +881,9 @@ def status_state(ctx: Ctx, pr: str) -> State:
         return unknown(mstate, "the reviews feed did not parse")
 
     try:
-        com_at = jstr(alt(jmax([
-            idx(c, "created_at") for c in comments if login_is(c, rev) and not _is_summary(c)
-        ]), ""))
+        said = [c for c in comments if login_is(c, rev) and not _is_summary(c)]
+        com_at = jstr(alt(jmax([idx(c, "created_at") for c in said]), ""))
+        commented = [(jstr(alt(idx(c, "created_at"), "")), _stamps(c)) for c in said]
     except JqError:
         return unknown(mstate, "the comments feed did not parse")
 
@@ -961,15 +963,23 @@ def status_state(ctx: Ctx, pr: str) -> State:
 
     # A verdict names the commit and not the round: one from before a rerun that found something
     # stays in the feed, so the record outranks it as it does the 👍 (ludics#2193), here and in the
-    # verdict arm below.
+    # verdict arm below. So does the rerun's own review, whose findings may stand only in its body
+    # (ludics#2232); in the verdict's own second the two have no order, and the verdict proves nothing.
     try:
-        recorded = _unresolved_recorded(comments, rev, head_sha)
+        against = _unresolved_recorded(comments, rev, head_sha)
     except JqError:
         return unknown(mstate, "the summary's review-state record did not parse")
-    if recorded and verd_sha and head_sha.startswith(verd_sha):
-        note = f"the no-findings verdict at {verd_at} is no approval, since {recorded}"
-        stale_note = f"{stale_note}; {note}" if stale_note else note
-        verd_at, verd_sha = "", ""
+    if verd_sha and head_sha.startswith(verd_sha):
+        try:
+            rev_head_at = _review_of_head_at(reviews, rev, head_sha)
+        except JqError:
+            return unknown(mstate, "the reviews feed did not parse for the verdict's head")
+        if not against and rev_head_at and rev_head_at >= verd_at:
+            against = f"{rev} reviewed head {_short(head_sha)} at {rev_head_at}"
+        if against:
+            note = f"the no-findings verdict at {verd_at} is no approval, since {against}"
+            stale_note = f"{stale_note}; {note}" if stale_note else note
+            verd_at, verd_sha = "", ""
 
     if verd_sha and head_sha and (not eyes_at or verd_at > eyes_at) and head_sha.startswith(verd_sha):
         return State(
@@ -1051,10 +1061,14 @@ def status_state(ctx: Ctx, pr: str) -> State:
             if eyes_at:
                 # An earlier head's 👍 is no word inside this head's run (ludics#2174); one that may
                 # be this head's ends the reading below, whatever the 👀. Nor is a review of another
-                # commit from before this head arrived (ludics#2193).
+                # commit from before this head arrived (ludics#2193), or a comment whose every stamp
+                # names one (ludics#2232); a comment with no stamp may be about this head.
                 floor = _request_floor(ctx, head)
-                spoke = newest(com_at, *(
+                spoke = newest(*(
                     at for at, sha in reviewed if sha == head_sha or not _before_arrival(at, floor)
+                ), *(
+                    at for at, shas in commented
+                    if not shas or any(map(head_sha.startswith, shas)) or not _before_arrival(at, floor)
                 ))
                 if not (not spoke or spoke < eyes_at):
                     ended = ""
@@ -1525,6 +1539,11 @@ def _request_record(ctx: Ctx, asked: list[Json], head: Head) -> NudgeRead:
             standing or "-",
         )
     return NudgeClear(head.sha)
+
+
+def _stamps(c: Json) -> list[str]:
+    """Every commit a comment is stamped with, in its order."""
+    return [jstr(stamp["s"]) for stamp in capture_all(body_of(c), REVIEWED_COMMIT_RE)]
 
 
 def _first_stamp(c: Json) -> str:
