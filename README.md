@@ -494,7 +494,7 @@ plus the `--command` form to pass a literal `--` or a helper option name verbati
   `scripts/run-against-base.sh --jobs 4 --mutants <spec>.toml <suite-path> [suite args...]`. It goes
   before the suite path (or before the command form's `--`): after the path it is the suite's own
   word. The count is lowered, and the batch says so, to what fits the box's memory at the limit of
-  each mutant, so a suite that needs little takes a lower `RUN_AGAINST_BASE_MEMORY` to go wider.
+  each mutant, and the batch refused where not one fits, so a suite that needs little takes a lower `RUN_AGAINST_BASE_MEMORY` to go wider.
 
 In the run's tree the copies come first, then the reverts, then the mutations, whatever the
 flags' order. A plain base run warns when every file the branch changes is carried into it (#501):

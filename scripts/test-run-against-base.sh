@@ -101,8 +101,9 @@
 #   - a table's heading calls a tree git only warned about unreadable, not clean (#2108);
 #   - --jobs <n> gives the report and exit status of a batch without it, from at most <n> runs at once,
 #     each one's output whole, and a table whose rows name the commit; the count is lowered to what
-#     fits the box's memory, a bad one, or one with no memory limit or no --mutants, exits 125, and
-#     after a suite path it is the suite's word; TERM and INT end every run then going (#2183);
+#     fits the box's memory; a bad one, one of which not even one fits, or one with no memory limit or
+#     no --mutants, exits 125; after a suite path it is the suite's word, and an exported JOBS is the
+#     suite's too; TERM and INT end every run then going (#2183);
 #   - this suite runs the sections it is given and refuses a name that matches none, reads nothing a
 #     BASH_ENV file prints, and ends the helpers it runs when it is stopped itself (#2183).
 #
@@ -217,14 +218,15 @@ suite_foot() {
 # no helper in a process group of its own, and none at all when it is sent to the suite alone (#2183).
 # Each gets TERM, on which a helper stops its suite and removes its tree, then KILL past the 45 s that
 # the cases give a helper for that. BOUNDARY: the descendants of this shell, as ps shows them then; a
-# process whose parent has exited is seen no more: the case that makes one ends it, and a helper in the
-# suite's own group whose $(...) died of a signal to that group had the signal too. Bash 3.2 comes here
-# only once such a $(...) has ended, and its helper with it.
+# process whose parent has exited is seen no more. The one that test-escape.sh makes is known by
+# $TMP/escape.pid, which stands for as long as that one may run; and a helper in the suite's own group
+# whose $(...) died of a signal to that group had the signal too. Bash 3.2 comes here only once such a
+# $(...) has ended, and its helper with it.
 stop_started() {
   local pids pid left i
   trap '' INT TERM HUP
   # ps-pipe-ok: awk reads to its END; only its -v operand expands
-  pids=$(ps -A -o pid=,ppid= 2>/dev/null | awk -v me="$$" '
+  pids=$(cat "$TMP/escape.pid" 2>/dev/null; ps -A -o pid=,ppid= 2>/dev/null | awk -v me="$$" '
     { parent[$1] = $2 }
     END {
       ours[me] = 1
@@ -1255,6 +1257,7 @@ else
   ko "escaped holder: rc=$rc holder=$epid -- $out"
 fi
 [ -z "$epid" ] || kill "$epid" 2>/dev/null
+rm -f "$TMP/escape.pid"
 worktrees_clean "after an escaped holder"
 # A capture whose reader lost its last writer's EOF (#479: the macOS kernel can, and a tee that
 # has read every byte then sleeps on with no writer left) is released by the drain, which opens
@@ -3109,11 +3112,12 @@ from = "main"
 paths = ["scripts/lib.sh"]
 EOF
 # jobs_run ARGS...: the batch over that spec, with 100 MiB a mutant, which any box holds three of.
+JOBS_WAIT='' JOBS_MEMORY=100
 jobs_run() {
   rm -rf "$TMP/jobs-at"
   [ "$1" != --jobs ] || mkdir "$TMP/jobs-at"
-  out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_MEMORY="${JOBS_MEMORY-100}" BG_RUN_DIR= \
-    "$RAB" "$@" --command --also test-toy.sh --mutants "$TMP/jobs.toml" -- env JOBS_WAIT="${JOBS_WAIT-}" bash "$TMP/jobs.sh" "$TMP/jobs-at" 2>&1)
+  out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_MEMORY="$JOBS_MEMORY" BG_RUN_DIR= \
+    "$RAB" "$@" --command --also test-toy.sh --mutants "$TMP/jobs.toml" -- env JOBS_WAIT="$JOBS_WAIT" bash "$TMP/jobs.sh" "$TMP/jobs-at" 2>&1)
   rc=$?
 }
 report() { sed -nE 's/^run-against-base: batch: (\[[0-9]+\] |[0-9]+ killed)/\1/p' <<<"$out"; }
@@ -3170,8 +3174,10 @@ if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: batch: 1 killed, 1 survived, 
 else
   ko "--jobs with sed lines: rc=$rc -- $out"
 fi
-JOBS_WAIT=2 JOBS_MEMORY=999999999 jobs_run --jobs 3
-if [ "$rc" -eq "$plain_rc" ] && grep -qF 'batch: --jobs 3 is lowered to 1: each mutant may hold 999999999 MiB' <<<"$out" \
+# Two thirds of the box's memory each: one fits, and two do not.
+box=$("$HERE/py" -c 'import os; print(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") >> 20)')
+JOBS_WAIT=2 JOBS_MEMORY=$((box * 2 / 3)) jobs_run --jobs 3
+if [ "$rc" -eq "$plain_rc" ] && grep -qF "batch: --jobs 3 is lowered to 1: each mutant may hold $((box * 2 / 3)) MiB" <<<"$out" \
   && [ "$(cat "$TMP"/jobs-at/seen.* | sort -n | tail -n 1)" = 1 ]; then
   ok "a count whose limits together do not fit the box's memory is lowered, and the batch says so"
 else
@@ -3185,6 +3191,10 @@ if [ -n "$cap" ] && [ "$cap" -eq $((6 * took)) ]; then ok "--jobs 2 gives each m
 jobs_refused() { # LABEL WANT_TEXT
   if [ "$rc" -eq 125 ] && grep -qF -- "$2" <<<"$out" && ! grep -qF 'batch: [' <<<"$out"; then ok "--jobs $1 is refused, and nothing runs"; else ko "--jobs $1: rc=$rc -- $out"; fi
 }
+for n in 1 2; do
+  JOBS_MEMORY=$((box + 1)) jobs_run --jobs "$n"
+  jobs_refused "$n where not one mutant fits the memory" "--jobs $n: each mutant may hold $((box + 1)) MiB, which is more than this box's memory"
+done
 JOBS_MEMORY=0 jobs_run --jobs 2
 jobs_refused "with no memory limit" '--jobs 2 needs a memory limit for each mutant'
 for bad in 0 x 02 1.5 99999; do
@@ -3205,6 +3215,24 @@ else
   ko "a mutant's log that cannot be made: rc=$rc -- $out"
 fi
 worktrees_clean "after a log that cannot be made"
+# Under noclobber a log opened twice is refused the second time: the survivor must run, and survive.
+printf '%s\n' 'lib.sh s/$/ # quiet/' >"$BM"
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_MEMORY=100 "$BASH" -C "$RAB" --jobs 1 --mutants "$BM" test-toy.sh one 2>&1)
+rc=$?
+if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: batch: 0 killed, 1 survived, 0 refused, of 1; survived: [1]' <<<"$out" && grep -qxF 'ARGS=[one]' <<<"$out"; then
+  ok "under noclobber a mutant's run starts, and a survivor survives"
+else
+  ko "--jobs under noclobber: rc=$rc -- $out"
+fi
+# The caller's own JOBS is not the helper's to set.
+JOBS=7 run_rab --command -- sh -c 'echo "JOBS=[$JOBS]"'
+single=$(grep -cxF 'JOBS=[7]' <<<"$out")
+JOBS=7 run_rab --jobs 1 --command --mutants "$BM" -- sh -c 'echo "JOBS=[$JOBS]"'
+if [ "$single" -eq 1 ] && [ "$(grep -cxF 'JOBS=[7]' <<<"$out")" -eq 1 ]; then
+  ok "an exported JOBS reaches the command as it was, with --jobs and without"
+else
+  ko "an exported JOBS: $single without --jobs, and with it -- $out"
+fi
 # A signal reaches every run now going.
 for jsig in TERM INT; do
   rm -rf "$TMP/jobs-pids"
@@ -3558,16 +3586,25 @@ else
 fi
 # A TERM to the suite alone, while a helper runs a toy suite that ignores TERM. The copy is this suite's
 # setup and that one run: as signal_case starts its helper, and as run_rab does. Bash 3.2 would wait for
-# the second to end by itself, which this one never does.
+# the second to end by itself, which this one never does. In the third the helper is waiting for its
+# output to end, which test-escape.sh's sleeper, by then nobody's child, holds.
 mkdir "$TMP/stop" "$TMP/stop-tmp"
 ln -s "$RAB" "$TMP/stop/run-against-base.sh"
-forms=('a process group of its own')
+forms=('a process group of its own' 'the drain of an escaped sleeper')
 [ "${BASH_VERSINFO[0]}" -le 3 ] || forms+=('the foreground')
 for form in "${forms[@]}"; do
   {
     sed '/^# ---- the control: /,$d' "$HERE/test-run-against-base.sh"
     if [ "$form" = 'the foreground' ]; then
       printf '%s\n' 'run_rab test-toy.sh --stubborn "$STOP_PID"'
+    elif [ "$form" = 'the drain of an escaped sleeper' ]; then
+      printf '%s\n' 'set -m' \
+        '(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_TEE_DRAIN=10 exec "$RAB" test-escape.sh "$TMP/escape.pid") &' \
+        'echo "$!" >"$STOP_PID.helper"' 'set +m' \
+        'until [ -s "$TMP/escape.pid" ]; do sleep 0.1; done' \
+        'read -r p <"$TMP/escape.pid"' \
+        'while q=$(ps -o ppid= -p "$p") && q=$(ps -o command= -p $q) && [[ "$q" == *test-escape* ]]; do sleep 0.1; done' \
+        'cp "$TMP/escape.pid" "$STOP_PID"' 'wait'
     else
       printf '%s\n' 'set -m' \
         '(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 exec "$RAB" test-toy.sh --stubborn "$STOP_PID") &' \
@@ -3575,14 +3612,14 @@ for form in "${forms[@]}"; do
     fi
     printf '}\n'
   } >"$TMP/stop/test-run-against-base.sh"
-  rm -f "$TMP/stop.pid"
+  rm -f "$TMP/stop.pid" "$TMP/stop.pid.helper"
   set -m
   STOP_PID="$TMP/stop.pid" TMPDIR="$TMP/stop-tmp" "$BASH" "$TMP/stop/test-run-against-base.sh" >"$TMP/stop.out" 2>&1 &
   stop_suite=$!
   set +m
   for i in $(seq 1 300); do [ -s "$TMP/stop.pid" ] && break; sleep 0.1; done
   toy=$(cat "$TMP/stop.pid" 2>/dev/null)
-  helper=$([ -z "$toy" ] || ps -o ppid= -p "$toy" | tr -d ' ') # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
+  helper=$(cat "$TMP/stop.pid.helper" 2>/dev/null || { [ -z "$toy" ] || ps -o ppid= -p "$toy" | tr -d ' '; }) # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
   kill -TERM "$stop_suite"
   for i in $(seq 1 600); do
     case $(ps -o stat= -p "$stop_suite" 2>/dev/null) in '' | Z*) break ;; esac

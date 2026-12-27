@@ -416,9 +416,8 @@ def table(mutants: list[Mutant], verdicts: list[Verdict], heading: str, against:
 
 
 def fitting(jobs: int, limit: int, memory: int) -> int:
-    """How many of so many runs fit the memory at that limit each, and one at least: a batch runs that much
-    without ``--jobs``, whatever the box."""
-    return min(jobs, max(1, memory // limit))
+    """How many of so many runs fit the memory at that limit each: 0 where not one does."""
+    return min(jobs, memory // limit)
 
 
 def report(

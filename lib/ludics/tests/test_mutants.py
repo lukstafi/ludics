@@ -333,8 +333,8 @@ class Report(Case):
         want = [line + added.get(line[:3], added["|"]) if line.startswith("|") else line for line in plain]
         self.assertEqual((lines, status), (want, 1))
 
-    def test_as_many_runs_as_fit_the_memory_and_one_at_least(self) -> None:
-        for jobs, memory, fit in (4, 32768, 4), (5, 32768, 4), (4, 32767, 3), (4, 8191, 1), (1, 100, 1):
+    def test_as_many_runs_as_fit_the_memory_and_none_where_one_does_not(self) -> None:
+        for jobs, memory, fit in (4, 32768, 4), (5, 32768, 4), (4, 32767, 3), (4, 8192, 1), (4, 8191, 0), (1, 8191, 0):
             self.assertEqual(mutants.fitting(jobs, 8192, memory), fit, (jobs, memory))
 
     def test_the_table(self) -> None:

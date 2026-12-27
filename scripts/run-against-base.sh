@@ -186,7 +186,8 @@
 # once the batch sees that it has ended, under its `batch: [<k>/<n>]` header, so not in the order of the
 # file. THE CAP grows by one time of the run with no mutant for each run beside it, since they share the box. Each
 # mutant may hold as much as MEMORY says, so <n> is lowered, and the batch says so, until that many
-# limits fit the box's physical memory; with no limit (0), --jobs above 1 is refused. BOUNDARY: the
+# limits fit the box's physical memory; where not one does, or with no limit (0) for an <n> above 1,
+# the batch is refused (125). BOUNDARY: the
 # memory is all that the box has, not what is free, nor a container's share. The CPUs are not counted,
 # and what two runs of the suite would share, a port or a fixed path in /tmp, is the caller's to know.
 # BOUNDARY of the report: these lines, after every run, and nothing else --
@@ -349,7 +350,8 @@ RED_FLAG=
 RED=${RUN_AGAINST_BASE_RED:-'^(FAIL|ERROR)[: ]'}
 OPTS=()
 # --jobs, apart from OPTS: a printed command has it before the suite path, where alone it is an option.
-JOBS=1
+# Every name of --jobs's own starts BM_: a caller's exported JOBS stays the suite's.
+BM_JOBS=1
 LEAD=()
 ended=
 # The helper's options, up to the first word that is not one: that word and the rest are the
@@ -436,7 +438,7 @@ while [ $# -gt 0 ]; do
   --jobs)
     [ -z "$have_suite" ] || break
     case "${2-}" in '' | 0* | *[!0-9]* | ?????*) die "--jobs needs a whole number from 1 to 9999: $(printf '%q' "${2-}")" ;; esac
-    JOBS=$2
+    BM_JOBS=$2
     LEAD=(--jobs "$2")
     shift 2
     ;;
@@ -992,8 +994,8 @@ MUTANT=
 MEMORY=${RUN_AGAINST_BASE_MEMORY:-$([ -z "$MUTANT" ] && echo 0 || echo 8192)}
 case "$MEMORY" in *[!0-9]*) die "RUN_AGAINST_BASE_MEMORY must be whole MiB: $MEMORY" ;; esac
 MEMORY=$((10#$MEMORY))
-[ "$JOBS" = 1 ] || [ "$MEMORY" -gt 0 ] \
-  || die "--jobs $JOBS needs a memory limit for each mutant, and RUN_AGAINST_BASE_MEMORY=0 sets none"
+[ "$BM_JOBS" = 1 ] || [ "$MEMORY" -gt 0 ] \
+  || die "--jobs $BM_JOBS needs a memory limit for each mutant, and RUN_AGAINST_BASE_MEMORY=0 sets none"
 
 # The cleanup is armed before the scratch directory exists, so no signal can land between the
 # allocation and the trap; until SCRATCH is set it has nothing to do.
@@ -1307,17 +1309,19 @@ if [ -n "$MUTANTS_FILE" ]; then
   nm=${#BM_NAME[@]}
   say "batch: $nm mutant(s) of $what against $base ($short), one run each; the report follows the last"
   [ -z "$SNAP_NOTE" ] || say "batch: $SNAP_NOTE"
-  against=
+  BM_AGAINST=
   if [ "${#LEAD[@]}" -gt 0 ]; then
-    [ "$JOBS" -le "$nm" ] || JOBS=$nm
-    fit=1
-    [ "$JOBS" -eq 1 ] || fit=$(mutants "$SCRATCH" fit "$JOBS" "$MEMORY") || die "cannot tell how many mutants fit this box's memory"
-    [ "$fit" -eq "$JOBS" ] \
-      || say "batch: ${LEAD[*]} is lowered to $fit: each mutant may hold $MEMORY MiB, and no more of them fit this box's memory (RUN_AGAINST_BASE_MEMORY sets another limit)"
-    JOBS=$fit
-    say "batch: up to $JOBS mutant(s) at a time; each one's output is shown when it has ended"
-    against=$sha
-    [ -z "$SNAPSHOT" ] || [ "$sha" = "$head" ] || against="$head and uncommitted edits"
+    [ "$BM_JOBS" -le "$nm" ] || BM_JOBS=$nm
+    BM_FIT=$BM_JOBS
+    [ "$MEMORY" -eq 0 ] || BM_FIT=$(mutants "$SCRATCH" fit "$BM_JOBS" "$MEMORY") || die "cannot tell how many mutants fit this box's memory"
+    [ "$BM_FIT" -gt 0 ] \
+      || die "${LEAD[*]}: each mutant may hold $MEMORY MiB, which is more than this box's memory, so not one fits (RUN_AGAINST_BASE_MEMORY sets another limit)"
+    [ "$BM_FIT" -eq "$BM_JOBS" ] \
+      || say "batch: ${LEAD[*]} is lowered to $BM_FIT: each mutant may hold $MEMORY MiB, and no more of them fit this box's memory (RUN_AGAINST_BASE_MEMORY sets another limit)"
+    BM_JOBS=$BM_FIT
+    say "batch: up to $BM_JOBS mutant(s) at a time; each one's output is shown when it has ended"
+    BM_AGAINST=$sha
+    [ -z "$SNAPSHOT" ] || [ "$sha" = "$head" ] || BM_AGAINST="$head and uncommitted edits"
   fi
   BM_RC=()
   run_of() { # <k> [suite args...]: sets run
@@ -1331,9 +1335,11 @@ if [ -n "$MUTANTS_FILE" ]; then
   # ignored, a disposition nothing it starts could trap or reset, so without it every mutant run
   # would run its suite with INT ignored -- and a case that signals a child of its own would go
   # red on every mutant alike, hiding the survivors (it did, in this helper's own batch).
-  start_run() { # <k> <output>: the run in the background, in inner_pids; its caller defers signals
+  # Its output is this function's own, opened by the caller: a failure to open it in the background job
+  # would be the status of a run that never started.
+  start_run() { # <k>: the run in the background, in inner_pids; its caller defers signals
     set -m
-    RUN_AGAINST_BASE_SELF="$SELF" RUN_AGAINST_BASE_MUTANT=${BM_SPEC:+$1} RUN_AGAINST_BASE_PYTHON="$MUTANTS_PY" "$BASH" "$SCRATCH/helper" "${run[@]}" >"$2" 2>&1 </dev/null &
+    RUN_AGAINST_BASE_SELF="$SELF" RUN_AGAINST_BASE_MUTANT=${BM_SPEC:+$1} RUN_AGAINST_BASE_PYTHON="$MUTANTS_PY" "$BASH" "$SCRATCH/helper" "${run[@]}" 2>&1 </dev/null &
     inner_pids[$1]=$!
     set +m
   }
@@ -1355,7 +1361,7 @@ if [ -n "$MUTANTS_FILE" ]; then
     tee "$SCRATCH/mutant.$k" <"$SCRATCH/fifo" &
     teepid=$!
     began=$SECONDS
-    start_run "$k" "$SCRATCH/fifo"
+    start_run "$k" >"$SCRATCH/fifo" || die "cannot open the capture of mutant [$k]; the batch has no report"
     trap 'exit 130' INT
     trap 'exit 143' TERM HUP
     [ -z "$pending" ] || exit "$pending"
@@ -1379,7 +1385,7 @@ if [ -n "$MUTANTS_FILE" ]; then
     elif [ -z "$TIMEOUT_GIVEN" ]; then
       # SECONDS counts whole seconds, so the run may have taken one more than the difference.
       took=$((SECONDS - began + 1))
-      cap=$(((4 + JOBS) * took))
+      cap=$(((4 + BM_JOBS) * took))
       [ "$cap" -ge "$CAP_FLOOR" ] || cap=$CAP_FLOOR
       [ "$cap" -gt 0 ] || cap=1
       say "batch: the run with no mutant took ${took}s, so each mutant is stopped after ${cap}s (--timeout <s> sets another limit, 0 none)"
@@ -1387,35 +1393,33 @@ if [ -n "$MUTANTS_FILE" ]; then
     k=$((k + 1))
   done
   # --jobs: the runs write straight to their logs, with no fifo, since nothing of them is shown live. A
-  # log that cannot be made is refused here, or the run that never started would count as a mutant's
-  # failure; what the suite writes is captured in the run itself, whose helper refuses a capture that
-  # failed, or that an escaped process holds.
+  # log that cannot be opened is refused here; what the suite writes is captured in the run itself,
+  # whose helper refuses a capture that failed, or that an escaped process holds.
   while [ "$k" -le "$nm" ] || [ "${#inner_pids[@]}" -gt 0 ]; do
-    while [ "$k" -le "$nm" ] && [ "${#inner_pids[@]}" -lt "$JOBS" ]; do
+    while [ "$k" -le "$nm" ] && [ "${#inner_pids[@]}" -lt "$BM_JOBS" ]; do
       run_of "$k" "$@"
-      : >"$SCRATCH/mutant.$k" || die "cannot write mutant [$k]'s output; the batch has no report"
       pending=
       trap 'pending=130' INT
       trap 'pending=143' TERM HUP
-      start_run "$k" "$SCRATCH/mutant.$k"
+      start_run "$k" >"$SCRATCH/mutant.$k" || die "cannot write mutant [$k]'s output; the batch has no report"
       trap 'exit 130' INT
       trap 'exit 143' TERM HUP
       [ -z "$pending" ] || exit "$pending"
       k=$((k + 1))
     done
-    for over in "${!inner_pids[@]}"; do
-      ! live "${inner_pids[$over]}" || continue
-      wait "${inner_pids[$over]}"
-      BM_RC[over - 1]=$?
-      unset "inner_pids[$over]"
-      say "batch: [$over/$nm] ${BM_NAME[$((over - 1))]}"
-      cat "$SCRATCH/mutant.$over"
+    for i in "${!inner_pids[@]}"; do
+      ! live "${inner_pids[$i]}" || continue
+      wait "${inner_pids[$i]}"
+      BM_RC[i - 1]=$?
+      unset "inner_pids[$i]"
+      say "batch: [$i/$nm] ${BM_NAME[$((i - 1))]}"
+      cat "$SCRATCH/mutant.$i"
     done
     [ "${#inner_pids[@]}" -eq 0 ] || sleep 0.2
   done
   # The report's heading says what the table is evidence for: the tree, and the run that shows it.
   [ -n "$SNAPSHOT" ] || tree="$base ($sha), with the files carried in from $tree"
-  mutants "$SCRATCH" report "$RED" "$cap" "$MEMORY" "$against" \
+  mutants "$SCRATCH" report "$RED" "$cap" "$MEMORY" "$BM_AGAINST" \
     "Mutants of \`$what\` at $tree${BG_RUN_DIR:+, run \`$BG_RUN_DIR\`}" "${BM_RC[@]}"
   exit "$?"
 fi
