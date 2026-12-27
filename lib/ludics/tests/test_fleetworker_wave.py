@@ -653,6 +653,26 @@ class Markers(unittest.TestCase):
         self.assertEqual((got.pr, got.sha), ("7", A))
         self.assertEqual(wavedrive.classify("HANDBACK t42\nsee o/staging/pull/19 and /pull/20").pr, "19")
 
+    def test_a_review_marker_may_give_the_pull_request_as_its_link(self) -> None:
+        """ludics#2258: two workers waited on ``REVIEW_REQUEST https://github.com/<owner>/<repo>/pull/<n> <sha>``."""
+        for word, kind in (("REVIEW", "review"), ("CONFIRM", "confirm")):
+            for ref, repository in (("7", ""), ("#7", ""), ("https://github.com/o/staging/pull/7", "o/staging"),
+                                    ("https://github.com/O-x/s.t_a-g/pull/7", "O-x/s.t_a-g")):
+                with self.subTest(word=word, ref=ref):
+                    got = wavedrive.classify(f"PR open.\n\n{word}_REQUEST {ref} {A}\nThanks!")
+                    self.assertEqual((got.kind, got.pr, got.sha, got.repository), (kind, "7", A, repository), got.why)
+            # The link is closed: any other spelling of it is no marker, and the coordinator's.
+            for ref in ("http://github.com/o/staging/pull/7", "https://www.github.com/o/staging/pull/7", "https://example.com/o/staging/pull/7",
+                        "github.com/o/staging/pull/7", "https://github.com/o/staging/pull/7/files", "https://github.com/o/staging/pull/7/",
+                        "https://github.com/o/staging/pull/7#issuecomment-1", "https://github.com/o/staging/pull/7?w=1",
+                        "https://github.com/o/staging/pull/07", "https://github.com/o/staging/pull/#7", "https://github.com/o/staging/issues/7",
+                        "https://github.com/staging/pull/7", "https://github.com/a/o/staging/pull/7", "<https://github.com/o/staging/pull/7>",
+                        "o/staging#7"):
+                with self.subTest(word=word, ref=ref):
+                    got = wavedrive.classify(f"{word}_REQUEST {ref} {A}")
+                    self.assertEqual((got.kind, got.markerless), ("other", False))
+                    self.assertIn(f"no marker this driver answers; the last line starts '{word}_REQUEST'", got.why)
+
     def test_a_review_marker_with_only_prose_after_it_is_read(self) -> None:
         """ludics#1967: a worker that added a sentence after its marker waited for a review nobody started."""
         for word, kind in (("REVIEW", "review"), ("CONFIRM", "confirm")):
@@ -669,6 +689,7 @@ class Markers(unittest.TestCase):
                              (f"REVIEW_REQUEST 7 {A[:39]}", "the last line starts 'REVIEW_REQUEST'"),
                              (f"REVIEW_REQUEST 7 {A}\nand CONFIRM_REQUEST 7 {A}\nCONFIRM_REQUEST 7 {A}", "more than one marker: review, confirm"),
                              (f"REVIEW_REQUEST 7 {A}\nREVIEW_REQUEST 8 {A}", "more than one marker: review, review"),
+                             (f"REVIEW_REQUEST 7 {A}\nREVIEW_REQUEST https://github.com/o/staging/pull/7 {A}", "more than one marker: review, review"),
                              (f"REVIEW_REQUEST 7 {A}\nEXECUTION_RESULT {{}}", "more than one marker: result, review"),
                              (f"REVIEW_REQUEST 7 {A}\nNEEDS_DESIGN 7 the solver", "a review marker with a later NEEDS_DESIGN line"),
                              (f"REVIEW_REQUEST 7 {A}\nAgain:\nREVIEW_REQUEST 7 {A}", "more than one marker: review, review"),

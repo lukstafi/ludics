@@ -54,9 +54,9 @@ The message says:
   the order of heavy runs, how timing windows are announced);
 - what this skill's *Model families* asks of a coordinator when a model refuses a task;
 - when the next pause starts, and what is held;
-- note its own session id, the one messages go to (`get_session "self"`), on the board (`board note
-  <wave> session=<id>`), and write to you, at yours, with the wave's id at launch and again when it
-  has released its lease.
+- note its own session id (`get_session "self"`) on the board (`board note <wave> session=<id>`);
+- write only when needed, to your session's name, not your `local_` id: its turn reports reach you by
+  themselves, at launch and release too.
 
 Advice sent mid-run costs interventions. When a share has to change, change one wave's at a time, and
 raise one only when the wave that gives the slots has agreed or closed; they go to waves with work
