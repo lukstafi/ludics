@@ -969,7 +969,8 @@ section_left() {
 # as Claude Code 2.1.282 takes one at its next tool boundary, and its text joins the reply, which
 # ends a SLEEP `until a message` at once (a turn held open by state, not by the clock, #1630); `BG
 # <n>` ends the turn with a background task listed that finishes <n> s later (`BG <n> or until
-# <path>`: once that path exists, <n> s at most) and starts a turn of its own; `SILENT` exits 0 with no events; `FAIL` answers with an error result and stays up.
+# <path>`: once that path exists, <n> s at most) and starts a turn of its own; `SILENT` exits 0 with
+# no events; `FAIL` answers with an error result and stays up.
 # A control request line (`unstick --interrupt`, ludics-lite#424) is answered as Claude Code 2.1.284
 # answers it: a `control_response` receipt under its request_id, and, during a SLEEP, the turn
 # ends at once in an aborted `result` (error_during_execution, terminal_reason aborted_tools);
@@ -3293,7 +3294,7 @@ printf 'BG 60 or until %s\n' "$TMP/bg-go" > "$TMP/bg4.md"   # held through the t
 streamed wq '"background_tasks_changed","tasks":[{'
 expect "a message the CLI has not read is reported queued, not delivered" 0 "APPENDED testbox/wq .* queued: not echoed within 1s" -- env FLEET_DELIVERY_WAIT=1 "$FW" unstick testbox wq --message "$TMP/msg.md"
 expect "...status counts it unread" 0 "turn=.* unread=1 " -- "$FW" status testbox wq
-: > "$TMP/bg-go"   # the shim still takes 4 s to read on, so attach begins with the message unread
+(sleep 3; : > "$TMP/bg-go") &   # attach begins, and reads, with the task still listed and the message unread
 expect "...and attach returns the reply to it, not the turn that ended before it was read" 0 "IDLE testbox/wq .*did: Stop and answer now" -- within wq "$FW" attach testbox wq --interval 1
 expect "...after which it is read" 0 "unread=0 " -- "$FW" status testbox wq
 settle wq
@@ -10237,7 +10238,7 @@ expect "...while repeating one is not" 0 "slot 1 of 1" -- "${FWS[@]}" execution 
 # The #1192 benchmark ran on, orphaned on the GPU, for half an hour past an alarm that killed only
 # the driver script that started it.
 expect "hold --deadline ends the command's tree at the bound, exit 124, naming the bound" 124 "EXECUTION HOLD testbox: --deadline 2s reached" -- \
-  "${FWS[@]}" execution hold --deadline 2 -- bash -c "sleep ${GM}1 & wait"
+  "${FWS[@]}" execution hold --deadline 2 -- bash -c "sleep ${GM}1 >/dev/null 2>&1 & wait"
 swept 1 && ok "...leaving no sleep behind" || ko "the deadline left the grandchild running: $(pgrep -fl "$(gmre 1)")"
 expect "slot --deadline reaches a process orphaned inside the group, as the #1192 benchmark was" 124 "EXECUTION SLOT testbox: --deadline 2s reached" -- \
   "${FWS[@]}" execution slot --wait 0 --deadline 2 -- bash -c "sh -c 'sleep ${GM}2 >/dev/null 2>&1 &'; exec sleep ${GM}3"
