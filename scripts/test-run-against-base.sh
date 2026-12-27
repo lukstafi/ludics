@@ -2479,12 +2479,12 @@ fi
 
 # ---- the names the helper uses are not taken from the caller (#2238) -----------------------------
 section "caller's environment" && {
-# Every word of the helper's text, its comments' too, that no program below reads for itself: a superset
+# Every word of the helper's text, its comments' too, that no program below reads for itself, the helper's settings included: a superset
 # of the names it assigns, which a name added later joins with no edit here.
 names=$(LC_ALL=C grep -oE '[A-Za-z_][A-Za-z0-9_]*' "$RAB" | sort -u \
-  | grep -vxE '_|BASH.*|SHELLOPTS|IFS|P?PID|E?UID|(OLD)?PWD|SHLVL|PATH|HOME|TMPDIR|CDPATH|ENV|LANG.*|LC_.*|GIT_.*|XDG_.*|PYTHON.*|RUN_AGAINST_BASE_.*|SECONDS|RANDOM|POSIX.*' | tr '\n' ' ')
+  | grep -vxE '_|BASH.*|SHELLOPTS|IFS|P?PID|E?UID|(OLD)?PWD|SHLVL|PATH|HOME|TMPDIR|CDPATH|ENV|LANG.*|LC_.*|GIT_.*|XDG_.*|PYTHON.*|RUN_AGAINST_BASE_(DIR|TIMEOUT|TALLY|RED|GRACE|TEE_DRAIN|CAP_FLOOR|MEMORY|SELF|MUTANT|PYTHON)|SECONDS|RANDOM|POSIX.*' | tr '\n' ' ')
 missing=
-for name in RED TIMEOUT SELF TOP OPTS RUN WT SCRATCH BM_JOBS MUTANTS_FILE base child i; do
+for name in RED TIMEOUT SELF TOP OPTS RUN WT SCRATCH BM_JOBS MUTANTS_FILE RUN_AGAINST_BASE_ENV base child i; do
   case " $names" in *" $name "*) ;; *) missing="$missing $name" ;; esac
 done
 if [ -z "$missing" ]; then ok "the names exported below include the helper's own"; else ko "names not found in the helper:$missing"; fi
@@ -3183,6 +3183,19 @@ if [ "$rc" -eq 125 ] && grep -qF -- '--check-mutants reads a *.toml spec, not ' 
 else
   ko "--check-mutants of sed lines: rc=$rc -- $out"
 fi
+# A base with a symlink where the working tree has a directory: a --mutate there would write through it.
+mkdir -p "$TMP/outdir/deep"
+echo OUTSIDE >"$TMP/outdir/deep/test-deep.sh"
+for how in "--check-mutants $TMP/m.toml" ""; do
+  # shellcheck disable=SC2086 # an option and its value, or nothing
+  run_rab test-toy.sh --base linked --mutate lnk/deep/test-deep.sh s/OUTSIDE/CHANGED/ $how
+  if [ "$rc" -eq 125 ] && grep -qF 'the mutation would write outside it' <<<"$out" && [ "$(cat "$TMP/outdir/deep/test-deep.sh")" = OUTSIDE ]; then
+    ok "a mutation below a symlinked directory of the base is refused, ${how:+checked only, }and writes nothing"
+  else
+    ko "a mutation through a symlink${how:+ (check)}: rc=$rc, [$(cat "$TMP/outdir/deep/test-deep.sh")] -- $out"
+  fi
+done
+rm -rf "${TMP:?}/outdir/deep"
 run_rab test-toy.sh --mutants "$BM" --check-mutants "$TMP/m.toml" one
 later=$rc
 printf '%s\n' 'lib.sh s/+/-/' >"$BM"

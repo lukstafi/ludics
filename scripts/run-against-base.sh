@@ -258,7 +258,8 @@
 #     the suite starts.
 # ENVIRONMENT (#2238): the suite, or the command, gets the caller's exported variables as the helper got
 # them, whatever names the helper uses itself, but for git's repository-local ones, which are cleared,
-# and a mutant's TMPDIR (WHERE). BOUNDARY: variables only, so an exported function of a name the helper
+# a mutant's TMPDIR (WHERE), and RUN_AGAINST_BASE_SELF, _MUTANT and _PYTHON, by which a batch speaks to its
+# runs: no command sees those. BOUNDARY: variables only, so an exported function of a name the helper
 # defines is not kept; and what each bash sets as it starts or moves (PWD, OLDPWD, SHLVL, _) is its own.
 # Exit: the suite's (or command's) own exit status; 124 when the timeout expired; 123 when it held more
 # memory than its limit; 125 when the helper could not run it at all, was itself started with SIGINT
@@ -287,23 +288,32 @@ set -uo pipefail
 # shellcheck disable=SC2046 # one variable name per word
 unset $(git rev-parse --local-env-vars)
 # THE CALLER'S ENVIRONMENT (header). Bash keeps an inherited variable exported when a script assigns it, so
-# the caller's variables are noted here, before the first name of the helper's own is assigned.
-RUN_AGAINST_BASE_ENV_NAMES=()
-RUN_AGAINST_BASE_ENV_VALUES=()
-for RUN_AGAINST_BASE_ENV_K in $(compgen -e | LC_ALL=C grep -xE '[A-Za-z_][A-Za-z0-9_]*' \
-  | grep -vxE 'RUN_AGAINST_BASE_(ENV_.*|SELF|MUTANT|PYTHON)'); do
-  [ -n "${!RUN_AGAINST_BASE_ENV_K+x}" ] || continue
-  RUN_AGAINST_BASE_ENV_NAMES+=("$RUN_AGAINST_BASE_ENV_K")
-  RUN_AGAINST_BASE_ENV_VALUES+=("${!RUN_AGAINST_BASE_ENV_K}")
-done
+# the caller's variables are noted here, as `<name>=<value>`, before the first name of the helper's own is
+# assigned. The list's own name comes first, read as the list is made; with no value it is a bare name, which
+# `export` below puts in no environment. The two functions work on their arguments, with no variable of theirs.
+RUN_AGAINST_BASE_ENV=("RUN_AGAINST_BASE_ENV${RUN_AGAINST_BASE_ENV+=}${RUN_AGAINST_BASE_ENV-}")
+note_variables() { # <name>...
+  while [ $# -gt 0 ]; do
+    [ -z "${!1+x}" ] || RUN_AGAINST_BASE_ENV+=("$1=${!1}")
+    shift
+  done
+}
+# shellcheck disable=SC2046 # one variable name per word
+note_variables $(compgen -e | LC_ALL=C grep -xE '[A-Za-z_][A-Za-z0-9_]*' \
+  | grep -vxE 'RUN_AGAINST_BASE_(ENV|SELF|MUTANT|PYTHON)')
+# put_variables <name>=<value>...: the unset is for a name that is an array here, which an assignment would
+# leave one, and bash exports no array. A variable that bash keeps read-only refuses both, and is as it was.
+put_variables() {
+  while [ $# -gt 0 ]; do
+    unset -v "${1%%=*}"
+    export "$1"
+    shift
+  done 2>/dev/null
+}
 # as_caller <program> [args...]: becomes the program, with the caller's variables as they were noted. Only
-# in a process made for it: the helper's own variables of those names are gone. The unset is for a name that
-# is an array here, which an assignment would leave one, and bash exports no array.
+# in a process made for it: the helper's own variables of those names are gone.
 as_caller() {
-  for RUN_AGAINST_BASE_ENV_K in "${!RUN_AGAINST_BASE_ENV_NAMES[@]}"; do
-    unset -v "${RUN_AGAINST_BASE_ENV_NAMES[$RUN_AGAINST_BASE_ENV_K]}"
-    export "${RUN_AGAINST_BASE_ENV_NAMES[$RUN_AGAINST_BASE_ENV_K]}=${RUN_AGAINST_BASE_ENV_VALUES[$RUN_AGAINST_BASE_ENV_K]}"
-  done 2>/dev/null # a variable that bash keeps read-only refuses both, and still is what it was
+  put_variables "${RUN_AGAINST_BASE_ENV[@]}"
   exec -- "$@"
 }
 say() { printf '%s\n' "run-against-base: $*"; }
@@ -1387,8 +1397,7 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
     set -m
     {
       [ -z "${2:-}" ] || exec >"$2" || exit 125
-      RUN_AGAINST_BASE_ENV_NAMES+=(RUN_AGAINST_BASE_SELF RUN_AGAINST_BASE_MUTANT RUN_AGAINST_BASE_PYTHON)
-      RUN_AGAINST_BASE_ENV_VALUES+=("$SELF" "${BM_SPEC:+$1}" "$MUTANTS_PY")
+      RUN_AGAINST_BASE_ENV+=("RUN_AGAINST_BASE_SELF=$SELF" "RUN_AGAINST_BASE_MUTANT=${BM_SPEC:+$1}" "RUN_AGAINST_BASE_PYTHON=$MUTANTS_PY")
       as_caller "$BASH" "$SCRATCH/helper" "${run[@]}" 2>&1
     } </dev/null &
     inner_pids[$1]=$!
@@ -1562,6 +1571,15 @@ while [ "$i" -lt "${#REV_SHA[@]}" ]; do
     || die "--revert: $(printf '%q' "${REV_ARGS[$i]}") under $(printf '%q' "${REV_PATHS[$i]}") does not apply to $base in reverse (see above): a later change overlaps it -- revert the newer commit first"
   i=$((i + 1))
 done
+# real_parent <rel>: whether every directory above it is a real one of the run's tree. A base may keep a
+# symlink where the working tree has a directory, and the file would be one outside the run's tree.
+real_parent() {
+  local dir phys
+  case "$1" in */*) dir="/${1%/*}" ;; *) dir= ;; esac
+  phys=$(CDPATH= cd "$WT$dir/" 2>/dev/null && pwd -P && printf x) || return 1
+  phys=${phys%x}
+  [ "${phys%$'\n'}" = "$WT$dir" ]
+}
 # The mutations, after every copy and revert, so one may name a carried or reverted file. Each rewrites the file through
 # its own inode (mode kept) and must change it: an expression that matched nothing would leave a
 # "mutant" identical to the code it claims to break, and its passing suite would read as the
@@ -1579,6 +1597,8 @@ while [ "$i" -lt "${#MUT_REL[@]}" ]; do
   fi
   { [ -f "$target" ] && [ ! -L "$target" ]; } \
     || die "${MUT_REL[$i]} is not a regular file in $base: there is nothing there to mutate"
+  real_parent "${MUT_REL[$i]}" \
+    || die "the directory of ${MUT_REL[$i]} in $base is not a directory of the run's tree (a symlink): the mutation would write outside it"
   sed -e "${MUT_EXPRS[$i]}" "$target" >"$SCRATCH/mutant" \
     || die "sed refused the mutation of ${MUT_REL[$i]}: ${MUT_EXPRS[$i]}"
   cmp -s "$target" "$SCRATCH/mutant" \
@@ -1609,13 +1629,7 @@ fi
 # copies, reverts and mutations that made it: present, and its interpreter found (an exec failure
 # is still caught at the exec).
 if [ -n "$CMD_PATH" ]; then
-  # Every directory above it must be a real directory of the worktree: a symlinked parent in the
-  # base (where the working tree has a directory) would run a file outside the run's tree.
-  case "$rel" in */*) pdir="/${rel%/*}" ;; *) pdir= ;; esac
-  phys=$(CDPATH= cd "$WT$pdir/" 2>/dev/null && pwd -P && printf x) || phys=
-  phys=${phys%x}
-  phys=${phys%$'\n'}
-  [ "$phys" = "$WT$pdir" ] \
+  real_parent "$rel" \
     || die "--command: the directory of $rel in $base is not a directory of the run's tree (a symlink, or missing); it would not run the run tree's copy"
   { [ -f "$WT/$rel" ] && [ ! -L "$WT/$rel" ]; } \
     || die "--command: $rel is not a regular file in $base, and the command runs as the run tree's copy (--also $rel carries the working tree's); it would never run"
@@ -1755,8 +1769,7 @@ if [ -n "$MUTANT" ]; then
   no_tmp="cannot make the mutant's own TMPDIR under $(printf '%q' "${TMPDIR:-/tmp}")"
   SUITE_TMP=$(mktemp -d "${TMPDIR:-/tmp}/rab.XXXXXX") || die "$no_tmp"
   SUITE_TMP=$(CDPATH= cd "$SUITE_TMP" && pwd -P) || die "$no_tmp"
-  RUN_AGAINST_BASE_ENV_NAMES+=(TMPDIR)
-  RUN_AGAINST_BASE_ENV_VALUES+=("$SUITE_TMP")
+  RUN_AGAINST_BASE_ENV+=("TMPDIR=$SUITE_TMP")
 fi
 # The suite runs in the background so the INT/TERM traps fire at once rather than after it
 # returns; its output goes through a fifo to tee, which both shows it live and keeps it for the

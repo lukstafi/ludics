@@ -130,6 +130,8 @@ def text(table: dict[str, object], key: str, *, lines: bool = False, empty: bool
         raise Refused(f"{key} must be a {'' if empty else 'non-blank '}string")
     if not lines and re.search(r"[\r\n]", value):
         raise Refused(f"{key} must be one line")
+    if not lines and "\0" in value:
+        raise Refused(f"{key} holds a NUL")
     return value
 
 
@@ -190,12 +192,15 @@ def read_spec(source: bytes, top: str, tree: str = "") -> list[Mutant]:
         spec = cast(dict[str, object], tomllib.loads(source.decode()))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise Refused(f"not TOML: {error}") from None
-    only(spec, "mutant")
-    tables = spec.get("mutant")
-    if not isinstance(tables, list) or not tables:
-        raise Refused("it lists no [[mutant]]")
     mutants: list[Mutant] = []
     problems: list[str] = []
+    try:
+        only(spec, "mutant")
+    except Refused as refusal:
+        problems.append(str(refusal))
+    tables = spec.get("mutant")
+    if not isinstance(tables, list) or not tables:
+        raise Refused("\n".join([*problems, "it lists no [[mutant]]"]))
     earlier: list[object] = []
     for k, table in enumerate(cast(list[object], tables), 1):
         named = cast(dict[str, object], table).get("name") if isinstance(table, dict) else None
@@ -320,13 +325,13 @@ def apply(mutant: Mutant, tree: str) -> None:
 
 
 def attempt(mutant: Mutant, tree: str) -> None:
-    """Applies the mutant to a copy of the tree, made beside it: undoing one in place would have to know all
-    that ``git restore`` can displace, an untracked file or a link out of the tree included."""
+    """Applies the mutant to a copy of the tree: undoing one in place would have to know all that
+    ``git restore`` can displace, an untracked file or a link out of the tree included. The copy is the
+    tree's sibling, since a worktree's ``.git`` may name its repository by a relative path."""
     try:
-        with tempfile.TemporaryDirectory(dir=Path(tree).parent) as temp:
-            copy = Path(temp, "tree")
-            shutil.copytree(tree, copy, symlinks=True)
-            apply(mutant, str(copy))
+        with tempfile.TemporaryDirectory(dir=Path(tree).parent) as copy:
+            shutil.copytree(tree, copy, symlinks=True, dirs_exist_ok=True)
+            apply(mutant, copy)
     except OSError as error:
         raise Refused(f"it cannot be read or written: {error}") from None
 
