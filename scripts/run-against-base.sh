@@ -172,6 +172,14 @@
 # ends. The other options apply to
 # every mutant: a --mutate given beside --mutants is applied first in each run. Each run's output
 # is shown live, between `run-against-base: batch: [<k>/<n>] ...` headers, as a single run's is.
+#   --check-mutants <spec>.toml
+#                    in place of --mutants, with every other option and word of the batch's command as it
+#                    is: makes the run's tree, applies each mutant of the spec to a copy of it, and
+#                    runs nothing (#2238). Exit 0 when every one applies; else 125, naming each one that
+#                    does not, a mutant the spec spells wrongly included. Of the two options the later wins.
+#                    BOUNDARY: a mutant is named with the first thing wrong in it. Whether the suite passes
+#                    with no mutant, and whether a named test is there, only the batch can tell. A list of sed
+#                    lines is refused: there a mutant that does not apply costs its own run alone.
 #   --red <ERE>      a red line of a mutant run (default RUN_AGAINST_BASE_RED, else
 #                    `^(FAIL|ERROR)[: ]`: this repository's suites and unittest). Read from each
 #                    run's merged output, every line but this helper's own (`run-against-base: `
@@ -248,6 +256,10 @@
 #     `python3 <file>`, as CI's steps run it: its own directory on sys.path and its environment
 #     unchanged, where scripts/py's `-P` would drop the one and its PYTHONPATH reach every program
 #     the suite starts.
+# ENVIRONMENT (#2238): the suite, or the command, gets the caller's exported variables as the helper got
+# them, whatever names the helper uses itself, but for git's repository-local ones, which are cleared,
+# and a mutant's TMPDIR (WHERE). BOUNDARY: variables only, so an exported function of a name the helper
+# defines is not kept; and what each bash sets as it starts or moves (PWD, OLDPWD, SHLVL, _) is its own.
 # Exit: the suite's (or command's) own exit status; 124 when the timeout expired; 123 when it held more
 # memory than its limit; 125 when the helper could not run it at all, was itself started with SIGINT
 # ignored (a script's `&` does that: a suite that signals its own children fails there, or refuses to
@@ -267,6 +279,33 @@ set -uo pipefail
 # while a (minutes-long) suite run is in flight cannot resume the shell at a shifted offset
 # (ludics-lite#10, #247).
 {
+# Git's repository-local variables (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, ... as `git rev-parse
+# --local-env-vars` lists them; a hook or staged-file tool exports them) are cleared before any
+# git command here, for the helper and the suite alike: this checkout is found from the cwd, the
+# base worktree's own git state is the suite's, and an inherited GIT_INDEX_FILE would otherwise
+# be overwritten by `git worktree add`, losing whatever was staged in it.
+# shellcheck disable=SC2046 # one variable name per word
+unset $(git rev-parse --local-env-vars)
+# THE CALLER'S ENVIRONMENT (header). Bash keeps an inherited variable exported when a script assigns it, so
+# the caller's variables are noted here, before the first name of the helper's own is assigned.
+RUN_AGAINST_BASE_ENV_NAMES=()
+RUN_AGAINST_BASE_ENV_VALUES=()
+for RUN_AGAINST_BASE_ENV_K in $(compgen -e | LC_ALL=C grep -xE '[A-Za-z_][A-Za-z0-9_]*' \
+  | grep -vxE 'RUN_AGAINST_BASE_(ENV_.*|SELF|MUTANT|PYTHON)'); do
+  [ -n "${!RUN_AGAINST_BASE_ENV_K+x}" ] || continue
+  RUN_AGAINST_BASE_ENV_NAMES+=("$RUN_AGAINST_BASE_ENV_K")
+  RUN_AGAINST_BASE_ENV_VALUES+=("${!RUN_AGAINST_BASE_ENV_K}")
+done
+# as_caller <program> [args...]: becomes the program, with the caller's variables as they were noted. Only
+# in a process made for it: the helper's own variables of those names are gone. The unset is for a name that
+# is an array here, which an assignment would leave one, and bash exports no array.
+as_caller() {
+  for RUN_AGAINST_BASE_ENV_K in "${!RUN_AGAINST_BASE_ENV_NAMES[@]}"; do
+    unset -v "${RUN_AGAINST_BASE_ENV_NAMES[$RUN_AGAINST_BASE_ENV_K]}"
+    export "${RUN_AGAINST_BASE_ENV_NAMES[$RUN_AGAINST_BASE_ENV_K]}=${RUN_AGAINST_BASE_ENV_VALUES[$RUN_AGAINST_BASE_ENV_K]}"
+  done 2>/dev/null # a variable that bash keeps read-only refuses both, and still is what it was
+  exec -- "$@"
+}
 say() { printf '%s\n' "run-against-base: $*"; }
 # DIE_CTX: a prefix for every refusal while it is set (the --mutants line being read).
 DIE_CTX=
@@ -296,7 +335,7 @@ mutants() {
   "$MUTANTS_PY" -I -B -X utf8 "$dir/mutants.py" "$verb" "$dir" "$@"
 }
 
-[ $# -ge 1 ] || die "usage: run-against-base.sh [options] <suite-path> [--base <ref>] [--also <path>]... [--mutate <file> <sed-expr>]... [--revert <commit> <path>]... [--timeout <s>] [--tally <ERE>] [--mutants <file> [--red <ERE>]] [suite args...]
+[ $# -ge 1 ] || die "usage: run-against-base.sh [options] <suite-path> [--base <ref>] [--also <path>]... [--mutate <file> <sed-expr>]... [--revert <commit> <path>]... [--timeout <s>] [--tally <ERE>] [--mutants <file> [--red <ERE>]] [--check-mutants <spec>.toml] [suite args...]
        run-against-base.sh [options] --command [the same options] -- <program> [args...]
        run-against-base.sh --jobs <n> --mutants <file> [the same options] <suite-path> [suite args...]"
 case "$1" in -h | --help)
@@ -310,13 +349,6 @@ esac
 # shellcheck disable=SC2016 # expanded by the inner bash
 [ -z "$(BASH_ENV='' "$BASH" -c 'kill -INT $$; echo ignored' 2>/dev/null)" ] \
   || die "SIGINT is ignored here (a script's \`&\` does that), and the suite would inherit it, so its result would not be the base's: nothing ran. Start the helper in the foreground, or through issue-wave/scripts/bg-run.sh"
-# Git's repository-local variables (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, ... as `git rev-parse
-# --local-env-vars` lists them; a hook or staged-file tool exports them) are cleared before any
-# git command here, for the helper and the suite alike: this checkout is found from the cwd, the
-# base worktree's own git state is the suite's, and an inherited GIT_INDEX_FILE would otherwise
-# be overwritten by `git worktree add`, losing whatever was staged in it.
-# shellcheck disable=SC2046 # one variable name per word
-unset $(git rev-parse --local-env-vars)
 CMD_MODE=
 suite_arg=
 have_suite=
@@ -329,7 +361,7 @@ case "$1" in
   CMD_MODE=1
   shift
   ;;
---base | --also | --mutate | --revert | --timeout | --tally | --mutants | --red | --jobs) ;;
+--base | --also | --mutate | --revert | --timeout | --tally | --mutants | --check-mutants | --red | --jobs) ;;
 *)
   suite_arg=$1
   have_suite=1
@@ -346,11 +378,11 @@ REV_ARGS=()
 REV_PATHS=()
 TALLY=${RUN_AGAINST_BASE_TALLY:-}
 MUTANTS_FILE=
+CHECK_ONLY=
 RED_FLAG=
 RED=${RUN_AGAINST_BASE_RED:-'^(FAIL|ERROR)[: ]'}
 OPTS=()
 # --jobs, apart from OPTS: a printed command has it before the suite path, where alone it is an option.
-# Every name of --jobs's own starts BM_: a caller's exported JOBS stays the suite's.
 BM_JOBS=1
 LEAD=()
 ended=
@@ -424,7 +456,16 @@ while [ $# -gt 0 ]; do
   --mutants)
     [ $# -ge 2 ] || die "--mutants needs a file of mutants: <file> <sed-expr> lines, or a *.toml spec"
     MUTANTS_FILE=$2
+    CHECK_ONLY=
     OPTS+=(--mutants "$2")
+    shift 2
+    ;;
+  --check-mutants)
+    [ $# -ge 2 ] || die "--check-mutants needs a *.toml spec of mutants"
+    case "$2" in *.toml) ;; *) die "--check-mutants reads a *.toml spec, not $(printf '%q' "$2"): in a list of sed lines, a mutant that does not apply costs its own run alone" ;; esac
+    MUTANTS_FILE=$2
+    CHECK_ONLY=1
+    OPTS+=(--check-mutants "$2")
     shift 2
     ;;
   --red)
@@ -784,7 +825,7 @@ else
       esac
     fi
     case "${1-}" in
-    --base | --also | --mutate | --revert | --timeout | --tally | --mutants | --red)
+    --base | --also | --mutate | --revert | --timeout | --tally | --mutants | --check-mutants | --red)
       # Dropping `--` would let the helper consume the suite's own leading option; use --command
       # to pass it verbatim (with $TOP/scripts/py so lib/ commands work from any subdirectory).
       fixed=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" ${@+"$@"})
@@ -1259,12 +1300,18 @@ SCRATCH=$(mktemp -d "$TMP_ROOT/run-against-base.$$.XXXXXX") \
 # directory by that last component, and `git worktree add`s that run at once race for a shared one (#2027).
 WT="$SCRATCH/base.${SCRATCH##*/run-against-base.}"
 
+# batch_python: sets MUTANTS_PY, and `here`, the directory of this helper.
+batch_python() {
+  here=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd -P) || die "cannot find the directory of $0"
+  MUTANTS_PY=$("$here/py" -c 'import sys; print(sys.executable)') \
+    || die "a batch needs the Python that $here/py looks for (see above)"
+}
 # The mutant batch: one run of this helper per mutant, each with its own worktree and cleanup,
 # from the one commit resolved above, with the --revert commits as resolved above too (a moving
 # ref or a later commit reaches none of them; the carried files are each run's, see the header). Its output is shown live and kept for the report; the report is the header's BOUNDARY
 # shape. The runs go in the background with signals deferred across the launch, as the suite's
 # does below, so a TERM to this shell reaches the mutant run in flight (stop_inner) at once.
-if [ -n "$MUTANTS_FILE" ]; then
+if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
   common=(--base "$sha")
   [ -z "$TALLY" ] || common+=(--tally "$TALLY")
   i=0
@@ -1292,11 +1339,9 @@ if [ -n "$MUTANTS_FILE" ]; then
   # The runs are this helper's copy as the batch started, not the file at $0: the brace group keeps
   # an edit landing mid-batch out of this shell, and the copy keeps it out of the later runs.
   # mutants.py, which reads a spec, applies it in each run and writes the report, is copied too.
-  here=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd -P) || die "cannot find the directory of $0"
+  batch_python
   { cp -p "$0" "$SCRATCH/helper" && cp "$here/../lib/ludics/mutants.py" "$SCRATCH/mutants.py"; } \
     || die "cannot copy $0 and its lib/ludics/mutants.py for the batch's runs"
-  MUTANTS_PY=$("$here/py" -c 'import sys; print(sys.executable)') \
-    || die "a batch needs the Python that $here/py looks for (see above)"
   first=1
   if [ -n "$BM_SPEC" ]; then
     first=0
@@ -1342,7 +1387,9 @@ if [ -n "$MUTANTS_FILE" ]; then
     set -m
     {
       [ -z "${2:-}" ] || exec >"$2" || exit 125
-      RUN_AGAINST_BASE_SELF="$SELF" RUN_AGAINST_BASE_MUTANT=${BM_SPEC:+$1} RUN_AGAINST_BASE_PYTHON="$MUTANTS_PY" exec "$BASH" "$SCRATCH/helper" "${run[@]}" 2>&1
+      RUN_AGAINST_BASE_ENV_NAMES+=(RUN_AGAINST_BASE_SELF RUN_AGAINST_BASE_MUTANT RUN_AGAINST_BASE_PYTHON)
+      RUN_AGAINST_BASE_ENV_VALUES+=("$SELF" "${BM_SPEC:+$1}" "$MUTANTS_PY")
+      as_caller "$BASH" "$SCRATCH/helper" "${run[@]}" 2>&1
     } </dev/null &
     inner_pids[$1]=$!
     set +m
@@ -1548,6 +1595,16 @@ if [ -n "$MUTANT_K" ]; then
     why=$(mutants "$dir" apply "$MUTANT_K" "$WT") || die "$why"
   fi
 fi
+# --check-mutants ends here: the tree is what the batch's run with no mutant would have.
+if [ -n "$CHECK_ONLY" ]; then
+  batch_python
+  [ -z "$SNAP_NOTE" ] || say "$SNAP_NOTE"
+  at="$base ($(git -C "$TOP" rev-parse --short "$sha"))"
+  why=$(mutants "$here/../lib/ludics" try "$MUTANTS_FILE" "$TOP" "$WT") \
+    || die "--check-mutants: not every mutant of $(printf '%q' "$MUTANTS_FILE") applies to $at, and nothing ran:"$'\n'"$why"
+  say "check: every mutant of $(printf '%q' "$MUTANTS_FILE") applies to $at, $why in all; nothing ran"
+  exit 0
+fi
 # A command-mode program with a `/` runs as the run tree's copy, which is checked here, after the
 # copies, reverts and mutations that made it: present, and its interpreter found (an exec failure
 # is still caught at the exec).
@@ -1698,7 +1755,8 @@ if [ -n "$MUTANT" ]; then
   no_tmp="cannot make the mutant's own TMPDIR under $(printf '%q' "${TMPDIR:-/tmp}")"
   SUITE_TMP=$(mktemp -d "${TMPDIR:-/tmp}/rab.XXXXXX") || die "$no_tmp"
   SUITE_TMP=$(CDPATH= cd "$SUITE_TMP" && pwd -P) || die "$no_tmp"
-  export TMPDIR="$SUITE_TMP"
+  RUN_AGAINST_BASE_ENV_NAMES+=(TMPDIR)
+  RUN_AGAINST_BASE_ENV_VALUES+=("$SUITE_TMP")
 fi
 # The suite runs in the background so the INT/TERM traps fire at once rather than after it
 # returns; its output goes through a fifo to tee, which both shows it live and keeps it for the
@@ -1726,7 +1784,7 @@ set -m
 # suite is still the group leader. The `--` keeps a command-mode program named with a leading
 # dash from being read as exec's own option.
 # shellcheck disable=SC2016 # expanded by the inner bash
-bash -c 'cd "$1" && shift && shopt -s execfail && exec -- "$@"
+as_caller bash -c 'cd "$1" && shift && shopt -s execfail && exec -- "$@"
   : >"$0"
   exit 125' "$SCRATCH/execfail" "$WT" "${RUN[@]}" "$@" >"$SCRATCH/fifo" 2>&1 </dev/null &
 child=$!
@@ -1872,7 +1930,7 @@ refuse_unittest_no_tests() {
   fi
   if [ -n "$saw_k" ]; then
     case "${dropped[0]-}" in
-    -- | --base | --also | --mutate | --revert | --timeout | --tally | --mutants | --red)
+    -- | --base | --also | --mutate | --revert | --timeout | --tally | --mutants | --check-mutants | --red)
       dropped=()
       ;;
     esac

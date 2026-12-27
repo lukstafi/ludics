@@ -19,7 +19,8 @@ says otherwise, with the evidence.
   on the base, and `~/ludics/scripts/run-against-base.sh <suite-path> --mutants <spec>.toml` runs it
   once per mutant in a throwaway tree and prints the PR body's table. `--jobs <n>` before the suite
   path runs the mutants side by side; a lower `RUN_AGAINST_BASE_MEMORY` (MiB for each mutant, 8192
-  by default) lets more of them fit. The spec has one `[[mutant]]`
+  by default) lets more of them fit. `--check-mutants <spec>.toml` in place of `--mutants` names every
+  mutant that does not apply and runs nothing: use it before a leg. The spec has one `[[mutant]]`
   per control: `name`, `red` (the test that must fail), `file`, `old`, `new`; the head of
   `~/ludics/lib/ludics/mutants.py` has the other forms.
 - A task that reads free text (a scanner, a lint, a rule over a PR body or Markdown) states its

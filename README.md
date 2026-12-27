@@ -433,7 +433,8 @@ copies the working tree's version of that suite (and of any file named with `--a
 base's, runs it from the base worktree, and reports its exit status and
 pass/fail line (its own refusals exit 125, never the suite's status); the worktree is removed and
 pruned on every exit path, INT and TERM included, and whatever the suite left running is stopped
-with it (its process group: TERM, then KILL after a grace). Started with SIGINT ignored, as a
+with it (its process group: TERM, then KILL after a grace). The suite gets the caller's exported
+variables as they were, whatever names the helper uses itself (#2238). Started with SIGINT ignored, as a
 script's `&` starts a program, it refuses (125; #2108): the suite would inherit that and fail for it. It is a suite run, so wrap it in
 `~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot` like any other, in your
 transport's form (`executions.md`, *Which form a caller uses*).
@@ -488,6 +489,9 @@ plus the `--command` form to pass a literal `--` or a helper option name verbati
   `MISSED`, and exits 1 as a survivor does. With no timeout given, a mutant is stopped after 5 times
   what the run with no mutant took, 60 s at least (`--timeout 0` lifts that; #2027). The closed list
   of forms, with an example of each kind, is the head of `lib/ludics/mutants.py`.
+- `--check-mutants <spec>.toml` (#2238), in place of `--mutants` in the same command, applies every
+  mutant of the spec, each to a copy of the run's tree, and runs nothing: exit 0 when all apply, else
+  125 with every one that does not named, so a spec is right before it is pushed for a leg.
 - `--jobs <n>` (#2183) runs up to `<n>` mutants of either batch side by side, after the one run with
   no mutant, for the same verdicts in one table, whose rows then name the commit each ran against:
   `scripts/run-against-base.sh --jobs 4 --mutants <spec>.toml <suite-path> [suite args...]`. It goes
