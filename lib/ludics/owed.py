@@ -6,7 +6,7 @@ and suitemap.FILES over exact suite paths, section substrings or argument-free
 globs, and for a path these leave uncovered the triggers that
 `scripts/preflight.sh guards` prints. No other Markdown or call graph is inferred. Also select edited suites
 themselves, with each suite that sources an edited one by a line `source "...name"` or `. "...name"`, itself or
-through another, and, for a lib/ file that is no Markdown, pyright with a note on the unit modules, whose full run is CI's, and ahead of those the option
+through another, and, for a lib/ file, a note on the unit modules, whose full run is CI's, with pyright unless it is Markdown, and ahead of those the option
 classification for any prreview/ path, whether or not its options changed.
 Report every otherwise uncovered path: a *.py below lib/ludics/tests/ that is no
 test_*.py is a helper of the unit modules alone (test_owed.py holds every suite
@@ -62,6 +62,7 @@ a green, of a clean tree. Otherwise this reports selection only, never coverage.
 """
 
 import ast
+import functools
 import os
 import re
 import shlex
@@ -101,7 +102,6 @@ SWEEPS = tuple(f"scripts/test-{name}.sh" for name in (
 SWEEP_NOTE = ("# these suites also judge files across the checkout, so check the scope of each guard before carrying"
               " its green: " + " ".join(SWEEPS))
 PREFLIGHT = "scripts/preflight.sh"
-IMPORT = re.compile(r"(?m)^[ \t]*(?:from|import)[ \t](?:[^\n(\\]|\\\n)*(?:\([^)]*\))?")
 IMPORT_NOTE = "and are not on its line, so check whether they test the change:"
 UNCOMPARED = "no two versions were compared, as with --paths, a new file or a mode change"
 OPTIONS = ["# quick first check for a new pr-review option:",
@@ -499,28 +499,40 @@ def sourcing(tree: Tree, library: str) -> list[str]:
     return found[1:]
 
 
+@functools.cache
+def imported(text: str) -> frozenset[str]:
+    """Every dotted name an import statement of this unit module names."""
+    nodes = list(ast.walk(ast.parse(text.encode("latin1"))))
+    found = {alias.name for node in nodes if isinstance(node, ast.Import) for alias in node.names}
+    for node in nodes:
+        if isinstance(node, ast.ImportFrom):
+            above = ["ludics", "tests"][:max(0, 3 - node.level)] if node.level else []
+            origin = ".".join([*above, *([node.module] if node.module else [])])
+            found |= {origin, *(f"{origin}.{alias.name}" for alias in node.names)}
+    return frozenset(found)
+
+
+def dotted(module: str) -> str:
+    return "ludics." + module.removesuffix(".py").replace("/", ".")
+
+
 def importers(tree: Tree, module: str) -> list[str]:
     """The unit modules with an import statement that names the module, or a name of it. One that does not
     parse counts by its text."""
-    stem = module.removesuffix(".py").rpartition("/")[2]
-    dotted = "ludics." + module.removesuffix(".py").replace("/", ".")
+    # Only a file that holds the name is parsed: parsing them all takes seconds. An import statement
+    # spells it whole, and never right after a quote.
+    name = re.compile(rf"""(?<!["'])\b{re.escape(module.removesuffix(".py").rpartition("/")[2])}\b""")
     found: list[str] = []
     for suite in sm.suites(tree):
         text = tree.read(suite) or "" if suite.startswith(UNITS) else ""
-        # Only a likely file is parsed: parsing them all takes seconds.
-        if not any(re.search(rf"\b{stem}\b", statement[0]) for statement in IMPORT.finditer(text)):
+        if not name.search(text):
             continue
         try:
-            nodes = list(ast.walk(ast.parse(text.encode("latin1"))))
+            if dotted(module) not in imported(text):
+                continue
         except (SyntaxError, ValueError):
-            found.append(suite)
-            continue
-        imported = {alias.name for node in nodes if isinstance(node, ast.Import) for alias in node.names}
-        for node in nodes:
-            if isinstance(node, ast.ImportFrom):
-                imported |= {str(node.module), *(f"{node.module}.{alias.name}" for alias in node.names)}
-        if dotted in imported:
-            found.append(suite)
+            pass
+        found.append(suite)
     return found
 
 
@@ -647,7 +659,8 @@ def select(change: Change, diff: list[Change], tree: Tree, mapping: sm.SuiteMap)
             line = [run for part in keys for run in mapping[part]]
             # A part's line is narrower on purpose.
             if module in keys and (missing := {*importers(tree, module)} - {run[0] for run in line}):
-                notes.append(f"# these import {path} {IMPORT_NOTE} {' '.join(suite[len(UNITS):-3] for suite in sorted(missing))}")
+                names = " ".join(shell_quote(u(suite[len(UNITS):-3])) for suite in sorted(missing))
+                notes.append(f"# these import {shell_quote(u(path))} {IMPORT_NOTE} {names}")
     elif path.startswith(UNITS) and path.endswith(".py") and not path.startswith(UNITS + "test_"):
         notes.append(f"# only unit modules import helper {shell_quote(u(path))}, and CI runs them all")
     elif not path.startswith(sm.PACKAGE + "/") and (due := guards(tree, path)):
@@ -716,11 +729,15 @@ def owe(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> tuple[Runs, lis
     return runs, result, bare
 
 
+def packaged(diff: list[Change]) -> bool:
+    """Whether every unit module is owed, by CI's full run: for any file under lib/, Markdown too."""
+    return any(change.path.startswith("lib/") for change in diff)
+
+
 def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap,
              since: tuple[str, list[str]] | None = None) -> list[str]:
     """The notes and commands for the diff; ``since`` is --carry's commit and the paths changed after it."""
     runs, result, _ = owe(diff, tree, mapping)
-    package = PYRIGHT in runs
     if since:
         runs, notes = carry(runs, *since, tree, mapping)
         result += notes
@@ -728,7 +745,7 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap,
         result = [*OPTIONS, *result]
     if PYRIGHT in runs:
         result.append(PYRIGHT)
-    if package:
+    if packaged(diff):
         result.append(UNIT_NOTE)
     units = [path for path in sorted(runs) if path.startswith(UNITS)]
     if units:

@@ -190,18 +190,36 @@ class Selections(unittest.TestCase):
                 ("name", "def f():\n    from ludics.pack.mod import go\n"), ("dotted", "import ludics.pack.mod\n"),
                 ("sibling", "from ludics.pack import model\n"), ("text", "NAME = 'ludics.pack.mod'\n"), ("broken", "from ludics.pack import mod\ndef\n"),
                 ("long", "from ludics.pack import (  # both\n    other,\n    mod,\n)\n"), ("split", "from ludics.pack \\\n    import mod\n"),
+                ("inline", "if NAME: from ludics.pack import mod\n"), ("comment", "from ludics.pack import (\n    # set up (once)\n    mod,)\n"),
+                ("above", "from ..pack import mod\n"), ("top", "from .. import pack\n"), ("beside", "from .pack import mod\n"),
+                ("up", "from ..pack.mod import go\n"),
             ):
                 (tests / f"test_{name}.py").write_text(text, encoding="utf-8")
             path, line = "lib/ludics/pack/mod.py", [(owed.UNITS + "test_named.py",)]
             tree = Tree(tmp)
             _, notes = owed.select(owed.Change(path), [], tree, {"pack/mod.py": line})
-            self.assertEqual(notes, [f"# these import {path} {owed.IMPORT_NOTE} test_broken test_dotted test_long test_module test_name"
-                                    " test_split"])
-            line += [(owed.UNITS + f"test_{name}.py",) for name in ("broken", "dotted", "long", "module", "name", "split")]
+            self.assertEqual(notes, [f"# these import {path} {owed.IMPORT_NOTE} test_above test_broken test_comment test_dotted"
+                                    " test_inline test_long test_module test_name test_split test_up"])
+            line += [(owed.UNITS + f"test_{name}.py",)
+                     for name in ("above", "broken", "comment", "dotted", "inline", "long", "module", "name", "split", "up")]
             self.assertEqual(owed.select(owed.Change(path), [], tree, {"pack/mod.py": line})[1], [])
+
+    def test_the_note_on_importers_quotes_each_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tests = Path(tmp) / owed.UNITS
+            tests.mkdir(parents=True)
+            names = ["test_$(echo bad)'x", "test_caf\u00e9", "test_two\nlines"]
+            for name in names:
+                (tests / f"{name}.py").write_text("import ludics.pack.mod\n", encoding="utf-8")
+            _, [note] = owed.select(owed.Change("lib/ludics/pack/mod.py"), [], Tree(tmp), {"pack/mod.py": []})
+            self.assertNotIn("\n", note)
+            self.assertIn("test_caf\u00e9", note)
+            words = proc.run_tool("bash", ["-c", "printf '<%s>' " + note.partition(owed.IMPORT_NOTE)[2]]).stdout
+            self.assertEqual(words, "".join(f"<{name}>" for name in sorted(names)))
 
     def test_markdown_owes_no_type_check(self) -> None:
         self.assertNotIn(owed.PYRIGHT, self.select("lib/ludics/README.md", "ship-pr/SKILL.md"))
+        self.assertIn(owed.UNIT_NOTE, self.select("lib/ludics/README.md"))
         self.assertIn(owed.PYRIGHT, self.select("lib/ludics/README.md", "lib/ludics/owed.py"))
 
     def test_a_module_every_fleet_verb_imports_selects_both_fleet_suites(self) -> None:

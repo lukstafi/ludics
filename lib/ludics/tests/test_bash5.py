@@ -152,6 +152,18 @@ class Command(unittest.TestCase):
         self.refused(self.ask(head, *(check for check in GREEN if check[0] != UNIT_SHARDS[-1])),
                      f"- every unit module: {UNIT_SHARDS[-1]} has no check run at this head")
 
+    def test_markdown_below_lib_owes_every_shard_and_no_type_check(self) -> None:
+        head = self.edit("lib/ludics/README.md")
+        checks = [(name, "skipped" if name == PYRIGHT else conclusion) for name, conclusion in GREEN]
+        done = self.ask(head, *checks)
+        self.assertEqual(done.rc, 0, done.stderr)
+        self.assertIn("| every unit module | " + "<br>".join(map(link, UNIT_SHARDS)) + " |", done.stdout.splitlines())
+        self.assertNotIn(PYRIGHT, done.stdout)
+        for shard in UNIT_SHARDS:
+            with self.subTest(shard):
+                self.refused(self.ask(head, *(check for check in checks if check[0] != shard)),
+                             f"- every unit module: {shard} has no check run at this head")
+
     def test_a_job_that_is_no_record_is_named_and_no_table_is_printed(self) -> None:
         head = self.edit("scripts/test-wake-lab.sh")
         for conclusion, why in (("skipped", "was skipped"), ("failure", "is red"), ("timed_out", "is red"), (None, "is still running"),
