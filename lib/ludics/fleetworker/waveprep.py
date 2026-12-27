@@ -331,7 +331,7 @@ from ludics.prreview.closekw import closing_refs
 from ludics.prreview.core import shell_quote
 from ludics.prreview.evidence import names_problem
 from ludics.prreview.jqsem import path as json_path
-from ludics.worktreeadd import git_again, worktree_add
+from ludics.worktreeadd import worktree_add, worktree_list
 
 MODES = ("none", "paired", "paired+critique")
 # THE TIER: the site's profile for each difficulty tier (issue-wave/SKILL.md, Launch).
@@ -912,7 +912,7 @@ def check_fresh(prep: Prep) -> None:
     if not prep.remote:  # a remote host's worktree and local branch are its launch's to refuse, on the box
         if os.path.lexists(prep.worktree):
             raise Stop(1, f"WAVE PREP REFUSED {prep.task}: the worktree path {prep.worktree} exists")
-        listed = git_again(prep.wave.checkout, "worktree", "list", "--porcelain")
+        listed = worktree_list(prep.wave.checkout, "--porcelain")
         if listed.rc != 0:
             raise Stop(1, f"WAVE PREP REFUSED {prep.task}: git worktree list failed in {prep.wave.checkout}: {listed.stderr.strip()}")
         if f"branch refs/heads/{prep.branch}" in listed.stdout.split("\n"):

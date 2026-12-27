@@ -3672,10 +3672,8 @@ test_symbolic_ref_refusal() {
 }
 
 test_remote_base_advance() {
-  local real_git advanced_oid hook mode fake_bin log errors rc
-  # reader-gone: the fetch fails as whoever read the helper's stderr goes away, which costs its words
-  # and never the restoration (ludics#2241).
-  for mode in success fetch-failure reader-gone; do
+  local real_git advanced_oid hook mode fake_bin log
+  for mode in success fetch-failure; do
     setup_case "remote-base-advance-$mode" merge main-off main
     real_git=$(command -v git)
     git -C "$CASE_INTEGRATOR" commit --allow-empty -m sibling >/dev/null
@@ -3693,37 +3691,21 @@ test_remote_base_advance() {
     mkdir -p "$fake_bin"
     printf '%s\n' \
       '#!/usr/bin/env bash' \
-      'if [ "$3" = fetch ] && [ "$5" = --no-write-fetch-head ] && [ "$RACE_MODE" != success ]; then' \
-      '  if [ "$RACE_MODE" = reader-gone ]; then' \
-      '    kill "$(cat "$RACE_READER")"' \
-      '    for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$(cat "$RACE_READER")" 2>/dev/null || break; sleep 0.1; done' \
-      '  fi' \
-      '  echo "fatal: refused" >&2; exit 1' \
-      'fi' \
+      'if [ "$3" = fetch ] && [ "$5" = --no-write-fetch-head ] && [ "$RACE_MODE" = fetch-failure ]; then exit 1; fi' \
       'exec "$REAL_GIT" "$@"' >"$fake_bin/git"
     chmod +x "$fake_bin/git"
     log="$CASE_ROOT/cleanup.log"
-    errors="$log"
-    if [ "$mode" = reader-gone ]; then
-      errors="$CASE_ROOT/errors"
-      mkfifo "$errors"
-      cat "$errors" >"$log.read" &
-      echo "$!" >"$CASE_ROOT/reader"
-    fi
-    rc=0
-    PATH="$fake_bin:$PATH" REAL_GIT="$real_git" RACE_INTEGRATOR="$CASE_INTEGRATOR" \
-      RACE_OID="$advanced_oid" RACE_MODE="$mode" RACE_READER="$CASE_ROOT/reader" \
-      "$HELPER" "$CASE_MAIN" "$CASE_SESSION" topic --base main >>"$log" 2>>"$errors" || rc=$?
-    if [ "$rc" = 0 ]; then
+    if PATH="$fake_bin:$PATH" REAL_GIT="$real_git" RACE_INTEGRATOR="$CASE_INTEGRATOR" \
+      RACE_OID="$advanced_oid" RACE_MODE="$mode" \
+      "$HELPER" "$CASE_MAIN" "$CASE_SESSION" topic --base main >"$log" 2>&1; then
       [ "$mode" = success ] || fail "cleanup accepted an unverifiable base advance"
       assert_cleaned
       git -C "$CASE_MAIN" cat-file -e "$advanced_oid^{commit}" ||
         fail "cleanup did not fetch the newly advertised base commit"
     else
-      [ "$mode" != success ] || { cat "$log"; fail "cleanup refused a sibling fast-forward"; }
+      [ "$mode" = fetch-failure ] || { cat "$log"; fail "cleanup refused a sibling fast-forward"; }
       assert_remote_restored_after_local_cleanup
-      assert_eq "$rc" 1 "a refused base advance must exit 1"
-      [ "$mode" = reader-gone ] || grep 'without a verified fast-forward' "$log" >/dev/null ||
+      grep 'without a verified fast-forward' "$log" >/dev/null ||
         fail "cleanup did not refuse at the post-deletion ancestry guard"
     fi
     assert_eq "$(git -C "$CASE_MAIN" ls-remote origin refs/heads/main | awk '{print $1}')" \

@@ -1596,7 +1596,9 @@ if [ -z "$cwd" ]; then
   # "$repo-worktrees" from inside it: the worktree goes beside the checkout's root (ludics#2241).
   case $repo in
     /* | [A-Za-z]:[/\\]*) ;;
-    *) abs=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) && [ -n "$abs" ] || refuse "no git checkout at $repo"
+    *) abs=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null && echo .) || refuse "no git checkout at $repo"
+       abs=${abs%$'\n'.}   # git's own newline alone, not one that ends the path
+       case "$abs" in ''|*$'\n'*) refuse "the path of the checkout at $repo is empty or holds a newline" ;; esac
        repo=$abs ;;
   esac
   cwd="$repo-worktrees/$name"

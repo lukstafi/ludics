@@ -7,8 +7,8 @@ again, a few times, or once for a fetch, which may cost minutes and is safe to r
 ``add`` may be anyone's, so a lock taken here would not keep it out. One that was killed there leaves
 the file empty for good, which the last try reports.
 
-Two forms with one rule: ``worktree_add`` and ``git_again`` (a listing, a fetch) for Python, and for
-the shell of a far-side script the functions of ``WORKTREE_ADD`` and ``FETCH_ORIGIN``.
+Two forms with one rule: ``worktree_add`` and ``worktree_list`` for Python, and for the shell of a
+far-side script the functions of ``WORKTREE_ADD`` and ``FETCH_ORIGIN``.
 ``scripts/run-against-base.sh`` has its own copy of the predicate (``half_written``, #2131), since it
 runs from any checkout without this package.
 
@@ -18,8 +18,7 @@ once, with git's words:
   The reason is not read: an empty file sets no errno. The tries ask for untranslated messages
   (LANGUAGE=C, which leaves the locale to hooks and filters), and an ``add`` for ``--quiet``, so that
   nothing else is in it. A fetch dies of it in its check of what it received, and says so in one more
-  line, ``error: <url> did not send all necessary objects``, which may follow, as may blank lines at
-  the end (git 2.43 leaves one there).
+  line, ``error: <url> did not send all necessary objects``, which may follow in the shell's form.
 - that file, looked up in the checkout's own repository, can be read now, or is gone again.
 - of an ``add``, the new worktree is not there: a post-checkout hook can fail an ``add`` that made it.
 - of an ``add`` asked for a new branch, there is none of that name, or it is at the commit asked for. git
@@ -30,7 +29,9 @@ once, with git's words:
   stays, and the reason is added to git's words. A name made symbolic just before that step loses
   itself alone (``--no-deref``), never the branch it names.
 Not covered: the same read by another git command (``worktree remove``, ``branch -D``), and any call
-that does not go through this module.
+that does not go through this module. The post-merge clean-up's fetches are among those on purpose: to
+try one again is to capture its message, and past the remote topic's deletion a failure in that would
+cost the clean-up git's status and the topic its restoration.
 """
 
 import dataclasses
@@ -43,10 +44,8 @@ from collections.abc import Callable, Mapping, Sequence
 from ludics import proc
 
 TRIES = 5
-FETCH_TRIES = 2
 PAUSE = 0.5
-_HALF_WRITTEN = re.compile(r"fatal: failed to read (?:[^\n]*/)?worktrees/([^/\n]+)/commondir: [^\n]*"
-                           r"(?:\nerror: [^\n]* did not send all necessary objects)?\n*")
+_HALF_WRITTEN = re.compile(r"fatal: failed to read (?:[^\n]*/)?worktrees/([^/\n]+)/commondir: [^\n]*\n?")
 
 type Run = Callable[[Sequence[str], Mapping[str, str]], proc.Completed]
 
@@ -76,12 +75,11 @@ def _half_written(checkout: str, said: str, environ: Mapping[str, str], run: Run
     return not os.path.exists(file)
 
 
-def git_again(checkout: str, *args: str, tries: int = TRIES, run: Run = _run) -> proc.Completed:
-    """``git args`` in ``checkout``, a ``worktree list`` or (``tries=FETCH_TRIES``) a ``fetch``: the last
-    try's result. ``run`` is ``worktree_add``'s."""
+def worktree_list(checkout: str, *options: str, run: Run = _run) -> proc.Completed:
+    """``git worktree list options`` in ``checkout``: the last try's result. ``run`` is ``worktree_add``'s."""
     environ = _untranslated(None)
-    for left in reversed(range(tries)):
-        done = run(["-C", checkout, *args], environ)
+    for left in reversed(range(TRIES)):
+        done = run(["-C", checkout, "worktree", "list", *options], environ)
         if done.rc == 0 or left == 0 or not _half_written(checkout, done.stderr, environ, run):
             return done
         time.sleep(PAUSE)

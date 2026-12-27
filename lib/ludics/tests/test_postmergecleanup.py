@@ -23,7 +23,7 @@ from unittest import mock
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, worktreeadd
 from ludics.postmergecleanup import system
-from ludics.postmergecleanup.cleanup import Cleanup, fetch, path_has_no_link_component
+from ludics.postmergecleanup.cleanup import Cleanup, path_has_no_link_component
 from ludics.postmergecleanup.options import Options as DefaultOptions
 from ludics.postmergecleanup.options import Parsed, UsageError, parse_options, usage_text
 from ludics.postmergecleanup.shellquote import bash_q, utf8_locale
@@ -449,41 +449,10 @@ class Reservations(unittest.TestCase):
             self.assertTrue(refused.exception.message.startswith(
                 f"{refusal}: fatal: failed to read .git/worktrees/half/commondir: "), refused.exception.message)
 
-    def test_the_listing_and_the_fetches_are_made_again(self) -> None:
-        main = self.cleanup.main
-        origin = os.path.join(self.top, "origin")
-        subprocess.run(["git", "clone", "-q", "--bare", main, origin], check=True)
-        subprocess.run(["git", "-C", main, "remote", "add", "origin", origin], check=True)
-        later = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", origin, "commit-tree",
-                                "-p", "main", "-m", "later", "main^{tree}"], check=True, capture_output=True, text=True).stdout.strip()
-        subprocess.run(["git", "-C", origin, "update-ref", "refs/heads/main", later], check=True)
-        self.cleanup.base_remote_ref, self.cleanup.branch = "refs/remotes/origin/main", "main"
-        self.cleanup.origin_push_url, self.cleanup.remote_master = origin, self.cleanup.local_branch_oid
-        with mock.patch.object(worktreeadd, "PAUSE", 0), contextlib.redirect_stderr(io.StringIO()):
-            with half_made_worktree(main, of="worktree list") as calls:
-                self.cleanup.scan_branch_owner("refs/heads/none")
-                self.assertEqual(len(calls()), 2)
-            with half_made_worktree(main, of="fetch") as calls:
-                self.assertEqual((self.cleanup.remote_base_still_integrates(), len(calls())), ("", 2))
-            with half_made_worktree(main, of="fetch") as calls:
-                self.cleanup.prove_integration()
-                self.assertEqual(len(calls()), 2)
-        tip = subprocess.run(["git", "-C", main, "rev-parse", "refs/remotes/origin/main"], check=True, capture_output=True, text=True)
-        self.assertEqual(tip.stdout.strip(), later)
-        with mock.patch("tempfile.TemporaryFile", side_effect=OSError):  # no space: it still fetches, once
-            self.assertEqual(self.cleanup.remote_base_still_integrates(), "")
-
-    def test_a_fetchs_status_outlives_words_that_cannot_be_read(self) -> None:
-        self.cleanup.origin_push_url = os.path.join(self.top, "none")
-        for step in ("seek", "read"):
-            with self.subTest(step), tempfile.TemporaryFile() as real:
-                file = mock.MagicMock(wraps=real)
-                file.__enter__.return_value = file
-                file.__exit__.return_value = None
-                getattr(file, step).side_effect = OSError
-                with mock.patch("tempfile.TemporaryFile", return_value=file):
-                    self.assertEqual(fetch(self.cleanup.main, self.cleanup.origin_push_url), 128)
-                getattr(file, step).assert_called_once()
+    def test_the_listing_is_made_again(self) -> None:
+        with mock.patch.object(worktreeadd, "PAUSE", 0), half_made_worktree(self.cleanup.main, of="worktree list") as calls:
+            self.cleanup.scan_branch_owner("refs/heads/none")
+            self.assertEqual(len(calls()), 2)
 
     def test_a_listing_that_fails_otherwise_is_refused_at_once_in_gits_words(self) -> None:
         said = io.StringIO()
@@ -604,7 +573,7 @@ class Interrupted(unittest.TestCase):
             f.write(
                 "#!/bin/sh\n"
                 'case " $* " in *" fetch --no-tags origin "*)\n'
-                '  kill -TERM "$PPID"; sleep 2; echo "From origin" >&2; : >"$0.finished" ;;\n'
+                '  kill -TERM "$PPID"; sleep 2; : >"$0.finished" ;;\n'
                 'esac\n'
                 f'exec {shutil.which("git")} "$@"\n'
             )
@@ -659,8 +628,7 @@ class Interrupted(unittest.TestCase):
     def test_sigterm_lets_the_running_git_finish(self) -> None:
         # The shell's EXIT trap never signalled a child: a Git killed mid-update would leave its
         # ref lock behind in the caller's repository. The fake's descendants hold the captured
-        # streams, so the run above returns only once the fake has finished, or been killed, as it would
-        # be by writing to a pipe that the helper alone had read.
+        # streams, so the run above returns only once the fake has finished, or been killed.
         self.terminated()
         self.assertTrue(os.path.exists(f"{self.bin}/git.finished"), "the running git was killed")
 

@@ -31,8 +31,8 @@ from ludics.postmergecleanup.options import PROG, Parsed, UsageError, parse_opti
 from ludics.postmergecleanup.shellquote import bash_q as q
 from ludics.postmergecleanup.system import git, substitution
 from ludics.postmergecleanup.transaction import RefTransaction
-from ludics.proc import Completed, decode
-from ludics.worktreeadd import FETCH_TRIES, git_again, worktree_add
+from ludics.proc import Completed
+from ludics.worktreeadd import worktree_add, worktree_list
 
 
 CALLER_TMPDIR = "LUDICS_CALLER_TMPDIR"
@@ -117,32 +117,6 @@ def _run(args: Sequence[str], env: Mapping[str, str]) -> Completed:
     """worktreeadd's git, started by ``system.git``, which leaves one running when the helper is stopped."""
     done = git(*args, out="capture", err="capture", env=env)
     return Completed(done.rc, done.out, done.err)
-
-
-def fetch(checkout: str, *args: str) -> int:
-    """``git fetch args``'s status, git's words passed on. Tried once more over another ``worktree add``'s
-    half-made worktree (worktreeadd.py). Its words go to a file: a fetch left running when the helper is
-    stopped would die writing to a pipe the helper had read, its ref lock left behind. Words that cannot be
-    kept, read or passed on are lost and the status is not: a caller past the topic's deletion has it to
-    restore."""
-    def run(words: Sequence[str], env: Mapping[str, str]) -> Completed:
-        if "fetch" not in words:  # the predicate's own read
-            return _run(words, env)
-        try:
-            file = tempfile.TemporaryFile()
-        except OSError:
-            return Completed(git(*words, env=env).rc, "", "")
-        with file as said:
-            rc = git(*words, err=said, env=env).rc
-            try:
-                said.seek(0)
-                return Completed(rc, "", decode(said.read()))
-            except OSError:
-                return Completed(rc, "", "")
-
-    done = git_again(checkout, "fetch", *args, tries=FETCH_TRIES, run=run)
-    cli.diagnose(done.stderr)
-    return done.rc
 
 
 def reserve(checkout: str, path: str, rev: str, *, detach: bool) -> str:
@@ -1293,7 +1267,7 @@ class Cleanup:
         if snapshot is None:
             fail("could not allocate the worktree list snapshot")
         try:
-            done = git_again(self.main, "worktree", "list", "--porcelain", "-z", run=_run)
+            done = worktree_list(self.main, "--porcelain", "-z", run=_run)
         finally:
             removed = system.unlink(snapshot)
         cli.diagnose(done.stderr)
@@ -1349,7 +1323,8 @@ class Cleanup:
         # A sibling merge preserves the containment already proved: fetch the exact advertised
         # object, never the branch name, and without moving any ref.
         if (
-            fetch(self.main, "--no-tags", "--no-write-fetch-head", self.origin_push_url, oid) != 0
+            git("-C", self.main, "fetch", "--no-tags", "--no-write-fetch-head", self.origin_push_url, oid).rc
+            != 0
             or git("-C", self.main, "merge-base", "--is-ancestor", self.remote_master, oid).rc != 0
         ):
             return (
@@ -1613,7 +1588,7 @@ class Cleanup:
         # the state whose PR merge was independently confirmed.
         if quiet("-C", main, "symbolic-ref", "-q", self.base_remote_ref) == 0:
             fail(f"origin/{base} is symbolic rather than a direct remote-tracking ref")
-        if fetch(main, "--no-tags", "origin", f"+{self.base_local_ref}:{self.base_remote_ref}") != 0:
+        if git("-C", main, "fetch", "--no-tags", "origin", f"+{self.base_local_ref}:{self.base_remote_ref}").rc != 0:
             fail(f"could not fetch origin/{base} explicitly")
         if git("-C", main, "show-ref", "--verify", "--quiet", self.base_remote_ref).rc != 0:
             fail(f"origin/{base} does not exist")

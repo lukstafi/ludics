@@ -162,7 +162,7 @@ del Case  # its forms run the cases
 class Listing(Repo):
     def listed(self) -> proc.Completed:
         with mock.patch.object(worktreeadd, "PAUSE", 0):
-            return worktreeadd.git_again(self.repo, "worktree", "list", "--porcelain")
+            return worktreeadd.worktree_list(self.repo, "--porcelain")
 
     def test_one_that_met_an_empty_commondir_is_made_again(self) -> None:
         with half_made_worktree(self.repo, 2, of="worktree list") as calls:
@@ -183,10 +183,13 @@ class Listing(Repo):
 
 
 class Fetch(Repo):
-    """``fetch`` runs a form of it and returns its status; a checkout one commit behind its origin."""
+    """The far side's ``fetch_origin``, in a checkout one commit behind its origin."""
 
-    def fetch(self) -> int:
-        raise NotImplementedError
+    def fetch(self, seconds: int = 30) -> int:
+        script = 'STATE= BOX_IS_LOCAL=0 BOX=far TMUX_SOCKET=\n' + farside.HELPERS + worktreeadd.FETCH_ORIGIN + 'fetch_origin "$@"\n'
+        done = subprocess.run([BASH, "-c", script, "x", self.repo, str(seconds)], capture_output=True, text=True, check=False)
+        self.assertEqual((done.stdout, done.stderr), ("", ""))
+        return done.returncode
 
     def setUp(self) -> None:
         super().setUp()
@@ -215,20 +218,6 @@ class Fetch(Repo):
         with half_made_worktree(self.repo, 0, of="fetch") as calls:
             self.assertEqual((self.fetch(), len(calls())), (128, 1))
 
-
-class FetchInPython(Fetch):
-    def fetch(self) -> int:
-        with mock.patch.object(worktreeadd, "PAUSE", 0):
-            return worktreeadd.git_again(self.repo, "fetch", "origin", tries=worktreeadd.FETCH_TRIES).rc
-
-
-class FetchInShell(Fetch):
-    def fetch(self, seconds: int = 30) -> int:
-        script = 'STATE= BOX_IS_LOCAL=0 BOX=far TMUX_SOCKET=\n' + farside.HELPERS + worktreeadd.FETCH_ORIGIN + 'fetch_origin "$@"\n'
-        done = subprocess.run([BASH, "-c", script, "x", self.repo, str(seconds)], capture_output=True, text=True, check=False)
-        self.assertEqual((done.stdout, done.stderr), ("", ""))
-        return done.returncode
-
     def test_both_tries_share_the_one_bound(self) -> None:
         # The second try, held for 60 s, is ended when the 6 s that began with the first are over.
         held = '[ "$(grep -c "" "$0.adds")" = 1 ] || exec sleep 60'
@@ -236,9 +225,6 @@ class FetchInShell(Fetch):
             began = time.monotonic()
             self.assertEqual((self.fetch(6), len(calls())), (124, 2))
             self.assertLess(time.monotonic() - began, 9)
-
-
-del Fetch  # its forms run the cases
 
 
 if __name__ == "__main__":

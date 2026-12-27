@@ -2280,6 +2280,24 @@ exec "$REAL_TMUX" -f /dev/null "$@"
         done = prepared("none", "none", root)
         self.assertEqual((done.returncode, done.stdout), (1, "LAUNCH REFUSED far/none: no git checkout at none\n"))
 
+    @unittest.skipUnless(shutil.which("git"), "a launch over a git checkout")
+    def test_a_relative_repo_whose_root_ends_in_a_newline_is_refused(self) -> None:
+        """Read without that newline, its path is the clone's beside it."""
+        root = Path(os.path.realpath(self.dir))
+        want = self.commit(root / "repo", "base")
+        subprocess.run(["git", "clone", "-q", str(root / "repo"), str(root / "repo\n")], check=True)
+        (root / "repo\n/src").mkdir()
+        env = {**os.environ, "STATE": self.dir, "BOX": "far", "BOX_IS_LOCAL": "0", "TMUX_SOCKET": self.sock}
+        done = subprocess.run(["bash", "-s", "--", "w", "codex", "", ".", "claude/w", want, "", "coord", "0", "stamp", "5", "",
+                               "far", "o/r", "1"], input=farside.HELPERS + farside.ghprobe("5") + farside.LAUNCH_PREPARE,
+                              cwd=root / "repo\n/src", env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual((done.returncode, done.stdout),
+                         (1, "LAUNCH REFUSED far/w: the path of the checkout at . is empty or holds a newline\n"))
+        self.assertEqual([name for name in os.listdir(root) if "worktrees" in name], [])
+        for clone in ("repo", "repo\n"):
+            branches = subprocess.run(["git", "-C", str(root / clone), "branch", "--list", "claude/w"], check=True, capture_output=True)
+            self.assertEqual(branches.stdout, b"")
+
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root enters any directory")
     def test_a_checkout_that_cannot_be_entered_starts_nothing(self) -> None:
         """Unresolved, its path would be empty, and the launcher's own directory's commit recorded."""

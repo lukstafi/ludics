@@ -4,7 +4,7 @@ Git is the binary on PATH, looked up at each call, so a suite's fake ``git`` fir
 exactly as it did for the shell; and every call keeps the argument list the shell sent, because
 those fakes match on it. A call says where each stream goes, as the shell's redirections did:
 ``inherit`` (the helper's own stream, for Git's messages the operator reads), ``devnull`` or
-``capture``, or a file open for writing. The environment is the process's own, which ``scrub_git_environment`` has already
+``capture``. The environment is the process's own, which ``scrub_git_environment`` has already
 cleared of every repository-selection variable, so hooks and every other child see what the shell
 helper's children saw.
 
@@ -23,7 +23,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import IO, Literal
+from typing import Literal
 
 from ludics import cli
 from ludics.proc import command_argv, decode, substitution, windows_command_line
@@ -94,7 +94,7 @@ def spawn_args(args: list[str]) -> list[str] | str | None:
 def git(
     *args: str,
     out: Stream = "inherit",
-    err: Stream | IO[bytes] = "inherit",
+    err: Stream = "inherit",
     env: Mapping[str, str] | None = None,
     stdin: bytes | None = None,
 ) -> Done:
@@ -112,7 +112,7 @@ def git(
             argv,
             stdin=None if stdin is None else subprocess.PIPE,
             stdout=_redirect(out),
-            stderr=_redirect(err) if isinstance(err, str) else err,
+            stderr=_redirect(err),
             env=environ,
         )
     except OSError as error:
