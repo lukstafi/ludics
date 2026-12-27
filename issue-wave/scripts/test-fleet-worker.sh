@@ -1627,28 +1627,39 @@ expect "...and the codex preflight" 0 "PREFLIGHT OK" -- \
 expect "...and the native-gemini preflight" 0 "PREFLIGHT OK" -- \
   env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --native-gemini --no-probe
 # The skills a worker needs, stated here as well so that one dropped from the preflight's list shows.
-# Every other skill's link may be missing, and is held to this checkout when it is there; `scratch-skill`
-# is one no worker runs, landed with no change to the preflight (ludics#2190).
-worker_skills="after-merge issue-wave ship-pr wait-and-proceed"
-mkdir "$real_home/ludics/scratch-skill" && echo "# scratch-skill" > "$real_home/ludics/scratch-skill/SKILL.md" &&
-  git -C "$real_home/ludics" add scratch-skill && git -C "$real_home/ludics" commit -q -m "a new skill" &&
-  git -C "$real_home/ludics" push -q origin main && ln -s "$real_home/ludics/scratch-skill" "$real_home/.claude/skills/scratch-skill" ||
-  ko "could not land the scratch skill (setup, not the launcher)"
-for s in $tree_skills scratch-skill; do
-  case " $worker_skills " in *" $s "*) continue ;; esac
+# Every other skill's link may be missing, and is held to this checkout when it is there; the scratch
+# skills are ones no worker runs, landed with no change to the preflight (ludics#2190). One's name is
+# two needed names with a blank between, the other's is a glob and a regular expression.
+worker_skills=(after-merge issue-wave ship-pr wait-and-proceed)
+scratch_skills=("ship-pr wait-and-proceed" "plans[2]")
+for s in "${scratch_skills[@]}"; do
+  mkdir "$real_home/ludics/$s" && echo "# $s" > "$real_home/ludics/$s/SKILL.md" &&
+    ln -s "$real_home/ludics/$s" "$real_home/.claude/skills/$s" || ko "could not write the scratch skill $s (setup, not the launcher)"
+done
+git -C "$real_home/ludics" add -A && git -C "$real_home/ludics" commit -q -m "new skills" && git -C "$real_home/ludics" push -q origin main ||
+  ko "could not land the scratch skills (setup, not the launcher)"
+other_skills=()
+while IFS= read -r s; do
+  for needed in "${worker_skills[@]}"; do [ "$s" != "$needed" ] || continue 2; done
+  other_skills+=("$s")
+done <<EOF
+$tree_skills
+EOF
+for s in ${other_skills[@]+"${other_skills[@]}"} "${scratch_skills[@]}"; do
+  s_re=$(sed 's/[][\\.*^$]/\\&/g' <<<"$s")   # expect matches a regular expression
   rm "$real_home/.claude/skills/$s"
   expect "a box without $s's link passes the claude preflight" 0 "PREFLIGHT OK" -- \
     env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --no-probe
   ln -sfn "$real_home/ludics/ship-pr" "$real_home/.claude/skills/$s"
-  expect "...while one linked to another skill refuses" 1 "skills/$s -> .*/ship-pr (not " -- \
+  expect "...while one linked to another skill refuses" 1 "skills/$s_re -> .*/ship-pr (not " -- \
     env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --no-probe
   ln -sfn "$real_home/ludics/gone" "$real_home/.claude/skills/$s"
-  expect "...and so does a dangling one" 1 "skills/$s -> missing/not a link" -- \
+  expect "...and so does a dangling one" 1 "skills/$s_re -> missing/not a link" -- \
     env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --no-probe
   ln -sfn "$real_home/ludics/$s" "$real_home/.claude/skills/$s"
 done
 unverified_skills=""
-for s in $worker_skills; do
+for s in "${worker_skills[@]}"; do
   rm "$real_home/.claude/skills/$s"
   missing_out=$(env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --no-probe 2>&1); missing_rc=$?
   if [ "$missing_rc" -ne 1 ] || ! grep -Fq ".claude/skills/$s -> missing" <<<"$missing_out"; then
@@ -3018,7 +3029,7 @@ OWN=(env FLEET_SKILLS_REPO="$own" "$own/issue-wave/scripts/fleet-worker.sh")
 cp -R "$TMP/dispatcher" "$own" && for s in issue-wave ship-pr wait-and-proceed after-merge; do
   mkdir -p "$own/$s" && echo "# $s" > "$own/$s/SKILL.md" || ko "could not write the served $s (setup)"
 done
-sed 's/^\(worker_skills=".*\)"$/\1 fresh-skill fresher-skill freshly-skill freshest-skill"/' "$own/$own_far" > "$TMP/own-far" &&
+sed 's/^\(worker_skills=(.*\))$/\1 fresh-skill fresher-skill freshly-skill freshest-skill)/' "$own/$own_far" > "$TMP/own-far" &&
   ! cmp -s "$TMP/own-far" "$own/$own_far" && cat "$TMP/own-far" > "$own/$own_far" || ko "could not list the skills to land (setup)"
 git init -q --bare -b main "$TMP/own.git" && git -C "$own" init -q -b main && git -C "$own" add -A && git -C "$own" commit -q -m served &&
   git -C "$own" remote add origin "$TMP/own.git" && git -C "$own" push -q -u origin main && git clone --no-local -q "$TMP/own.git" "$ownup" ||
