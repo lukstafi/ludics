@@ -36,6 +36,8 @@ scripts/py                       the interpreter wrapper: the first Python >= 3.
                                  `-X utf8 -P` with PYTHONPATH=lib and PYTHONCOERCECLOCALE=0,
                                  the caller's own values noted in LUDICS_CALLER_PYTHONPATH and
                                  LUDICS_CALLER_PYTHONCOERCECLOCALE (scripts/test-py.sh)
+lib/ludics/bytecode.py           the compiled modules of the checkout at ~/ludics, kept under ~/.cache/ludics
+                                 and checked against their source at each start (#2225)
 lib/ludics/cli.py                shared by every entry point: Exit, main (the caller's
                                  PYTHONPATH and PYTHONCOERCECLOCALE back, then main_guard),
                                  main_guard (an Exit's message
@@ -854,6 +856,12 @@ grammar.py
     lib/ludics/tests/test_prreview_mergedry.py
     lib/ludics/tests/test_prreview_mergeholds.py
     lib/ludics/tests/test_prreview_mergeline.py
+
+bytecode.py
+    scripts/test-py.sh
+    issue-wave/scripts/test-fleet-worker.sh usage
+    issue-wave/scripts/test-cache-misses.py
+    lib/ludics/tests/test_bytecode.py
 
 bgrun.py
     issue-wave/scripts/test-fleet-worker.sh "conclude --from-bg-run" tip-run board "execution revisions resolve" "execution leg (under bg-run" "wave kit"

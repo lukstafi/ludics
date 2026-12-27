@@ -203,6 +203,27 @@ caches=$(find "$TMP/served/lib" -name __pycache__ 2>/dev/null)
 [ "$out" = ran ] && [ -z "$caches" ] && ok "a run with PYTHONDONTWRITEBYTECODE unset leaves no __pycache__ under lib/" ||
   ko "a run with PYTHONDONTWRITEBYTECODE unset: output '$out', caches left: $caches"
 
+# The same from a served checkout, ~/ludics, whose compiled modules are kept under ~/.cache (#2225): two
+# starts change no file of it, and the second runs what the first one kept.
+listing() { (cd "$1" && find . -exec ls -ldni {} + && find . -type f -exec cksum {} +) 2>&1; }
+mkdir "$TMP/home" && copy_served "$TMP/home/ludics" || ko "could not copy the served checkout (setup, not the wrapper)"
+kept="$TMP/home/.cache/ludics/bytecode"
+python=$("$PY" -c 'import sys; print(sys.executable)') # the built-in list looks below HOME too
+served_run() {
+  (unset PYTHONDONTWRITEBYTECODE; HOME="$TMP/home" LUDICS_PY_CANDIDATES="$python" "$TMP/home/ludics/scripts/py" -c \
+    'import ludics.fleetworker.farside, ludics.prreview; print("ran")' 2>&1)
+}
+before=$(listing "$TMP/home/ludics")
+out=$(served_run)
+first=$(listing "$kept")
+[ "$out" = ran ] && [ -n "$(find "$kept" -name ludics.fleetworker.farside -type f 2>/dev/null)" ] &&
+  ok "a start from ~/ludics keeps its compiled modules under ~/.cache" || ko "a start from ~/ludics: '$out', kept: $first"
+out=$(served_run)
+[ "$out" = ran ] && [ "$(listing "$kept")" = "$first" ] && ok "a second start finds each of them good" ||
+  ko "a second start: '$out', kept: $(listing "$kept") -- after the first: $first"
+[ "$(listing "$TMP/home/ludics")" = "$before" ] && ok "neither changes a file of ~/ludics or adds one" ||
+  ko "the served checkout changed: $(listing "$TMP/home/ludics") -- was: $before"
+
 # What that copy leaves out it never opens: a file copied and then removed was read, and an edit to
 # it would void this suite's green. So a cp that refuses any argument holding a unit test, the
 # package's README or another subpackage still makes the whole copy.

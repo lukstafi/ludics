@@ -214,7 +214,7 @@ STEPS=(
 # scripts/test-preflight.sh runs.
 # PROMPT_READS: the live files both prompt suites copy or search (checkprompts_cli_harness.py's
 # WORKER, test_checkprompts_cli.py's ROSTER_SOURCE, INSTALLER and PEERS).
-CHECKER='scripts/check-prompts.sh scripts/py lib/ludics/__init__.py lib/ludics/cli.py lib/ludics/fs.py lib/ludics/proc.py lib/ludics/shellquote.py lib/ludics/winargs.py lib/ludics/checkprompts/* lib/ludics/fleetworker/__init__.py lib/ludics/fleetworker/briefparts.py'
+CHECKER='scripts/check-prompts.sh scripts/py lib/ludics/__init__.py lib/ludics/bytecode.py lib/ludics/cli.py lib/ludics/fs.py lib/ludics/proc.py lib/ludics/shellquote.py lib/ludics/winargs.py lib/ludics/checkprompts/* lib/ludics/fleetworker/__init__.py lib/ludics/fleetworker/briefparts.py'
 PROMPT_READS='issue-wave/scripts/fleet-worker.sh scripts/install-linux.sh scripts/fleet-peers.py lib/ludics/fleetworker/config.py'
 GUARDS=(
   "prompt-fixtures:lib/ludics/tests/test_checkprompts_cli.py:*.md lib/ludics/tests/test_checkprompts_cli.py lib/ludics/tests/checkprompts_cli_harness.py lib/ludics/tests/__init__.py $CHECKER ship-pr/scripts/post-merge-cleanup.sh lib/ludics/postmergecleanup/* lib/ludics/worktreeadd.py:$PROMPT_READS"

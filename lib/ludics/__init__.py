@@ -4,4 +4,28 @@ One package, run through ``scripts/py`` (which picks an interpreter >= 3.12 and 
 the path). Each ported script keeps its shell entry point, which forwards to a module here with
 the same arguments; see ``lib/ludics/README.md`` for the layout and the porting rules
 (ludics-lite#403).
+
+This file itself keeps to Python 3.9: cache-misses.py's shim imports ``ludics.winargs`` under any ``python3``.
 """
+
+import os
+import sys
+
+
+def _served_from() -> str:
+    """The home whose ``~/ludics`` this package is part of, the one checkout bytecode.py keeps files for;
+    empty for any other checkout."""
+    home = os.environ.get("HOME", "")
+    try:
+        if os.name == "posix" and sys.version_info >= (3, 12) and os.path.isabs(home) and os.path.samefile(
+                os.path.join(home, "ludics", "lib", "ludics"), __path__[0]):
+            return home
+    except OSError:
+        pass
+    return ""
+
+
+if _home := _served_from():
+    from ludics import bytecode
+
+    bytecode.keep(_home)
