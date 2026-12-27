@@ -103,9 +103,9 @@ OPTIONS = ["# quick first check for a new pr-review option:",
            "scripts/py -m unittest ludics.tests.test_prreview_pathargs"]
 USAGE = "usage: scripts/py -m ludics.owed (--base REF [--head REF] [--carry SHA] | --paths PATH ...)"
 SIDE = 2  # run-python-tests.py's JOBS, the shards or launcher parts one command runs at once
-# What a command of launcher sections may take by the recorded times. The rest of a slot's 1200 s is for a
-# box slower than the recorded one, and for the setup that each part runs first.
-BATCH_SECONDS = 900
+# What a command of launcher sections may take by the recorded times. A slot has 1200 s, and mac-studio
+# took 1.4 times the record: 1053 s for a command of 760.
+BATCH_SECONDS = 800
 # An arm of the launcher's table. Its `*)` arm is a guess for the sections without one, and no record.
 RECORDED = re.compile(r'(?m)^ +"([^"\n]+)"\) seconds=([0-9]+) ;;$')
 PYRIGHT = "npx --yes pyright@1.1.414"
