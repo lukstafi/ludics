@@ -1571,14 +1571,14 @@ test_green_over_a_dispatch_alone_waits_for_the_pr_s_own_run() {
 # head, and that run says as little of the PR's own.
 test_another_branch_s_push_run_waits_for_the_pr_s_own_run() {
   local elsewhere='{"name":"ci","event":"push","head_branch":"v2","status":"completed","conclusion":"success"}'
+  local own='{"id":300,"name":"ci","event":"pull_request","status":"completed","conclusion":"failure"}'
   by_hand_fixture
   RUNS_SEQ=("$(runs_json "[$elsewhere]")")
   run_gate
   assert_eq "$GATE_RC" 4 "another branch's push inside the grace is no verdict ($GATE_OUTPUT)"
   assert_contains "$GATE_OUTPUT" "by a push to another branch, and the head has been in place" "and says so"
   by_hand_fixture
-  RUNS_SEQ=("$(runs_json "[$elsewhere]")" "$(runs_json "[$elsewhere,
-    {\"id\":300,\"name\":\"ci\",\"event\":\"pull_request\",\"status\":\"completed\",\"conclusion\":\"failure\"}]")")
+  RUNS_SEQ=("$(runs_json "[$elsewhere]")" "$(runs_json "[$elsewhere,$own]")")
   run_merge --wait=30
   assert_eq "$MERGE_RC" 1 "the PR's own run, once there, is what judges the head ($MERGE_OUTPUT)"
   assert_eq "$MERGE_CALLS" "" "and its red merges nothing"
