@@ -36,13 +36,13 @@ between groups, setup, helpers and SECTIONS itself is shared. Ambiguity selects
 the whole file. A # note says only what was computed here: for a whole selection of a
 file that has parts, the old and new line where the versions first differ outside them,
 never which edit that was. One fixed note names the suites that judge the checkout.
-The suites a Mac runs under Bash 3.2 are one command of run-bash32.sh, side by side when
-there are several (#217). The launcher is apart from them, in commands that each fit a slot's 20
-minutes: a whole run as its shards at the cuts of macos-weekly.yml, SIDE to a command (#2102), and
+The suites a Mac runs under Bash 3.2 are commands of run-bash32.sh, side by side when
+there are several (#217), each made to fit a slot's 20 minutes. The launcher is apart from the others:
+a whole run as its shards at the cuts of macos-weekly.yml, SIDE to a command (#2102), and
 selected sections by the seconds the launcher records for its own --jobs, each by its exact name in
-one command (#2181). A section with no record has a command of its own, and a note says so. The
-other suites have no recorded times, so nothing says that their command fits. The unit
-modules are one command. A line that ends in a backslash goes on in the next one. A changed
+one command (#2181). The others are packed by MAC_SECONDS, the longest first, as run-suites.sh starts
+them in the order given (#2239). A section or suite with no record has a command of its own, and a note
+says so. The unit modules are one command. A line that ends in a backslash goes on in the next one. A changed
 ship-pr/scripts/test-pr-review-*.sh also names the shard of the hostile runner that holds it, at
 the cuts of skill-scripts.yml. Each cut list is the one NAME: value line of its workflow.
 
@@ -127,12 +127,59 @@ OPTIONS = ["# quick first check for a new pr-review option:",
            "scripts/py -m unittest ludics.tests.test_prreview_pathargs"]
 USAGE = "usage: scripts/py -m ludics.owed (--base REF [--head REF] [--carry SHA] | --paths PATH ...)"
 SIDE = 2  # run-python-tests.py's JOBS, the shards or launcher parts one command runs at once
-# What a command of launcher sections may take by the recorded times. A slot has 1200 s. Whole runs on
+# What a command of launcher sections or other suites may take by the recorded times. A slot has 1200 s. Whole runs on
 # mac-studio took 0.8 and 1.0 times the record of #2213; the rest is for a busier box, as a command of
 # 760 s by the older record took 1053.
 BATCH_SECONDS = 800
 # An arm of the launcher's table. Its `*)` arm is a guess for the sections without one, and no record.
 RECORDED = re.compile(r'(?m)^ +"([^"\n]+)"\) seconds=([0-9]+) ;;$')
+# Seconds of each suite a Mac runs, but the launcher's, whose table is its own: the slowest recent green on
+# mac-studio at two jobs, or macos-weekly.yml's step where no leg ran it. Several numbers are a suite printed
+# as so many parts of SHIP_PR_TEST_SHARD, since it alone may come near BATCH_SECONDS: one number for each.
+# To renew one, read the `PASS [n] (exit 0, Ns) <command>` lines that end the log of a printed command.
+# recorded-times-weekly.yml names those far off, missing or left over.
+MAC_SECONDS: dict[str, tuple[int, ...]] = {
+    "issue-wave/scripts/test-bg-run.sh": (84,),
+    "issue-wave/scripts/test-cache-misses.py": (44,),
+    "issue-wave/scripts/test-fleet-execution.py": (340,),
+    "scripts/test-check-bidi-controls.sh": (3,),
+    "scripts/test-check-jq-shapes.sh": (4,),
+    "scripts/test-check-mkdir-claims.sh": (3,),
+    "scripts/test-check-parse-guards.sh": (8,),
+    "scripts/test-check-ps-pipes.sh": (4,),
+    "scripts/test-check-scratch-dirs.sh": (23,),
+    "scripts/test-fleet-peers.py": (2,),
+    "scripts/test-install-linux.py": (14,),
+    "scripts/test-preflight.sh": (45,),
+    "scripts/test-py.sh": (3,),
+    "scripts/test-python-shards.py": (2,),
+    "scripts/test-run-against-base.sh": (142,),
+    "scripts/test-run-bash32.sh": (2,),
+    "scripts/test-run-suites.sh": (11,),
+    "scripts/test-suite-foot.sh": (1,),
+    "scripts/test-wake-lab-idle.sh": (114,),
+    "scripts/test-wake-lab-linux.sh": (88,),
+    "scripts/test-wake-lab.sh": (418,),
+    "ship-pr/hooks/test-ship-pr-nudge.py": (23,),
+    "ship-pr/scripts/test-post-merge-cleanup.sh": (194,),
+    "ship-pr/scripts/test-pr-review-api-contract.sh": (103,),
+    "ship-pr/scripts/test-pr-review-base-drift.sh": (39,),
+    "ship-pr/scripts/test-pr-review-base-lib.sh": (10,),
+    "ship-pr/scripts/test-pr-review-base-pushless.sh": (106,),
+    "ship-pr/scripts/test-pr-review-base-red.sh": (20,),
+    "ship-pr/scripts/test-pr-review-base-settle.sh": (55,),
+    "ship-pr/scripts/test-pr-review-base-verdict.sh": (36,),
+    "ship-pr/scripts/test-pr-review-budget.sh": (56,),
+    "ship-pr/scripts/test-pr-review-checks-absent.sh": (386,),
+    "ship-pr/scripts/test-pr-review-lib.sh": (288,),
+    "ship-pr/scripts/test-pr-review-merge.sh": (101, 94, 185, 130),
+    "ship-pr/scripts/test-pr-review-reply.sh": (46,),
+    "ship-pr/scripts/test-pr-review-retry.sh": (83,),
+    "ship-pr/scripts/test-pr-review-rounds.sh": (20,),
+    "ship-pr/scripts/test-pr-review-status.sh": (195,),
+    "ship-pr/scripts/test-pr-review-watch.sh": (497,),
+    "wait-and-proceed/scripts/test-wait-for.sh": (3,),
+}
 PYRIGHT = "npx --yes pyright@1.1.414"
 # Past the tests' own 600 s, which one shard fits and the longest list of the map does not.
 UNIT_RUN = "env LUDICS_TEST_WATCHDOG=1200 scripts/py scripts/run-python-tests.py --modules"
@@ -690,8 +737,8 @@ def owed_sections(args: set[str], sections: Collection[str]) -> list[str]:
 
 
 def batches(chosen: list[str], times: dict[str, int]) -> list[list[str]]:
-    """The recorded sections in batches of at most BATCH_SECONDS, as the launcher's --jobs splits each:
-    the longest section left goes to the part with the least."""
+    """The recorded sections or suites in batches of at most BATCH_SECONDS, as the launcher's --jobs splits
+    each: the longest one left goes to the part with the least. So does run-suites.sh, given them longest first."""
     result: list[tuple[list[str], list[int]]] = []
     for name in sorted((name for name in chosen if name in times), key=lambda name: -times[name]):
         if not any(min(parts) + times[name] <= BATCH_SECONDS for _, parts in result):
@@ -715,6 +762,27 @@ def launcher_sections(tree: Tree, args: set[str]) -> list[str]:
     # By exact name: "execution leg" as a plain argument would run five more sections.
     return [*notes, *(f"{BASH32} {FLEET} {JOBS} " + " ".join(quoted(u("--exact=" + name)) for name in batch)
                       for batch in [*batches(chosen, times), *([name] for name in alone)])]
+
+
+def mac_suites(tree: Tree) -> list[str]:
+    """The suites MAC_SECONDS is for."""
+    return [suite for suite in sm.suites(tree)
+            if suite != FLEET and not suite.startswith(UNITS) and "macos" in platforms_of(suite)]
+
+
+def side_by_side(suites: dict[str, tuple[str, bool]]) -> list[str]:
+    """These suites, each with its shell line and whether that runs it whole, as commands that each fit a slot."""
+    times: dict[str, int] = {}
+    for path, (line, whole) in suites.items():
+        seconds = MAC_SECONDS.get(path, ())
+        if whole and len(seconds) > 1:
+            times |= {f"env SHIP_PR_TEST_SHARD={i}/{len(seconds)} {line}": part for i, part in enumerate(seconds)}
+        elif seconds:
+            times[line] = sum(seconds)
+    alone = [path for path in suites if path not in MAC_SECONDS]
+    notes = [f"# MAC_SECONDS records no time for these, so each has a command of its own: {shlex.join(map(u, alone))}"] if alone else []
+    return [*notes, *(command for batch in [*batches(sorted(times, key=lambda line: -times[line]), times),
+                                            *([suites[path][0]] for path in alone)] for command in bash32(batch))]
 
 
 # A run's path and its arguments, none for the whole suite.
@@ -863,7 +931,7 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap,
     if units:
         result.append(" ".join([UNIT_RUN, *(shlex.quote(u(path[len(UNITS):-3])) for path in units)]))
     fleet: list[str] = []
-    mac: list[str] = []
+    mac: dict[str, tuple[str, bool]] = {}
     for path, args in sorted(runs.items()):
         if path in units or path == PYRIGHT:
             continue
@@ -883,8 +951,8 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap,
             words.insert(0, "python3")
         elif path == "ship-pr/scripts/test-post-merge-cleanup.sh":
             words.insert(0, "env SHIP_PR_TEST_JOBS=4")
-        mac.append(" ".join(words))
-    result += [*fleet, *bash32(mac)]
+        mac[path] = " ".join(words), not args
+    result += [*fleet, *side_by_side(mac)]
     return [*result, SWEEP_NOTE, CARRIED_NOTE if since else CARRY_NOTE] if diff else result
 
 
