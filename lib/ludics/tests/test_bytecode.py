@@ -48,8 +48,8 @@ class Served(unittest.TestCase):
         return [sys.executable, "-B", "-X", "utf8", "-P", "-m", "ludics.probe"]
 
     def env(self, home: Path) -> dict[str, str]:
-        kept = {name: value for name, value in os.environ.items() if name != "PYTHONNODEBUGRANGES"}
-        return {**kept, "HOME": str(home), "PYTHONPATH": str(self.package.parent)}
+        """The caller's, its Python settings too: they are in the seal, and this process seals and reads files."""
+        return {**os.environ, "HOME": str(home), "PYTHONPATH": str(self.package.parent)}
 
     def start(self, home: Path | None = None, before: Callable[[], None] | None = None,
               extra: dict[str, str] | None = None) -> tuple[int, str, str]:
@@ -267,7 +267,7 @@ class Served(unittest.TestCase):
 
     def test_a_traceback_has_its_columns_as_this_start_is_set(self) -> None:
         self.module.write_text("def f():\n    return 1 + [][0] + 2\n\n\nf()\n")
-        settings = {"on": {}, "off": {"PYTHONNODEBUGRANGES": "1"}}
+        settings = {"on": {"PYTHONNODEBUGRANGES": ""}, "off": {"PYTHONNODEBUGRANGES": "1"}}
         without = {name: self.start(self.other, extra=extra) for name, extra in settings.items()}
         self.assertNotEqual(without["on"], without["off"])
         # Off first: Python drops the columns of a kept file as it loads one, and cannot make them.
