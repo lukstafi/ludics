@@ -40,8 +40,7 @@ RECOGNISED FORMS (closed; anything else is refused):
 - The keys above, with ``name`` and ``red`` required, in the three shapes above.
 - ``args`` (ludics#2238) is a list of strings, each of one line, one word of the command each: no shell
   reads them. It replaces every word after the suite path and the helper's options, or after the program
-  in the ``--command`` form; ``[]`` is no arguments. In the suite form it may not start with ``--`` or an
-  option of the helper, which would not reach the suite.
+  in the ``--command`` form; ``[]`` is no arguments. A word like an option of the helper is the suite's.
 - ``old`` is exact text, found exactly once in its file, as the run's tree has it before any edit. ``file`` is a regular file of the run's
   tree, reached through no symlink; every other kind (absent, a symlink, a directory, a FIFO, a
   device) is refused. It is rewritten in place there, never in the live tree.
@@ -151,18 +150,15 @@ def texts(table: dict[str, object], key: str) -> list[str]:
     return [text({key: item}, key) for item in items]
 
 
-def words(table: dict[str, object], barred: list[str]) -> list[str] | None:
-    """The mutant's ``args``, if it has any. ``barred``: the words that cannot be a suite's first."""
+def words(table: dict[str, object]) -> list[str] | None:
+    """The mutant's ``args``, if it has any."""
     if "args" not in table:
         return None
     value = table["args"]
     if not isinstance(value, list):
         raise Refused("args must be a list of strings")
     each = "a word of args"
-    args = [text({each: item}, each, empty=True) for item in cast(list[object], value)]
-    if args and args[0] in barred:
-        raise Refused(f"args starts with {args[0]}, which run-against-base.sh hands no suite (its --command form does)")
-    return args
+    return [text({each: item}, each, empty=True) for item in cast(list[object], value)]
 
 
 def only(table: dict[str, object], *keys: str) -> None:
@@ -178,8 +174,8 @@ def edit_of(table: dict[str, object]) -> Edit:
     return edit
 
 
-def mutant_of(table: dict[str, object], top: str, barred: list[str]) -> Mutant:
-    mutant = Mutant(text(table, "name"), texts(table, "red"), args=words(table, barred))
+def mutant_of(table: dict[str, object], top: str) -> Mutant:
+    mutant = Mutant(text(table, "name"), texts(table, "red"), args=words(table))
     if "from" in table:
         only(table, "name", "red", "args", "from", "paths")
         mutant.paths = texts(table, "paths")
@@ -208,9 +204,8 @@ def mutant_of(table: dict[str, object], top: str, barred: list[str]) -> Mutant:
     return mutant
 
 
-def read_spec(source: bytes, top: str, tree: str = "", barred: str = "") -> list[Mutant]:
-    """The spec's mutants, each bad one refused by name; given a tree, one that does not apply there too.
-    ``barred``: the words, with blanks between, that no ``args`` may start with."""
+def read_spec(source: bytes, top: str, tree: str = "") -> list[Mutant]:
+    """The spec's mutants, each bad one refused by name; given a tree, one that does not apply there too."""
     try:
         spec = cast(dict[str, object], tomllib.loads(source.decode()))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
@@ -230,7 +225,7 @@ def read_spec(source: bytes, top: str, tree: str = "", barred: str = "") -> list
         try:
             if not isinstance(table, dict):
                 raise Refused("not a table")
-            mutant = mutant_of(cast(dict[str, object], table), top, barred.split())
+            mutant = mutant_of(cast(dict[str, object], table), top)
             if mutant.name in earlier:
                 raise Refused("its name is an earlier mutant's")
             if tree:
@@ -530,10 +525,10 @@ def report(
 
 
 def main(argv: list[str]) -> int:
-    """``spec <dir> <file> <checkout> <barred words> <suite args>...``, ``lines <dir> <label>...``: write the
-    plan; ``spec`` prints the names. ``lists <dir>`` prints for each mutant the number of the first one with
-    the same arguments and, when the spec has any ``args``, writes that one's to ``args.<number>``, a NUL after
-    each. ``try <dir> <file> <checkout> <tree> <barred words>`` writes no plan: it applies each mutant to a
+    """``spec <dir> <file> <checkout> <suite args>...``, ``lines <dir> <label>...``: write the plan; ``spec``
+    prints the names. ``lists <dir>`` prints for each mutant the number of the first one with the same
+    arguments and, when the spec has any ``args``, writes that one's to ``args.<number>``, a NUL after each.
+    ``try <dir> <file> <checkout> <tree>`` writes no plan: it applies each mutant to a
     copy of the tree, and prints how many there are. ``check <dir> <tree>``, ``apply <dir> <k> <tree>``. ``report <dir> <red ERE>
     <timeout or cap> <memory limit> <against> <heading> <status>...``, a limit of 0 being none and an empty
     ``against`` no such column. ``fit <dir> <jobs> <memory limit>`` prints how many of them fit this box's
@@ -543,10 +538,10 @@ def main(argv: list[str]) -> int:
     try:
         match verb:
             case "spec":
-                mutants = read_spec(Path(rest[0]).read_bytes(), rest[1], barred="".join(rest[2:3]))
+                mutants = read_spec(Path(rest[0]).read_bytes(), rest[1])
                 if any(mutant.args is not None for mutant in mutants):
                     for mutant in mutants:
-                        mutant.args = rest[3:] if mutant.args is None else mutant.args
+                        mutant.args = rest[2:] if mutant.args is None else mutant.args
                 write_plan(mutants, directory)
                 print("\n".join(mutant.name for mutant in mutants))
             case "lists":
@@ -557,7 +552,7 @@ def main(argv: list[str]) -> int:
                         (directory / f"args.{n}").write_bytes(b"".join(os.fsencode(arg) + b"\0" for arg in args))
                 print("\n".join(map(str, alike)))
             case "try":
-                print(len(read_spec(Path(rest[0]).read_bytes(), rest[1], rest[2], "".join(rest[3:4]))))
+                print(len(read_spec(Path(rest[0]).read_bytes(), rest[1], rest[2])))
             case "lines":
                 write_plan([Mutant(label) for label in rest], directory)
             case "check":

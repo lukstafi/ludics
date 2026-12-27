@@ -109,8 +109,8 @@
 #   - --check-mutants names every mutant of a spec that does not apply, one spelled wrongly included,
 #     with 125, says so with 0 when all do, and runs nothing either way (#2238);
 #   - a spec's mutant with `args` runs with these in place of the command line's, and each distinct list
-#     has its own run with no mutant, cap and lines already red; one whose first word the helper would
-#     take is refused; a batch with no suite arguments says that the whole suite runs (#2238);
+#     has its own run with no mutant, cap and lines already red; the helper takes none of these words for
+#     an option of its own; a batch with no suite arguments says that the whole suite runs (#2238);
 #   - this suite runs the sections it is given and refuses a name that matches none, reads nothing a
 #     BASH_ENV file prints, and ends the helpers it runs when it is stopped itself (#2183).
 #
@@ -2486,7 +2486,7 @@ section "caller's environment" && {
 # Every word of the helper's text, its comments' too, that no program below reads for itself, the helper's settings included: a superset
 # of the names it assigns, which a name added later joins with no edit here.
 names=$(LC_ALL=C grep -oE '[A-Za-z_][A-Za-z0-9_]*' "$RAB" | sort -u \
-  | grep -vxE '_|BASH.*|SHELLOPTS|IFS|P?PID|E?UID|(OLD)?PWD|SHLVL|PATH|HOME|TMPDIR|CDPATH|ENV|LANG.*|LC_.*|GIT_.*|XDG_.*|PYTHON.*|RUN_AGAINST_BASE_(DIR|TIMEOUT|TALLY|RED|GRACE|TEE_DRAIN|CAP_FLOOR|MEMORY|SELF|MUTANT|PYTHON)|SECONDS|RANDOM|POSIX.*' | tr '\n' ' ')
+  | grep -vxE '_|BASH.*|SHELLOPTS|IFS|P?PID|E?UID|(OLD)?PWD|SHLVL|PATH|HOME|TMPDIR|CDPATH|ENV|LANG.*|LC_.*|GIT_.*|XDG_.*|PYTHON.*|RUN_AGAINST_BASE_(DIR|TIMEOUT|TALLY|RED|GRACE|TEE_DRAIN|CAP_FLOOR|MEMORY|SELF|MUTANT|PYTHON|WORDS)|SECONDS|RANDOM|POSIX.*' | tr '\n' ' ')
 missing=
 for name in RED TIMEOUT SELF TOP OPTS RUN WT SCRATCH BM_JOBS MUTANTS_FILE RUN_AGAINST_BASE_ENV base child i; do
   case " $names" in *" $name "*) ;; *) missing="$missing $name" ;; esac
@@ -2525,6 +2525,11 @@ env_run --command --mutants "$TMP/m.toml"
 env_is "a spec's batch" 3
 env_run --jobs 2 --command --mutants "$TMP/m.toml"
 env_is "a batch side by side" 3
+# The shell's own options too, which bash exports with BASHOPTS since 4.1 (#2238).
+if env BASHOPTS=nocasematch bash -c '[[ a == A ]]'; then
+  out=$(cd "$R/scripts" && env BASHOPTS=nocasematch RUN_AGAINST_BASE_DIR="$HTMP" "$RAB" --command -- bash -c '[[ a == A ]] && echo MATCHED' 2>&1)
+  if grep -qxF MATCHED <<<"$out"; then ok "a run gives the command the shell options that the caller exported"; else ko "exported shell options -- $out"; fi
+fi
 }
 
 # ---- --tally: a project names its own verdict line (#779) ------------------------------------
@@ -2897,6 +2902,7 @@ section "mutants (arguments)" && {
 cat >"$R/scripts/test-parts.sh" <<'EOF'
 #!/usr/bin/env bash
 . "$(dirname "$0")/lib.sh"
+IFS=' '
 echo "ARGC=$# ARGS=[$*]"
 [ "${1-}" != slow ] || sleep 3
 [ "${1-}" != noisy ] || echo "FAIL: add 2 3"
@@ -2990,37 +2996,42 @@ if [ "$rc" -eq 0 ] && [ "$(grep '^ARGC' <<<"$out" | tr '\n' ' ')" = 'ARGC=2 ARGS
 else
   ko "args in the command form: rc=$rc -- $out"
 fi
-# Every option that the helper reads after a suite path would be taken from the suite's own list.
-own=$("$RAB" --help | grep -oE '^  --[a-z-]+' | tr -d ' ' | grep -vxF -e --jobs; printf '%s\n' --mutants --)
+# The words are the suite's, however they are spelled: each option of the helper, one in capitals, `--`. A
+# caller's startup file that makes bash match without regard to case, or split words at commas, changes none.
+own=$("$RAB" --help | grep -oE '^  --[a-z-]+' | tr -d ' ' | sort -u; printf '%s\n' --command --mutants --TIMEOUT --)
 n=0
 for word in $own; do
   n=$((n + 1))
-  arg_mutant "$word" "args = [\"$word\", \"x\"]"
+  arg_mutant "$word" "args = [\"$word\", \"0\"]"
 done >"$TMP/m.toml"
+printf '%s\n' 'shopt -s nocasematch' "IFS=\$', \\t\\n'" >"$TMP/startup.sh"
+for startup in "" "$TMP/startup.sh"; do
+  BASH_ENV="$startup" RUN_AGAINST_BASE_MEMORY=100 run_rab --jobs 4 test-parts.sh --also test-parts.sh --mutants "$TMP/m.toml"
+  lost=
+  for word in $own; do [ "$(grep -cxF -- "ARGC=2 ARGS=[$word 0]" <<<"$out")" -eq 2 ] || lost="$lost $word"; done
+  if [ "$rc" -eq 0 ] && [ "$n" -ge 12 ] && [ -z "$lost" ] && [ "$(grep -cE '^run-against-base: timeout: [0-9]+s$' <<<"$out")" -eq "$n" ]; then
+    ok "a list that starts with an option of the helper, or --, reaches the suite as it is, and the cap stays${startup:+, under a startup file too}"
+  else
+    ko "args like options${startup:+ under a startup file}: rc=$rc, of $n lists lost:$lost -- $out"
+  fi
+done
 run_rab test-toy.sh --check-mutants "$TMP/m.toml"
-if [ "$rc" -eq 125 ] && [ "$n" -ge 10 ] && [ "$(grep -cE "^\[[0-9]+\] '(--[a-z-]*)': args starts with \1, which" <<<"$out")" -eq "$n" ]; then
-  ok "a list that starts with an option of the helper, or --, is refused, and --check-mutants names each"
+if [ "$rc" -eq 0 ] && grep -qF ", $n in all; nothing ran" <<<"$out"; then ok "...and --check-mutants accepts each"; else ko "--check-mutants with args: rc=$rc -- $out"; fi
+# The count of the suite's words is between a batch and its runs: the command never sees it, and one that a
+# caller exported is not believed, so --timeout is the helper's here.
+printf '%s\n' '#!/bin/sh' 'echo "ARGS=[$*]"; env | grep "^RUN_AGAINST_BASE_WORDS="' 'exit 0' >"$R/scripts/test-words.sh"
+chmod +x "$R/scripts/test-words.sh"
+arg_mutant "a" 'args = ["--timeout", "9"]' >"$TMP/m.toml"
+RUN_AGAINST_BASE_WORDS=3 run_rab test-words.sh --also test-words.sh --mutants "$TMP/m.toml" one
+batch_out=$out
+RUN_AGAINST_BASE_WORDS=3 run_rab test-words.sh --timeout 9 one
+if [ "$(grep -cxF 'ARGS=[--timeout 9]' <<<"$batch_out")" -eq 2 ] && [ "$rc" -eq 0 ] && grep -qxF 'ARGS=[one]' <<<"$out" \
+  && grep -qxF 'run-against-base: timeout: 9s' <<<"$out" && ! grep -q '^RUN_AGAINST_BASE_WORDS=' <<<"$batch_out$out"; then
+  ok "the count of the suite's words reaches no command, and a caller's own is not believed"
 else
-  ko "args that start with one of [$own]: rc=$rc -- $out"
+  ko "the count of the suite's words: rc=$rc -- $out -- in a batch: $batch_out"
 fi
-arg_mutant "a" 'args = ["one"]' >"$TMP/m.toml"
-run_rab test-toy.sh --check-mutants "$TMP/m.toml"
-if [ "$rc" -eq 0 ] && grep -qF ', 1 in all; nothing ran' <<<"$out"; then ok "...and it accepts a good list"; else ko "--check-mutants with args: rc=$rc -- $out"; fi
-# An option is one only as it is spelled, whatever a startup file sets, and only when it is the whole word.
-echo 'shopt -s nocasematch' >"$TMP/nocase.sh"
-arg_mutant "a" 'args = ["--TIMEOUT", "0"]' >"$TMP/m.toml"
-BASH_ENV="$TMP/nocase.sh" run_rab test-parts.sh --also test-parts.sh --mutants "$TMP/m.toml"
-if [ "$rc" -eq 0 ] && [ "$(grep -cxF 'ARGC=2 ARGS=[--TIMEOUT 0]' <<<"$out")" -eq 2 ] && grep -qxF 'run-against-base: timeout: 60s' <<<"$out"; then
-  ok "under a caller's nocasematch a word that only looks like an option is the suite's, and the cap stays"
-else
-  ko "args under nocasematch: rc=$rc -- $out"
-fi
-run_rab test-toy.sh -- '--base --also'
-if [ "$rc" -eq 125 ] && grep -qF 'drop the `--`: ' <<<"$out" && ! grep -qF 'is a helper option name' <<<"$out"; then
-  ok "...and one word that holds two options is no option in the hint for a stray --"
-else
-  ko "a stray -- before '--base --also': rc=$rc -- $out"
-fi
+rm -f "$R/scripts/test-words.sh"
 # The line about the whole suite, for a batch of either form (the other two are above).
 printf '%s\n' 'lib.sh s/+/-/' >"$BM"
 arg_mutant "a" >"$TMP/m.toml"

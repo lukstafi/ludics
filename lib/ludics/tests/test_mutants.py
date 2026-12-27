@@ -89,7 +89,7 @@ class Spec(Case):
             spec(f"[[mutant]]\n{good.replace('"t"', '""')}[[mutant]]\n{good}")
         self.assertRegex(str(caught.exception), r"^\[1\] 'a': red .*\n\[2\] 'a': its name is an earlier mutant's$")
 
-    def test_each_shape_takes_args_and_a_barred_first_word_is_refused(self) -> None:
+    def test_each_shape_takes_args_whatever_the_words(self) -> None:
         repo = Repo.make(self.dir / "repo")
         for shape in (
             'file = "f"\nold = "x"\nnew = "y"',
@@ -100,9 +100,7 @@ class Spec(Case):
             with self.subTest(shape):
                 self.assertEqual(spec(source + '["", "a b", "--base"]', str(repo))[0].args, ["", "a b", "--base"])
                 self.assertEqual(spec(source + "[]", str(repo))[0].args, [])
-                self.assertEqual(spec(source + '["--base"]', str(repo))[0].args, ["--base"])
-                with self.refused(r"^\[1\] 'a': args starts with --base, which"):
-                    mutants.read_spec(f'{source}["--base"]'.encode(), str(repo), barred="-- --base")
+                self.assertEqual(spec(source + '["--base", "--"]', str(repo))[0].args, ["--base", "--"])
 
     def test_the_plan_gives_each_mutant_its_list_and_the_first_one_that_has_it(self) -> None:
         table = '[[mutant]]\nname = "{}"\nred = "t"\nfile = "f"\nold = "x"\nnew = "y"\n{}\n'
@@ -114,7 +112,7 @@ class Spec(Case):
             (['args = ["b"]', "", 'args = ["a b", ""]', "args = []", 'args = ["b"]'], "1\n2\n2\n4\n1\n", some),
         ):
             file.write_text("".join(table.format(k, args) for k, args in enumerate(own)))
-            for verb in ("spec", str(file), "/", "", "a b", ""), ("lists",):
+            for verb in ("spec", str(file), "/", "a b", ""), ("lists",):
                 ran = subprocess.run(
                     [sys.executable, "-I", "-X", "utf8", mutants.__file__, verb[0], str(self.dir), *verb[1:]],
                     capture_output=True,

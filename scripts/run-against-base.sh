@@ -160,9 +160,9 @@
 # all those after the program. Each distinct list, the command line's among them when a mutant has it,
 # gets a run with no mutant, all of them before the first mutant; a mutant's cap and the lines that were
 # red already are those of its own list's run. The table then has a column more, `arguments`, before
-# `against`. In the suite form a list that starts with `--`, or an option that the helper reads after a
-# suite path, is refused, as the command line could not give it either; and a batch, of either form of
-# file, says as it starts for which mutants the suite has no arguments, so that all of it runs.
+# `against`. The helper reads none of these words: one spelled like an option of its own, or `--`, is the
+# suite's. In the suite form a batch, of either form of file, says as it starts for which mutants the
+# suite has no arguments, so that all of it runs.
 # THE CAP (#2027): with no timeout given, by the flag or the variable, each mutant of a spec is
 # stopped after 5 times what the run with no mutant took, and never before 60 s
 # (RUN_AGAINST_BASE_CAP_FLOOR), as --timeout would stop it; the batch prints the seconds. An explicit
@@ -266,7 +266,7 @@
 #     the suite starts.
 # ENVIRONMENT (#2238): the suite, or the command, gets the caller's exported variables as the helper got
 # them, whatever names the helper uses itself, but for git's repository-local ones, which are cleared,
-# a mutant's TMPDIR (WHERE), and RUN_AGAINST_BASE_SELF, _MUTANT and _PYTHON, by which a batch speaks to its
+# a mutant's TMPDIR (WHERE), and RUN_AGAINST_BASE_SELF, _MUTANT, _PYTHON and _WORDS, by which a batch speaks to its
 # runs: no command sees those. BOUNDARY: variables only, so an exported function of a name the helper
 # defines is not kept; and what each bash sets as it starts or moves (PWD, OLDPWD, SHLVL, _) is its own.
 # Exit: the suite's (or command's) own exit status; 124 when the timeout expired; 123 when it held more
@@ -295,8 +295,6 @@ set -uo pipefail
 # be overwritten by `git worktree add`, losing whatever was staged in it.
 # shellcheck disable=SC2046 # one variable name per word
 unset $(git rev-parse --local-env-vars)
-# A caller's BASH_ENV may have set it, and an option is one only as it is spelled (#2238).
-shopt -u nocasematch
 # THE CALLER'S ENVIRONMENT (header). Bash keeps an inherited variable exported when a script assigns it, so
 # the caller's variables are noted here, as `<name>=<value>`, before the first name of the helper's own is
 # assigned. The list's own name comes first, read as the list is made; with no value it is a bare name, which
@@ -310,7 +308,7 @@ note_variables() { # <name>...
 }
 # shellcheck disable=SC2046 # one variable name per word
 note_variables $(compgen -e | LC_ALL=C grep -xE '[A-Za-z_][A-Za-z0-9_]*' \
-  | grep -vxE 'RUN_AGAINST_BASE_(ENV|SELF|MUTANT|PYTHON)')
+  | grep -vxE 'RUN_AGAINST_BASE_(ENV|SELF|MUTANT|PYTHON|WORDS)')
 # put_variables <name>=<value>...: the unset is for a name that is an array here, which an assignment would
 # leave one, and bash exports no array. A variable that bash keeps read-only refuses both, and is as it was.
 put_variables() {
@@ -347,7 +345,12 @@ SELF=${RUN_AGAINST_BASE_SELF:-$0}
 # and the interpreter; the plan and mutants.py are beside the batch's copy of this helper, $0.
 MUTANT_K=${RUN_AGAINST_BASE_MUTANT:-}
 MUTANTS_PY=${RUN_AGAINST_BASE_PYTHON:-}
-unset RUN_AGAINST_BASE_SELF RUN_AGAINST_BASE_MUTANT RUN_AGAINST_BASE_PYTHON
+# A batch's run: how many of its last words are the suite's. The batch has read the options, so these are
+# never compared with one (#2238). Only the batch's copy of this helper has the batch's plan beside it: any
+# other run was given no count, and does not believe one that its caller exported.
+SUITE_WORDS=0
+[ ! -e "${0%/*}/plan.json" ] || SUITE_WORDS=${RUN_AGAINST_BASE_WORDS:-0}
+unset RUN_AGAINST_BASE_SELF RUN_AGAINST_BASE_MUTANT RUN_AGAINST_BASE_PYTHON RUN_AGAINST_BASE_WORDS
 # mutants <dir> <verb> [args...]: the batch's mutants.py on the plan in <dir> (its `main`).
 mutants() {
   local dir=$1 verb=$2
@@ -388,13 +391,6 @@ case "$1" in
   shift
   ;;
 esac
-# The options that are the helper's after a suite path too, so that no suite gets one as its first word.
-OWN_OPTIONS=(--base --also --mutate --revert --timeout --tally --mutants --check-mutants --red)
-own_option() { # <word>
-  local option
-  for option in "${OWN_OPTIONS[@]}"; do [ "$option" != "$1" ] || return 0; done
-  return 1
-}
 base=
 TIMEOUT=${RUN_AGAINST_BASE_TIMEOUT:-}
 TIMEOUT_GIVEN=$TIMEOUT
@@ -417,7 +413,7 @@ ended=
 # suite's. No `--` terminator in suite mode (a leading bare `--` is refused below with the corrected
 # form, and `--command` is the verbatim escape). In command mode the `--` is required, and nothing
 # else may end the options.
-while [ $# -gt 0 ]; do
+while [ $# -gt "$SUITE_WORDS" ]; do
   case "$1" in
   --command)
     # Leading options, then --command: the command form. After a suite path it is the suite's
@@ -838,7 +834,7 @@ else
   # nothing -- which looks like a passing negative control (#1296, #1338). Refuse with 125 and
   # print the corrected command without the leading `--` (plus `--command` to pass a literal `--`
   # or a helper option name verbatim).
-  if [ $# -gt 0 ] && [ "$1" = -- ]; then
+  if [ "$SUITE_WORDS" -eq 0 ] && [ $# -gt 0 ] && [ "$1" = -- ]; then
     orig_args=("$@")
     while [ $# -gt 0 ] && [ "$1" = -- ]; do shift; done
     if [ -n "$module" ] && [ -f "$TOP/scripts/py" ] && [ -x "$TOP/scripts/py" ]; then
@@ -851,7 +847,8 @@ else
       *) cmd_run=("./$suite_arg") ;;
       esac
     fi
-    if own_option "${1-}"; then
+    case "${1-}" in
+    --base | --also | --mutate | --revert | --timeout | --tally | --mutants | --check-mutants | --red)
       # Dropping `--` would let the helper consume the suite's own leading option; use --command
       # to pass it verbatim (with $TOP/scripts/py so lib/ commands work from any subdirectory).
       fixed=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" ${@+"$@"})
@@ -860,14 +857,16 @@ else
         die "in the suite form, there is no \`--\` before a suite's arguments (\`--\` belongs in \`--command [options] -- <program> [args...]\`), and $(printf '%q' "$1") is a helper option name -- use --command to pass it to $(printf '%q' "$rel") verbatim (or place helper options directly after the suite path): $(shell_join "${fixed[@]}") (or with the literal \`--\` preserved: $(shell_join "${verbatim[@]}"))"
       fi
       die "in the suite form, there is no \`--\` before a suite's arguments (\`--\` belongs in \`--command [options] -- <program> [args...]\`), and $(printf '%q' "$1") is a helper option name -- use --command to pass it to $(printf '%q' "$rel") verbatim (or place helper options directly after the suite path): $(shell_join "${fixed[@]}")"
-    else
+      ;;
+    *)
       fixed=("$SELF" ${LEAD[@]+"${LEAD[@]}"} "$suite_arg" ${OPTS[@]+"${OPTS[@]}"} ${@+"$@"})
       if [ -z "$module" ]; then
         verbatim=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" "${orig_args[@]}")
         die "in the suite form, there is no \`--\` before a suite's arguments (\`--\` belongs in \`--command [options] -- <program> [args...]\`; the first non-option word ends the helper's options, so \`--\` would go straight to $(printf '%q' "$rel")); drop the \`--\`: $(shell_join "${fixed[@]}") (or to pass a literal \`--\` to $(printf '%q' "$rel") verbatim: $(shell_join "${verbatim[@]}"))"
       fi
       die "in the suite form, there is no \`--\` before a suite's arguments (\`--\` belongs in \`--command [options] -- <program> [args...]\`; the first non-option word ends the helper's options, so \`--\` would go straight to $(printf '%q' "$rel")); drop the \`--\`: $(shell_join "${fixed[@]}")"
-    fi
+      ;;
+    esac
   fi
 fi
 # A batch's heading names the checkout's commit in full, and whether everything in it was committed as
@@ -1330,9 +1329,6 @@ batch_python() {
   MUTANTS_PY=$("$here/py" -c 'import sys; print(sys.executable)') \
     || die "a batch needs the Python that $here/py looks for (see above)"
 }
-# NOT_FIRST: the words that a mutant's `args` may not start with, as the command line's cannot.
-NOT_FIRST=
-[ -n "$CMD_MODE" ] || NOT_FIRST="-- ${OWN_OPTIONS[*]}"
 # The mutant batch: one run of this helper per mutant, each with its own worktree and cleanup,
 # from the one commit resolved above, with the --revert commits as resolved above too (a moving
 # ref or a later commit reaches none of them; the carried files are each run's, see the header). Its output is shown live and kept for the report; the report is the header's BOUNDARY
@@ -1370,7 +1366,7 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
   { cp -p "$0" "$SCRATCH/helper" && cp "$here/../lib/ludics/mutants.py" "$SCRATCH/mutants.py"; } \
     || die "cannot copy $0 and its lib/ludics/mutants.py for the batch's runs"
   if [ -n "$BM_SPEC" ]; then
-    names=$(mutants "$SCRATCH" spec "$MUTANTS_FILE" "$TOP" "$NOT_FIRST" "$@") \
+    names=$(mutants "$SCRATCH" spec "$MUTANTS_FILE" "$TOP" "$@") \
       || die "--mutants: $(printf '%q' "$MUTANTS_FILE") is refused, and nothing ran:"$'\n'"$names"
     while IFS= read -r line; do BM_NAME+=("$line"); done <<<"$names"
   else
@@ -1419,7 +1415,9 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
     [ -z "$SNAPSHOT" ] || [ "$sha" = "$head" ] || BM_AGAINST="$head and uncommitted edits"
   fi
   BM_RC=()
-  run_of() { # <k> <its list> [suite args...]: sets run, and BM_SHOWN, how a line names the list if there may be several
+  # run_of <k> <its list> [suite args...]: sets run, how many of its last words are the suite's (BM_WORDS), and
+  # how a line names the list if there may be several (BM_SHOWN).
+  run_of() {
     local k=$1 l=$2 word
     shift 2
     BM_SHOWN=
@@ -1429,6 +1427,7 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
       BM_SHOWN=" (no arguments)"
       [ $# -eq 0 ] || BM_SHOWN=" (arguments: $(shell_join "$@"))"
     fi
+    BM_WORDS=$#
     run=("${common[@]}" --timeout "${BM_CAP[$l]:-$TIMEOUT}")
     [ -n "$BM_SPEC" ] || run+=(--mutate "${BM_ARG[$((k - 1))]}" "${BM_EXPR[$((k - 1))]}")
     if [ -n "$CMD_MODE" ]; then run=(--command "${run[@]}" -- "$cmd_word" "$@"); else run=("$suite_abs" "${run[@]}" "$@"); fi
@@ -1444,7 +1443,8 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
     set -m
     {
       [ -z "${2:-}" ] || exec >"$2" || exit 125
-      RUN_AGAINST_BASE_ENV+=("RUN_AGAINST_BASE_SELF=$SELF" "RUN_AGAINST_BASE_MUTANT=${BM_SPEC:+$1}" "RUN_AGAINST_BASE_PYTHON=$MUTANTS_PY")
+      RUN_AGAINST_BASE_ENV+=("RUN_AGAINST_BASE_SELF=$SELF" "RUN_AGAINST_BASE_MUTANT=${BM_SPEC:+$1}" "RUN_AGAINST_BASE_PYTHON=$MUTANTS_PY" \
+        "RUN_AGAINST_BASE_WORDS=$BM_WORDS")
       as_caller "$BASH" "$SCRATCH/helper" "${run[@]}" 2>&1
     } </dev/null &
     inner_pids[$1]=$!
@@ -1679,7 +1679,7 @@ if [ -n "$CHECK_ONLY" ]; then
   batch_python
   [ -z "$SNAP_NOTE" ] || say "$SNAP_NOTE"
   at="$base ($(git -C "$TOP" rev-parse --short "$sha"))"
-  why=$(mutants "$here/../lib/ludics" try "$MUTANTS_FILE" "$TOP" "$WT" "$NOT_FIRST") \
+  why=$(mutants "$here/../lib/ludics" try "$MUTANTS_FILE" "$TOP" "$WT") \
     || die "--check-mutants: not every mutant of $(printf '%q' "$MUTANTS_FILE") applies to $at, and nothing ran:"$'\n'"$why"
   say "check: every mutant of $(printf '%q' "$MUTANTS_FILE") applies to $at, $why in all; nothing ran"
   exit 0
