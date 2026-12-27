@@ -19,6 +19,7 @@ import unittest
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import planclaim
+from ludics.tests.fake import git_warning_once
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 SCRIPT = os.path.join(ROOT, "issue-planning", "scripts", "plan.sh")
@@ -404,6 +405,16 @@ class Publish(PlanCase):
         self.git(self.tree, "worktree", "lock", self.tree)
         self.ends(self.publish(), 0, "PUBLISHED x ", f"THE TREE {self.tree} IS STILL THERE")
         self.assertEqual((self.on_main(), self.held()), ("mine", ""))
+
+    def test_a_tree_git_does_not_read_whole_is_refused_with_nothing_pushed(self) -> None:
+        """ludics#2191: the tree goes once the plan is published, and what git could not list with it."""
+        self.write(self.tree, PLAN, "mine\n")
+        with git_warning_once() as reads:
+            self.ends(self.publish(PATH=os.environ["PATH"]), 2,
+                      "git did not read the whole of this tree (warning: could not open directory 'shut/'); nothing was pushed")
+            self.assertEqual(reads(), 1)
+            self.assertTrue(self.held())
+            self.published(self.publish(PATH=os.environ["PATH"]), "mine")
 
     def test_what_is_no_plan_is_refused_with_nothing_pushed(self) -> None:
         before = self.git(self.origin, "rev-parse", "main")

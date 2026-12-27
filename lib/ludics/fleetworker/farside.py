@@ -21,6 +21,7 @@ composition the near side does around it:
                BOX and its locality): tmux, the worker record's readers, the mkdir lock, ``bounded``,
                the run.sh writer for a claude worker, the stale-tmux-server check; it first clears
                the caller's git repository variables, so every far side's git reads the checkout it names
+  WHOLE_STATUS a whole reading of ``git status``, for STATUS and the other modules' far sides
   FRESHNESS    the skills checkout's freshness, shared by the preflight and ``refresh``
   ghprobe(b)   the GitHub probe (``gh_bound`` = FLEET_GH_TIMEOUT, then GHPROBE), shared by the
                preflight and the far sides that create a worker session (launch, unstick)
@@ -67,6 +68,25 @@ def clear_git_repo_vars(env: MutableMapping[str, str]) -> None:
     """The near side's form of the ``unset`` in ``HELPERS``, over the same names."""
     for name in GIT_REPO_VARS:
         env.pop(name, None)
+
+
+# A whole reading of `git status`, for each far-side script that judges a tree or reports its paths or
+# their count. whole_status <git's arguments, its flags first>: git's paths on stdout and exit 0, or, after whatever paths it listed, one line `git exit <N>: <its first
+# line>` on stderr and exit 1 when git failed, 2 when it exited 0 but warned (of a directory it could
+# not open, say, whose paths it does not list). One git call, its two streams kept apart: a second
+# call could differ from the first. One call is one moment's reading: a tree that changes after it, or
+# as git walks it without a warning, is outside the claim (ludics#2104).
+# Descriptor 3 is the caller's stdout for that call only. One the shell inherited there (a slot's lock
+# can be) is put back after it, and git is not given it, so nothing git leaves running holds the pipe.
+WHOLE_STATUS = r"""whole_status() {
+  local warned rc=0 nl=$'\n'
+  { warned=$(git "$@" 2>&1 1>&3 3>&-) || rc=$?; } 3>&1
+  [ "$rc" != 0 ] || [ -n "$warned" ] || return 0
+  printf 'git exit %s: %s\n' "$rc" "$(printf '%s' "${warned%%"$nl"*}" | LC_ALL=C tr -d '\000-\037\177')" >&2
+  [ "$rc" = 0 ] || return 1
+  return 2
+}
+"""
 
 
 # Every far-side script starts with this, after the paths and BOX (``transport.prelude``): the same
@@ -1893,8 +1913,10 @@ stream_unread() {
 # `status`. Arg: name. The event count, the quiet time, the head and the dirty count print `?` when
 # their source does not read (an unreadable stream file, a tip that does not resolve, a failing
 # `git status`): never 0 events, 0 seconds since the epoch, an empty hash or a clean tree
-# (ludics#1668; wave drive's A STALL judges none of them).
-STATUS = _CLAUDE_STREAM_READERS + r"""name="$1"; d="$WORKERS/$name"
+# (ludics#1668; wave drive's A STALL judges none of them). A `git status` that only warned keeps its
+# count, and the line's end says it is short (ludics#2191): A STALL reads the count for a change alone,
+# and a `?` would end its watch of a worker for as long as one directory there cannot be opened.
+STATUS = WHOLE_STATUS + _CLAUDE_STREAM_READERS + r"""name="$1"; d="$WORKERS/$name"
 [ -f "$d/meta" ] || { echo "UNKNOWN $BOX/$name: never launched here"; exit 3; }
 kind=$(meta_get "$d" kind); cwd=$(meta_get "$d" cwd)
 state=$(state_of "$name")
@@ -1906,8 +1928,11 @@ case "$kind" in
 esac
 # An unreadable stream is `?` events, never 0 (grep exits 1 for none found, 2 when it cannot read).
 events=$(grep -c . "$d/stream.jsonl" 2>/dev/null); [ "$?" -le 1 ] && [ -n "$events" ] || events='?'
+short=""
 if git -C "$cwd" rev-parse --git-dir >/dev/null 2>&1; then
-  if porcelain=$(git -C "$cwd" status --porcelain 2>/dev/null); then dirty=$(grep -c . <<< "$porcelain"); else dirty='?'; fi
+  porcelain=$(whole_status -C "$cwd" status --porcelain 2>/dev/null); src=$?
+  if [ "$src" -ne 1 ]; then dirty=$(grep -c . <<< "$porcelain"); else dirty='?'; fi
+  [ "$src" -ne 2 ] || short=" | git status warned: dirty= is short of what it could not read"
   # The tip by a checked one-line read (`?` when it does not read), its age apart, with no signature
   # lines a log.showSignature config would add (ludics#1668).
   tip=$(git -C "$cwd" rev-parse --verify --quiet --short HEAD 2>/dev/null) && [ -n "$tip" ] || tip='?'
@@ -1934,7 +1959,7 @@ if [ "$kind" = claude ]; then
   n=$(claude_results "$d")
   results=" results=$n"
 fi
-echo "$state $BOX/$name kind=$kind session=$(session_of "$d") stream: ${events} events, ${quiet}s quiet, last=${last:-none}$chan | $wt | resumes=$(meta_get "$d" resumes)$results stderr=$(wc -c < "$d/stderr.log" 2>/dev/null | tr -d ' ')B"
+echo "$state $BOX/$name kind=$kind session=$(session_of "$d") stream: ${events} events, ${quiet}s quiet, last=${last:-none}$chan | $wt | resumes=$(meta_get "$d" resumes)$results stderr=$(wc -c < "$d/stderr.log" 2>/dev/null | tr -d ' ')B$short"
 """
 
 

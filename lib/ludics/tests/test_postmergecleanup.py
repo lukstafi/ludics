@@ -7,6 +7,7 @@ transaction, the base fast-forward's collision scan (#859), the finishing comman
 stripping -- and the entry point's own contract.
 """
 
+import contextlib
 import io
 import os
 import re
@@ -19,12 +20,14 @@ from contextlib import redirect_stderr
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
+from ludics import cli
 from ludics.postmergecleanup import system
 from ludics.postmergecleanup.cleanup import Cleanup, path_has_no_link_component
 from ludics.postmergecleanup.options import Options as DefaultOptions
 from ludics.postmergecleanup.options import Parsed, UsageError, parse_options, usage_text
 from ludics.postmergecleanup.shellquote import bash_q, utf8_locale
 from ludics.postmergecleanup.transaction import RefTransaction
+from ludics.tests.fake import git_warning_once
 
 LIB = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 ROOT = os.path.dirname(LIB)
@@ -398,6 +401,19 @@ class FastForwardCollision(unittest.TestCase):
         self.write(".git/info/exclude", "notes.txt\n")
         self.write("notes.txt", "mine\n")
         self.assertEqual(self.collision("notes.txt"), "notes.txt")
+
+
+    def test_a_status_that_warns_is_no_clean_tree(self) -> None:
+        """ludics#2191: git exits 0 and lists no path of a directory it cannot open."""
+        with git_warning_once() as reads, contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertIsNone(self.cleanup.scan_base_owner_local_data(self.owner))
+            self.assertEqual((self.cleanup.scan_base_owner_local_data(self.owner), reads()), ("", 2))
+        self.assertEqual(said.getvalue(), "warning: could not open directory 'shut/'\n", "git's words reach the caller")
+        self.cleanup.session = self.owner
+        with git_warning_once(), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(cli.Exit, "could not inspect session worktree cleanliness"):
+                self.cleanup.refuse_session_local_data()
+            self.cleanup.refuse_session_local_data()
 
 
 class FinishingCommand(unittest.TestCase):

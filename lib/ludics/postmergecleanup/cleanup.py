@@ -19,7 +19,9 @@ of the remote base after it.
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
+from collections.abc import Mapping
 from typing import NoReturn, assert_never
 
 from ludics import cli
@@ -98,6 +100,15 @@ def captured(*args: str, quiet: bool = False) -> tuple[int, str]:
 def quiet(*args: str) -> int:
     """``git args >/dev/null 2>&1``."""
     return git(*args, out="devnull", err="devnull").rc
+
+
+def whole_status(checkout: str, *args: str, env: Mapping[str, str] | None = None) -> str | None:
+    """``git status --porcelain -z args``, or None, git's words passed on, when git failed or warned: of a
+    directory it cannot open it lists no path and exits 0 (ludics#2191)."""
+    done = git("-C", checkout, "status", "--porcelain", "-z", *args, out="capture", err="capture", env=env)
+    sys.stderr.write(done.err)
+    sys.stderr.flush()
+    return None if done.rc != 0 or done.err.strip() else done.out
 
 
 def path_has_no_link_component(root: str, rest: str) -> bool:
@@ -327,21 +338,12 @@ class Cleanup:
         clear, naming the ignored paths -- shell-quoted, since a pathname is attacker-shaped data.
         No stash is suggested: worktrees share one stash stack with the primary checkout. The
         status is read NUL-delimited, so a name Git would C-quote is judged as itself."""
-        done = git(
-            "-C",
-            self.session,
-            "status",
-            "--porcelain",
-            "-z",
-            "--untracked-files=normal",
-            "--ignored=matching",
-            out="capture",
-        )
-        if done.rc != 0:
+        listed = whole_status(self.session, "--untracked-files=normal", "--ignored=matching")
+        if listed is None:
             fail("could not inspect session worktree cleanliness")
         changed = False
         ignored: list[str] = []
-        for entry in system.nul_records(done.out):
+        for entry in system.nul_records(listed):
             if not entry:
                 continue
             if entry.startswith("!! "):
@@ -380,21 +382,14 @@ class Cleanup:
         """The owner's tracked changes, shell-quoted and comma-joined (empty when there are none);
         None when the status could not be read. Untracked files are not read (the rule above). A
         rename's second ``-z`` field carries no status prefix and is skipped."""
-        done = git(
-            "-C",
-            worktree,
-            "status",
-            "--porcelain",
-            "-z",
-            "--untracked-files=no",
-            out="capture",
-            env={"GIT_INDEX_FILE": index_file} if index_file else None,
+        listed = whole_status(
+            worktree, "--untracked-files=no", env={"GIT_INDEX_FILE": index_file} if index_file else None
         )
-        if done.rc != 0:
+        if listed is None:
             return None
         data: list[str] = []
         original = False
-        for entry in system.nul_records(done.out):
+        for entry in system.nul_records(listed):
             if original:
                 original = False
                 continue
@@ -1704,9 +1699,9 @@ class Cleanup:
                 if not self.refresh_master_owner_to(during):
                     fail(f"local {base} moved and its locked owner could not follow the concurrent tip")
                 local_data = self.scan_base_owner_local_data(original, self.master_owner_index_lock)
+                self.install_master_owner_refresh()
                 if local_data is None:
                     fail(f"could not recheck the {base} owner after its ref moved")
-                self.install_master_owner_refresh()
                 if local_data:
                     fail(f"local {base} moved and its owner gained data; the data was preserved: {local_data}")
             fail(f"local {base} moved after its owner preflight")
@@ -1724,9 +1719,11 @@ class Cleanup:
                 fail(f"{base} moved during refresh and its owner could not follow the concurrent tip")
             # Ignored and untracked files pass here for the preflight gate's reason.
             local_data = self.scan_base_owner_local_data(original, self.master_owner_index_lock)
+            # Installed whatever the recheck read: the ref and the files moved already, and the old index
+            # beside them would show their changes as the owner's own.
+            self.install_master_owner_refresh()
             if local_data is None:
                 fail(f"could not recheck the locked {base} owner")
-            self.install_master_owner_refresh()
             if local_data:
                 fail(f"{base} owner gained local data during its locked update; the data was preserved: {local_data}")
             if during != self.remote_master:

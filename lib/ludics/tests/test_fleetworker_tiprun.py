@@ -25,6 +25,7 @@ from ludics.fleetworker.config import load_config
 from ludics.fleetworker.tiprun import (concluded_line, far_facts, loop_backend, next_id, parse, parse_wait, request_problem,
                                        started_run, yielding_to)
 from ludics.fleetworker.transport import UNREACHABLE, Done, bg_run_source
+from ludics.tests.fake import git_warning_once
 from ludics.tests.wave_harness import captured, wave_data
 
 SHA = "a" * 40
@@ -1312,12 +1313,41 @@ class FarBase(unittest.TestCase):
                            'printf \'%s\\n\' "$d"\n', encoding="utf-8")
         self.fw.chmod(0o755)
 
-    def far(self, base: str = "", how: str = "", bound: str = "300", stub: str = "") -> subprocess.CompletedProcess[str]:
+    def far(self, base: str = "", how: str = "", bound: str = "300", stub: str = "", credit: str = "") -> subprocess.CompletedProcess[str]:
         script = (f"STATE={shlex.quote(str(self.tmp / 'state'))}\nBOX=box\n" + farside.HELPERS + stub
                   + 'fleet_worker() { "$@"; }\n' + tiprun.FAR)
-        args = [str(self.co), self.sha, str(self.tmp / "runs"), str(self.fw), "cpu", "5", "", "0", base, how, bound, "", "", "", "",
+        args = [str(self.co), self.sha, str(self.tmp / "runs"), str(self.fw), "cpu", "5", "", "0", base, how, bound, "", credit, "", "",
                 "w-hip-1", "true"]
         return subprocess.run([self.bash, "-c", script, "x", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    def test_a_checkout_git_does_not_read_whole_is_refused_at_each_check(self) -> None:
+        """ludics#2191: a path git could not list may be a change, and a failed read is no clean tree."""
+        with contextlib.chdir(self.co):
+            hook = Path(".github/fleet-loop-credit")
+            hook.parent.mkdir()
+            hook.write_text("#!/bin/sh\n", encoding="utf-8")
+            hook.chmod(0o755)
+            self.git("add", str(hook))
+            self.git("-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-qm", "hook")
+            self.sha = self.git("rev-parse", "HEAD")
+        warned = f"TIP-RUN REFUSED: {self.co} on box has a status git cannot read whole (git exit 0: warning: could not open directory 'shut/')"
+        for nth, after in enumerate((": a run over uncommitted changes verifies nothing", f" after checking out {self.sha}\n",
+                                     " after the credit query\n"), 1):
+            with self.subTest(nth=nth), git_warning_once(nth) as reads:
+                done = self.far("main", "--tip", credit="main")
+                self.assertEqual((done.returncode, reads()), (1, nth), done.stdout + done.stderr)
+                self.assertIn(warned + after, done.stdout)
+                self.assertFalse(self.seen.exists(), "the slot was never asked")
+        with git_warning_once(4) as reads:
+            done = self.far("main", "--tip", credit="main")
+            self.assertEqual((done.returncode, reads()), (0, 3), done.stdout + done.stderr)
+        self.seen.unlink()
+        (self.co / "stray").touch()
+        self.assertIn(f"{self.co} on box has uncommitted changes (1 path(s)): ", self.far("main", "--tip").stdout)
+        (self.co / ".git" / "index").write_bytes(b"not an index")
+        done = self.far("main", "--tip")
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertRegex(done.stdout, r"has a status git cannot read whole \(git exit 128: .*index")
 
     def test_nested_project_cannot_supply_the_root_hook(self) -> None:
         from ludics.fleetworker import loopcredit

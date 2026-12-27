@@ -1431,7 +1431,9 @@ def _merged_source_tree(checkout: str, merge_sha: str) -> Generator[str]:
                              stdin=subprocess.DEVNULL, env=env)
     dirty_res = proc.run_tool("git", ["--no-optional-locks", "-C", checkout, "status", "--porcelain"],
                               stdin=subprocess.DEVNULL, env=env)
-    if head_res.rc == 0 and head_res.stdout.strip() == target_sha and dirty_res.rc == 0 and not dirty_res.stdout.strip():
+    # A warning counts as a change: git does not list the paths of a directory it could not open (ludics#2191).
+    clean = dirty_res.rc == 0 and not dirty_res.stdout.strip() and not dirty_res.stderr.strip()
+    if head_res.rc == 0 and head_res.stdout.strip() == target_sha and clean:
         yield checkout
         return
 

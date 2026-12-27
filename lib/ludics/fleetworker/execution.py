@@ -180,6 +180,7 @@ from typing import Any, assert_never, cast
 from ludics import bgrun, cli, proc
 from ludics.fleetworker import batchlog, cotenants, group, revision
 from ludics.fleetworker.config import Config, in_roster
+from ludics.fleetworker.farside import WHOLE_STATUS
 from ludics.fleetworker.identity import check_identity, coordinator_id, die, my_token
 from ludics.fleetworker.lease import ASSIGN_STEP_ENV, LEASE_LOST_STATUS, lease_mutation
 from ludics.fleetworker.preflight import knob, refresh_box
@@ -559,26 +560,6 @@ elif [ -e "$f" ]; then
 fi
 printf 'request=%s\n' "$request"
 printf 'said=%s\n' "$said"
-"""
-
-
-# A whole reading of `git status`, for each far-side script that reports a tree's paths or their count
-# (OBSERVED_FROM, and both of leg.py's scripts). whole_status <git's arguments, its flags first>: git's
-# paths on stdout and exit 0, or, after whatever paths it listed, one line `git exit <N>: <its first
-# line>` on stderr and exit 1 when git failed, 2 when it exited 0 but warned (of a directory it could
-# not open, say, whose paths it does not list). One git call, its two streams kept apart: a second
-# call could differ from the first. One call is one moment's reading: a tree that changes after it, or
-# as git walks it without a warning, is outside the claim (ludics#2104).
-# Descriptor 3 is the caller's stdout for that call only. One the shell inherited there (a slot's lock
-# can be) is put back after it, and git is not given it, so nothing git leaves running holds the pipe.
-WHOLE_STATUS = r"""whole_status() {
-  local warned rc=0 nl=$'\n'
-  { warned=$(git "$@" 2>&1 1>&3 3>&-) || rc=$?; } 3>&1
-  [ "$rc" != 0 ] || [ -n "$warned" ] || return 0
-  printf 'git exit %s: %s\n' "$rc" "$(printf '%s' "${warned%%"$nl"*}" | LC_ALL=C tr -d '\000-\037\177')" >&2
-  [ "$rc" = 0 ] || return 1
-  return 2
-}
 """
 
 

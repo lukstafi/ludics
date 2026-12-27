@@ -22,6 +22,7 @@ from ludics.fleetworker import boardstore, farsideclose, registry, takeover
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.sshlog import ADVICE
 from ludics.fleetworker.transport import UNREACHABLE, Done
+from ludics.tests.fake import git_warning_once
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 SHA = "a" * 40
@@ -301,8 +302,15 @@ class Takeover(unittest.TestCase):
         self.board("t7", **self.full())
         rc, out, _ = self.takeover()
         self.assertEqual(rc, 0)
-        self.assertIn(f"- on local: HEAD {self.head}, branch claude/w-7, uncommitted paths unreadable (git status failed)", out)
+        self.assertIn(f"- on local: HEAD {self.head}, branch claude/w-7, uncommitted paths unreadable (git status failed or warned)", out)
         self.assertNotIn("0 uncommitted path(s)", out)
+
+    def test_a_status_that_warns_reads_unreadable_never_clean(self) -> None:
+        self.board("t7", **self.full())
+        with git_warning_once() as reads:
+            rc, out, _ = self.takeover()
+            self.assertEqual((rc, reads()), (0, 1))
+        self.assertIn(f"- on local: HEAD {self.head}, branch claude/w-7, uncommitted paths unreadable (git status failed or warned)", out)
 
     def test_an_unknown_task_or_wave_is_refused(self) -> None:
         self.board("t7", **self.full())

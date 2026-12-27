@@ -212,13 +212,13 @@ class SlotHolder:
 
 
 @contextlib.contextmanager
-def failing_git(*text: str, status: int = 124) -> Generator[FakeTool]:
+def failing_git(*text: str, status: int = 124, said: str = "timed out\n") -> Generator[FakeTool]:
     """The real git first on PATH, but for the calls whose words hold every ``text``: those fail with
-    ``status``, saying ``timed out``."""
+    ``status``, writing ``said`` to stderr."""
     real = shutil.which("git")
     assert real is not None
     with FakeTool("git") as git:
-        git.route((When(text=text), Answer(status, "", "timed out\n")), through=os.path.abspath(real))
+        git.route((When(text=text), Answer(status, "", said)), through=os.path.abspath(real))
         yield git
 
 
@@ -227,7 +227,7 @@ _WARNS_ONCE = """\
 for a; do
   [ "$a" = status ] || continue
   echo status >>"$0.reads"
-  [ -e "$0.warned" ] || { : >"$0.warned"; echo "warning: could not open directory 'shut/'" >&2; }
+  [ "$(grep -c '' "$0.reads")" != %d ] || echo "warning: could not open directory 'shut/'" >&2
   break
 done
 exec %s "$@"
@@ -235,13 +235,13 @@ exec %s "$@"
 
 
 @contextlib.contextmanager
-def git_warning_once() -> Generator[Callable[[], int]]:
-    """The real git first on PATH, its first ``status`` alone warning on stderr, as over a directory it
+def git_warning_once(nth: int = 1) -> Generator[Callable[[], int]]:
+    """The real git first on PATH, its ``nth`` ``status`` alone warning on stderr, as over a directory it
     cannot open that is gone by the next call. Yields the count of ``status`` calls so far (#2104)."""
     real = shutil.which("git")
     assert real is not None
     with FakeTool("git") as git:
         path = Path(git.dir, "git")
-        path.write_text(_WARNS_ONCE % shlex.quote(os.path.abspath(real)), encoding="utf-8")
+        path.write_text(_WARNS_ONCE % (nth, shlex.quote(os.path.abspath(real))), encoding="utf-8")
         reads = Path(f"{path}.reads")
         yield lambda: len(reads.read_text(encoding="utf-8").splitlines()) if reads.exists() else 0

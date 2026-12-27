@@ -21,7 +21,7 @@ from ludics.fleetworker.config import Config
 from ludics.fleetworker.transport import UNREACHABLE, Done
 from ludics.fleetworker.wavebrief import Part
 from ludics.fleetworker.board import payload_of as board_payload_of
-from ludics.tests.fake import Answer, FakeTool, When
+from ludics.tests.fake import Answer, FakeTool, When, git_warning_once
 from ludics.tests.test_fleetworker_registry import supply_facts
 from ludics.tests.wave_harness import C, MIXED, SPLIT, WaveDirCase, captured, git, placed, placed_in, wave_data
 from ludics.tests.wave_harness import setUpModule as setUpModule
@@ -1194,6 +1194,8 @@ class MixedWave(WaveDirCase):
         with open(os.path.join(repo, "left.txt"), "w") as f:
             f.write("x")
         self.assertEqual(state(repo), f"worktree={self.base} dirty=1\n")
+        with git_warning_once():
+            self.assertEqual(state(repo), f"worktree={self.base} dirty=unreadable\n", "one path listed is no whole count")
         os.makedirs(os.path.join(self.dir, "plain dir"))
         self.assertEqual(state(os.path.join(self.dir, "plain dir")), "worktree=unreadable dirty=unreadable\n")
         os.symlink(os.path.join(self.dir, "nowhere"), os.path.join(self.dir, "dangling"))
