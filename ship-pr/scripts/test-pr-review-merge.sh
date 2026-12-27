@@ -4540,6 +4540,73 @@ test_a_merge_commit_that_builds_merges() {
   assert_clone_untouched
 }
 
+# ludics#2246: the checkpoint's hold is read before the merge turn and the build too. The incident is
+# lukstafi/ocannl-staging#3182: a confirm of the previous commit, found after a 314 s build.
+test_a_held_head_is_refused_before_its_turn_and_its_build() {
+  local without_build
+  reset
+  build_fixture compatible
+  CHECKPOINT_COMMENTS="[$CHECKPOINT_BLOCKING,$(checkpoint_post confirm 0123abcd99 'VERDICT: clean')]"
+  run_merge
+  without_build=$MERGE_STDERR
+  assert_eq "$MERGE_RC" 1 "with no build configured the hold refuses ($MERGE_OUTPUT)"
+  MERGE_BUILD_CONFIG=$'command touch "$BUILD_CALLED"; sh ./api.sh\ninput *.sh\ntimeout 120'
+  MERGE_TURNS='lease fleet'
+  export BUILD_CALLED="$TEST_ROOT/held-build-called"
+  export FLEET_ANCHOR=local FLEET_ANCHOR_STATE="$TEST_ROOT/held-anchor"
+  unset FLEET_REGISTRY_PIN
+  FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+  assert_eq "$MERGE_RC" 1 "a confirm of the previous commit refuses ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_STDERR" "the newest names another head, 0123abcd" "naming the head it cleared"
+  assert_eq "$(grep -F 'REFUSING to merge' <<<"$MERGE_STDERR")" "$(grep -F 'REFUSING to merge' <<<"$without_build")" \
+    "in the words of the read before the merge call"
+  [ ! -e "$BUILD_CALLED" ] || bail "the build command ran for a held head"
+  assert_not_contains "$MERGE_STDERR" "merge lease" "no turn was taken"
+  assert_eq "$(grep -c -x 'CALL checkpoint' "$CALLS_FILE")" 1 "on one read of the checkpoint"
+  assert_no_merge_call
+  assert_clone_untouched
+}
+
+test_a_verdict_that_turns_blocking_during_the_build_refuses() {
+  reset
+  build_fixture compatible
+  MERGE_BUILD_CONFIG=$MERGE_BUILD_SH
+  CHECKPOINT_COMMENTS="[$CHECKPOINT_BLOCKING,$(checkpoint_post confirm "$BUILD_HEAD" 'VERDICT: clean')]"
+  CHECKPOINT_COMMENTS_LATER="[$CHECKPOINT_BLOCKING,$(checkpoint_post confirm "$BUILD_HEAD" 'VERDICT: blocking (1 blocking, 0 suggestions)')]"
+  FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+  if [ "$MERGE_BUILD_RUNS" -eq 0 ]; then
+    assert_posix_only_refusal "a merge commit that would build"
+    return 0
+  fi
+  assert_eq "$MERGE_RC" 1 "the verdict posted during the build refuses ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_STDOUT" "merge build $REPO#7: PASSED" "after the build"
+  assert_contains "$MERGE_STDERR" "the confirm for this head is not cleared" "naming the hold"
+  assert_eq "$(grep -c -x 'CALL checkpoint' "$CALLS_FILE")" 2 "read before the build and after it"
+  assert_no_merge_call
+}
+
+# The reason belongs to the read the merge call goes on: once, for the hold that stands then, and not
+# at all when the build fails first.
+test_over_checkpoint_posts_once_and_only_after_the_build() {
+  reset
+  build_fixture compatible
+  MERGE_BUILD_CONFIG=$MERGE_BUILD_SH
+  CHECKPOINT_COMMENTS="[$CHECKPOINT_BLOCKING]"
+  FLEET_LOCAL_BOX=not-a-fleet-box run_merge --over-checkpoint 'the maintainer cleared it on the issue'
+  if [ "$MERGE_BUILD_RUNS" -eq 0 ]; then
+    assert_posix_only_refusal "a merge commit that would build"
+    return 0
+  fi
+  assert_eq "$MERGE_RC" 0 "an override builds and merges ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_STDOUT" "merge build $REPO#7: PASSED" "over the hold"
+  assert_eq "$(grep -c -x 'CALL over-checkpoint' "$CALLS_FILE")" 1 "posting its reason once"
+  MERGE_BUILD_CONFIG=$'command exit 1\ninput *.sh\ntimeout 120'
+  FLEET_LOCAL_BOX=not-a-fleet-box run_merge --over-checkpoint 'the maintainer cleared it on the issue'
+  assert_eq "$MERGE_RC" 1 "a failed build still refuses ($MERGE_OUTPUT)"
+  assert_eq "$(grep -c -x 'CALL over-checkpoint' "$CALLS_FILE")" 0 "and posts no merge that did not happen"
+  assert_no_merge_call
+}
+
 moving_build_fixture() { # <kind> [overlap]
   build_fixture "$1"
   BUILD_LIVE_REMOTE=$(git -C "$BUILD_CLONE" remote get-url origin)
@@ -4668,7 +4735,8 @@ test_a_merge_the_prs_own_run_tested_is_not_built_again() {
 
 test_a_checkpoint_holds_a_merge_the_prs_own_run_tested() {
   merge_ref_fixture nothing
-  CHECKPOINT_COMMENTS="[$CHECKPOINT_BLOCKING]"
+  # Posted after the read before the build, which would refuse with nothing stood in.
+  CHECKPOINT_COMMENTS_LATER="[$CHECKPOINT_BLOCKING]"
   BUDGET_DIR="$TEST_ROOT/merge ref hold state" FLEET_LOCAL_BOX=not-a-fleet-box run_merge
   [ "$MERGE_BUILD_RUNS" -ne 0 ] || return 0
   assert_eq "$MERGE_RC" 1 "the review checkpoint still holds it ($MERGE_OUTPUT)"
@@ -6175,6 +6243,9 @@ tests=(
   test_require_green_takes_a_waived_red
   test_a_merge_commit_that_does_not_build_is_refused
   test_a_merge_commit_that_builds_merges
+  test_a_held_head_is_refused_before_its_turn_and_its_build
+  test_a_verdict_that_turns_blocking_during_the_build_refuses
+  test_over_checkpoint_posts_once_and_only_after_the_build
   test_a_build_whose_base_moves_refreshes_with_the_full_command
   test_a_merge_the_prs_own_run_tested_is_not_built_again
   test_a_checkpoint_holds_a_merge_the_prs_own_run_tested

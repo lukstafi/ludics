@@ -2630,7 +2630,8 @@ The merge harness pins every row and a near miss of it. The near misses fail at 
 
 Agent notes (wave-20261119-ludics, t1242; refs #1242): `Merge.checkpoint_gate` reads the PR's
 issue comments before every attempt in `merge_call`, ahead of the merge build's last ref check,
-for the gated head; `prreview/checkpoint.py`
+for the gated head, and once before the merge turn and build where the repository has a
+merge-build config (#2246, `checkpoint_preflight`); `prreview/checkpoint.py`
 owns the posted form (heading, footer suffix, verdict grammar) and `wave review` imports it, so a
 change to what the checkpoint posts changes what `merge` reads in the same file. Every merge
 fixture answers `issues/7/comments?per_page=100` (an empty list is "no checkpoint"); a fixture
