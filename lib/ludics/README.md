@@ -2639,7 +2639,7 @@ The merge harness pins every row and a near miss of it. The near misses fail at 
 Agent notes (wave-20261119-ludics, t1242; refs #1242): `Merge.checkpoint_gate` reads the PR's
 issue comments before every attempt in `merge_call`, ahead of the merge build's last ref check,
 for the gated head, and once before the merge turn and build where the repository has a
-merge-build config (#2246, `checkpoint_preflight`); `prreview/checkpoint.py`
+merge-build config (#2246, `holds_preflight`); `prreview/checkpoint.py`
 owns the posted form (heading, footer suffix, verdict grammar) and `wave review` imports it, so a
 change to what the checkpoint posts changes what `merge` reads in the same file. Every merge
 fixture answers `issues/7/comments?per_page=100` (an empty list is "no checkpoint"); a fixture
@@ -2648,7 +2648,10 @@ head is not hex can never clear a hold.
 
 Agent notes (wave-20261224-ludics, t1966; refs #1966): `prreview/evidence.py` holds the evidence
 lines' grammar and the hold, and reads nothing. `Merge.pre_merge_reads` hands `checkpoint_gate` and
-`evidence_gate` ONE read of the comments an attempt, and `wave review`'s confirm reads them itself. An
+`evidence_gate` ONE read of the comments an attempt, and `wave review`'s confirm reads them itself.
+`holds_preflight` judges the open threads and the same two gates once before the merge turn and build
+(#2271), where a read that fails decides nothing: a fixture whose hold must appear after the build has
+to answer the first read without it. An
 answer releases a run only when it follows that run's first `finding`, so a fixture that posts the
 answer first still holds. A project's list is the `evidence` lines of its `ship-pr-merge-build`.
 

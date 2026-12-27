@@ -64,8 +64,10 @@ PR_BODY="A body with nothing to close."  # what the body read answers with
 PR_BODY_LATER=""                       # nonempty = what the SECOND body read on answers with
 BODY_FAIL=""                           # nonempty = the body read answers with a 404
 THREADS_JSON='[]'                      # the PR's review threads (review_thread rows)
-THREADS_JSON_LATER=""                  # nonempty = what the SECOND threads read on answers with
+THREADS_JSON_LATER=""                  # nonempty = what the threads read answers with from read THREADS_LATER_AT on
+THREADS_LATER_AT=2
 FAIL_GRAPHQL=""                        # nonempty = the review-threads read gets a 503
+HOLD_READS_FAIL_UNTIL=""               # nonempty = the threads and comments reads get a 503 until this file exists
 # The review checkpoint's posts (checkpoint.py, #1242): the PR's issue comments as the endpoint
 # serves them (checkpoint_post rows); CHECKPOINT_FAIL nonempty = that read gets a 503. The
 # --over-checkpoint post is logged as CALL over-checkpoint and its body kept in the file below.
@@ -597,7 +599,7 @@ gh() {
     *"repos/$REPO/issues/7/comments?per_page=100")
       printf 'CALL checkpoint\n' >>"$CALLS_FILE"
       reads=$(fixture_call_count checkpoint) || return 1
-      if [ -n "$CHECKPOINT_FAIL" ]; then
+      if [ -n "$CHECKPOINT_FAIL" ] || { [ -n "$HOLD_READS_FAIL_UNTIL" ] && [ ! -e "$HOLD_READS_FAIL_UNTIL" ]; }; then
         printf 'gh: 503 No server is currently available to service your request\n' >&2
         return 1
       fi
@@ -649,12 +651,12 @@ gh() {
     *reviewThreads*)
       printf 'CALL reviewThreads\n' >>"$CALLS_FILE"
       reads=$(fixture_call_count threads) || return 1
-      if [ -n "$FAIL_GRAPHQL" ]; then
+      if [ -n "$FAIL_GRAPHQL" ] || { [ -n "$HOLD_READS_FAIL_UNTIL" ] && [ ! -e "$HOLD_READS_FAIL_UNTIL" ]; }; then
         printf 'gh: 503 No server is currently available to service your request\n' >&2
         return 1
       fi
       gh_fixture_parse "$@"
-      if [ -n "$THREADS_JSON_LATER" ] && [ "$reads" -ge 2 ]; then
+      if [ -n "$THREADS_JSON_LATER" ] && [ "$reads" -ge "$THREADS_LATER_AT" ]; then
         gh_fixture_answer "$(review_threads_answer "$THREADS_JSON_LATER" "$@")"
       else
         gh_fixture_answer "$(review_threads_answer "$THREADS_JSON" "$@")"
@@ -901,7 +903,9 @@ reset() {
   BODY_FAIL=""
   THREADS_JSON='[]'
   THREADS_JSON_LATER=""
+  THREADS_LATER_AT=2
   FAIL_GRAPHQL=""
+  HOLD_READS_FAIL_UNTIL=""
   CHECKPOINT_COMMENTS='[]'
   CHECKPOINT_COMMENTS_LATER=""
   CHECKPOINT_FAIL=""
@@ -4607,6 +4611,103 @@ test_over_checkpoint_posts_once_and_only_after_the_build() {
   assert_no_merge_call
 }
 
+# ludics#2271: the open threads and the evidence owed are read there too.
+# assert_refused_before_the_build <what>: the merge the case set up, first with no build configured and
+# then with one and turns: refused alike, with no turn taken and no build run.
+assert_refused_before_the_build() {
+  local without_build
+  run_merge
+  without_build=$MERGE_STDERR
+  assert_eq "$MERGE_RC" 1 "with no build configured $1 refuses ($MERGE_OUTPUT)"
+  MERGE_BUILD_CONFIG=$'command touch "$BUILD_CALLED"; sh ./api.sh\ninput *.sh\ntimeout 120'
+  MERGE_TURNS='lease fleet'
+  export BUILD_CALLED="$TEST_ROOT/early-build-called"
+  export FLEET_ANCHOR=local FLEET_ANCHOR_STATE="$TEST_ROOT/early-anchor"
+  unset FLEET_REGISTRY_PIN
+  FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+  assert_eq "$MERGE_RC" 1 "$1 refuses with the same status before the build ($MERGE_OUTPUT)"
+  assert_eq "$(grep -F 'REFUSING to merge' <<<"$MERGE_STDERR")" "$(grep -F 'REFUSING to merge' <<<"$without_build")" \
+    "in the words of the read before the merge call"
+  [ ! -e "$BUILD_CALLED" ] || bail "the build command ran despite $1"
+  assert_not_contains "$MERGE_STDERR" "merge lease" "no turn was taken"
+  assert_no_merge_call
+  FLEET_LOCAL_BOX=not-a-fleet-box run_merge --over-checkpoint 'the maintainer cleared it on the issue'
+  assert_eq "$MERGE_RC" 1 "--over-checkpoint does not go over $1 ($MERGE_OUTPUT)"
+  [ ! -e "$BUILD_CALLED" ] || bail "the build command ran despite $1, under --over-checkpoint"
+  assert_eq "$(grep -c -x 'CALL over-checkpoint' "$CALLS_FILE")" 0 "and posts no merge that did not happen"
+  assert_no_merge_call
+  assert_clone_untouched
+}
+
+test_an_open_thread_is_refused_before_its_turn_and_its_build() {
+  reset
+  build_fixture compatible
+  THREADS_JSON="[$(review_thread 4053098120 false)]"
+  assert_refused_before_the_build "an open thread"
+  assert_contains "$MERGE_STDERR" "1 review thread(s) still UNRESOLVED — 4053098120" "naming the thread"
+}
+
+test_owed_evidence_is_refused_before_its_turn_and_its_build() {
+  reset
+  build_fixture compatible
+  CHECKPOINT_COMMENTS="[$(evidence_comment "ship-pr-evidence: finding compare head=$BUILD_HEAD run=rog:/runs/1")]"
+  assert_refused_before_the_build "a finding nobody answered"
+  assert_contains "$MERGE_STDERR" "\`compare\` ended with a finding nobody has answered" "naming the evidence"
+  reset
+  build_fixture compatible
+  CHECKPOINT_COMMENTS="[$(checkpoint_post at-open "$BUILD_HEAD" 'VERDICT: clean' | jq -c '.body |= sub("\n"; "\nship-pr-evidence: owes compare\n")')]"
+  assert_refused_before_the_build "owed evidence with no result"
+  assert_contains "$MERGE_STDERR" "\`compare\` has no result for ${BUILD_HEAD:0:8}" "naming the evidence"
+}
+
+test_a_thread_or_a_finding_posted_during_the_build_refuses() {
+  local hold
+  for hold in thread finding; do
+    reset
+    build_fixture compatible
+    MERGE_BUILD_CONFIG=$MERGE_BUILD_SH
+    if [ "$hold" = thread ]; then
+      THREADS_JSON_LATER="[$(review_thread 4095865442 false)]"
+    else
+      CHECKPOINT_COMMENTS_LATER="[$(evidence_comment "ship-pr-evidence: finding compare head=$BUILD_HEAD run=rog:/runs/1")]"
+    fi
+    FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+    if [ "$MERGE_BUILD_RUNS" -eq 0 ]; then
+      assert_posix_only_refusal "a merge commit that would build"
+      return 0
+    fi
+    assert_eq "$MERGE_RC" 1 "a $hold posted during the build refuses ($MERGE_OUTPUT)"
+    assert_contains "$MERGE_STDOUT" "merge build $REPO#7: PASSED" "after the build"
+    assert_no_merge_call
+  done
+}
+
+# The reads are made again before the merge call, so one that fails early must not refuse a merge that
+# would go through.
+test_hold_reads_that_fail_before_the_build_do_not_refuse_the_merge() {
+  reset
+  build_fixture compatible
+  export BUILD_CALLED="$TEST_ROOT/unread-build-called"
+  MERGE_BUILD_CONFIG=$'command touch "$BUILD_CALLED"; sh ./api.sh\ninput *.sh\ntimeout 120'
+  HOLD_READS_FAIL_UNTIL=$BUILD_CALLED
+  FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+  if [ "$MERGE_BUILD_RUNS" -eq 0 ]; then
+    assert_posix_only_refusal "a merge commit that would build"
+    return 0
+  fi
+  assert_eq "$MERGE_RC" 0 "reads that answer after the build merge ($MERGE_OUTPUT)"
+  assert_eq "$(grep -c -F "EARLY READ of $REPO#7's holds failed" <<<"$MERGE_STDERR")" 2 "each failed read is said"
+  assert_not_contains "$MERGE_STDERR" "NOT merging" "in no refusal's words"
+  assert_eq "$(merge_calls)" 1 "one merge call"
+  # The control: still unread before the call, and the merge is refused there, as unknown.
+  rm -f "$BUILD_CALLED"
+  HOLD_READS_FAIL_UNTIL="$TEST_ROOT/never"
+  FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+  assert_eq "$MERGE_RC" 3 "threads that never read are exit 3 ($MERGE_OUTPUT)"
+  [ -e "$BUILD_CALLED" ] || bail "the refusal came before the build"
+  assert_no_merge_call
+}
+
 moving_build_fixture() { # <kind> [overlap]
   build_fixture "$1"
   BUILD_LIVE_REMOTE=$(git -C "$BUILD_CLONE" remote get-url origin)
@@ -5360,6 +5461,7 @@ test_a_refused_gateway_resend_confirms_a_pr_merged_meanwhile() {
   retune API_ATTEMPTS=3
   BUILD_MOVE_ON_CALL=gateway-merged
   THREADS_JSON_LATER="[$(review_thread 4095865442 false)]"
+  THREADS_LATER_AT=3  # after the read before the build and the one before the write
   FLEET_LOCAL_BOX=not-a-fleet-box run_merge
   if [ "$MERGE_BUILD_RUNS" -eq 0 ]; then
     assert_posix_only_refusal "confirming a concurrent merge" "trigger always: every merge of this repository is built"
@@ -6246,6 +6348,10 @@ tests=(
   test_a_held_head_is_refused_before_its_turn_and_its_build
   test_a_verdict_that_turns_blocking_during_the_build_refuses
   test_over_checkpoint_posts_once_and_only_after_the_build
+  test_an_open_thread_is_refused_before_its_turn_and_its_build
+  test_owed_evidence_is_refused_before_its_turn_and_its_build
+  test_a_thread_or_a_finding_posted_during_the_build_refuses
+  test_hold_reads_that_fail_before_the_build_do_not_refuse_the_merge
   test_a_build_whose_base_moves_refreshes_with_the_full_command
   test_a_merge_the_prs_own_run_tested_is_not_built_again
   test_a_checkpoint_holds_a_merge_the_prs_own_run_tested

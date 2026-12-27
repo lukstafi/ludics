@@ -33,8 +33,9 @@ from ludics.prreview.drift import Drift
 from ludics.prreview.gate import load_gate_config
 from ludics.prreview.merge import Merge, Options
 from ludics.prreview.mergebuild import BuildConfig, BuildVerdict, Listed
+from ludics.prreview.threads import THREADS_QUERY
 from ludics.tests.fake import When
-from ludics.tests.merge_harness import GREEN, MERGE, MergeCase, Route
+from ludics.tests.merge_harness import GREEN, MERGE, THREADS, MergeCase, Route
 
 STATE_READ = ["api", "repos/o/r/pulls/7", "--jq", Merge._STATE_JQ]  # pyright: ignore[reportPrivateUsage]
 OPEN = GhOk("merged=false state=open\thead-sha\t-\tfalse")
@@ -362,7 +363,7 @@ class RetryGates(unittest.TestCase):
             mock.patch.object(merge, "judge", side_effect=settle_gate),
             mock.patch.object(merge, "drift", return_value=Drift(0, "main", judged_head, "b1" * 20)),
             mock.patch.object(merge_mod, "read_config", return_value=config),
-            mock.patch.object(merge, "checkpoint_preflight"),
+            mock.patch.object(merge, "holds_preflight"),
             mock.patch.object(merge_mod, "read_turns", return_value=False),
             mock.patch.object(merge_mod, "merge_build", return_value=build),
             # The landing's own subject; the cancel after it (#873) is test_prreview_rerun.py's.
@@ -685,6 +686,8 @@ class Turns(unittest.TestCase):
                 return proc.Completed(0, "1\nworkflows\n", "")
             if argv[-1] == f"repos/o/r/issues/{pr}/comments?per_page=100":
                 return proc.Completed(0, "[]\n", "")
+            if f"query={THREADS_QUERY}" in argv:
+                return proc.Completed(0, THREADS + "\n", "")
             if argv == ["api", f"repos/o/r/pulls/{pr}", "--jq", STATE_READ[-1]]:
                 return proc.Completed(0, "merged=true state=MERGED\thead-sha\tmc\tfalse\n", "")
             raise AssertionError(f"unexpected gh call: {argv}")
@@ -859,7 +862,7 @@ class Turns(unittest.TestCase):
             self.assertEqual(caught.exception.rc, 2)
         merge = self.merge("7")
         with (mock.patch.object(merge_mod, "read_config", return_value=BuildConfig("make", ("*.c",))),
-              mock.patch.object(merge, "checkpoint_preflight"),
+              mock.patch.object(merge, "holds_preflight"),
               mock.patch.object(merge.session, "retry", return_value=GhUnanswered()), self.assertRaises(cli.Exit) as caught):
             self.run_alone(merge, None)
         self.assertEqual(caught.exception.rc, 3)
