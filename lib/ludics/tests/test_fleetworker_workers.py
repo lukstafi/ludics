@@ -2240,7 +2240,10 @@ exec "$REAL_TMUX" -f /dev/null "$@"
             self.assertEqual(done.returncode, 0, done)
             return done.stdout.splitlines()[-1]
 
-        self.assertEqual(far(farside.LAUNCH_FETCH, str(root / "repo"), "origin/main", "10"), want)
+        with half_made_worktree(str(root / "repo"), of="fetch") as fetches:  # another add's (ludics#2241)
+            env["PATH"] = os.environ["PATH"]
+            self.assertEqual(far(farside.LAUNCH_FETCH, str(root / "repo"), "origin/main", "10"), want)
+            self.assertEqual(len(fetches()), 2)
         with half_made_worktree(str(root / "repo")) as adds:  # another add's (ludics#2187)
             env["PATH"] = os.environ["PATH"]
             made = far(farside.LAUNCH_PREPARE, "w", "codex", "", str(root / "repo"), "claude/w", want, "", "coord", "0", "stamp",
@@ -2249,6 +2252,29 @@ exec "$REAL_TMUX" -f /dev/null "$@"
         read = subprocess.run([real, "-C", made, "rev-parse", "HEAD", "--path-format=absolute", "--git-common-dir"],
                               check=True, capture_output=True, text=True).stdout.splitlines()
         self.assertEqual((read[0], os.path.realpath(read[1])), (want, os.path.realpath(root / "repo/.git")))
+
+    @unittest.skipUnless(shutil.which("git"), "a launch over a git checkout")
+    def test_a_relative_repo_gets_its_worktree_beside_it(self) -> None:
+        root = Path(os.path.realpath(self.dir))
+        want = self.commit(root / "repo", "base")
+        (root / "links").mkdir()
+        (root / "links/repo").symlink_to(root / "repo")
+        env = {**os.environ, "STATE": self.dir, "BOX": "far", "BOX_IS_LOCAL": "0", "TMUX_SOCKET": self.sock,
+               "CDPATH": str(root / "links")}
+
+        def prepared(name: str, repo: str, where: Path) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(["bash", "-s", "--", name, "codex", "", repo, f"claude/{name}", want, "", "coord", "0", "stamp",
+                                   "5", "", "far", "o/r", "1"], input=farside.HELPERS + farside.ghprobe("5") + farside.LAUNCH_PREPARE,
+                                  cwd=where, env=env, capture_output=True, text=True, timeout=30)
+
+        for name, repo, where in (("name", "repo", root), ("dot", ".", root / "repo"), ("link", "repo", root / "links"),
+                                  ("up", "../repo", root / "links"), ("absolute", str(root / "repo"), root / "links")):
+            with self.subTest(name):
+                done = prepared(name, repo, where)
+                self.assertEqual((done.returncode, done.stdout.splitlines()[-1:]), (0, [str(root / "repo-worktrees" / name)]), done)
+        self.assertEqual(sorted(os.listdir(root / "repo")), [".git"], "nothing is made inside the checkout")
+        done = prepared("none", "none", root)
+        self.assertEqual((done.returncode, done.stdout), (1, "LAUNCH REFUSED far/none: cannot enter none\n"))
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root enters any directory")
     def test_a_checkout_that_cannot_be_entered_starts_nothing(self) -> None:

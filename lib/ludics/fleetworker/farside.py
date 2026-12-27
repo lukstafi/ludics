@@ -23,6 +23,7 @@ composition the near side does around it:
                the caller's git repository variables, so every far side's git reads the checkout it names
   WHOLE_STATUS a whole reading of ``git status``, for STATUS and the other modules' far sides
   WORKTREE_ADD ``git worktree add``, from worktreeadd.py, at the head of LAUNCH_WORKTREE and in leg.LEG (ludics#2187)
+  FETCH_ORIGIN a bounded ``git fetch``, from worktreeadd.py, at the head of FRESHNESS and LAUNCH_FETCH (ludics#2241)
   FRESHNESS    the skills checkout's freshness, shared by the preflight and ``refresh``
   ghprobe(b)   the GitHub probe (``gh_bound`` = FLEET_GH_TIMEOUT, then GHPROBE), shared by the
                preflight and the far sides that create a worker session (launch, unstick)
@@ -55,7 +56,7 @@ from collections.abc import MutableMapping
 
 from ludics.fleetworker.handoff import JQ_FENCE, JQ_FENCE_TAIL, JQ_HANDOFF_LINE
 from ludics.fleetworker.sshlog import CREDENTIAL_REFUSALS, LEVEL, PERMANENT
-from ludics.worktreeadd import WORKTREE_ADD
+from ludics.worktreeadd import FETCH_ORIGIN, WORKTREE_ADD
 
 # The variables by which an environment names a git repository; they outrank the directory a command
 # runs in and `git -C`, and a git hook or `git rebase --exec` exports them. GIT_CONFIG_* is not among
@@ -767,7 +768,7 @@ tmux_restart_advice() {
 # box meets the same lock whatever its ISSUE_WAVE_STATE (per coordinator; OCANNL's sweep may run
 # under another), which a lock under that state directory did not give (PR #379 review). Sets repo
 # and plock and arms the release; prints the refusal and returns 1 on timeout, 2 with no checkout.
-FRESHNESS = WHOLE_STATUS + r"""# preflight_lock_wait <fetch> <probe> <gh> <cross-box> <siblings>: the seconds to wait for the lock where
+FRESHNESS = WHOLE_STATUS + FETCH_ORIGIN + r"""# preflight_lock_wait <fetch> <probe> <gh> <cross-box> <siblings>: the seconds to wait for the lock where
 # its holder may be a preflight. It covers everything one may legitimately spend: the fetch, the live probe, one
 # cross-box timeout per sibling, since the reach probes run serially under this lock, and every
 # bounded gh call: gh's stored token, the probe (3) and the tmux server's probe (3).
@@ -820,7 +821,7 @@ skills_freshness() {
   repo=$(expand_tilde "$SKILLS_REPO")
   git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || return 2
   before=$(git -C "$repo" rev-parse HEAD 2>/dev/null)
-  bounded "$1" git -C "$repo" fetch -q origin >/dev/null; frc=$?
+  fetch_origin "$repo" "$1"; frc=$?
   if [ "$frc" -eq 124 ]; then note "git fetch in $repo timed out after ${1}s"; elif [ "$frc" -ne 0 ]; then note "fetch failed (offline?)"; fi
   # The whole checkout is the served tree: every skill directory sits at its root, so any local
   # change - tracked, untracked, even ignored - is divergence to surface, since the deployed
@@ -1534,8 +1535,8 @@ LAUNCH_EXISTS = '[ -e "$(expand_tilde "$1")" ]\n'
 
 # `launch --repo`: fetch before the base is read, and print the immutable commit the worktree will
 # start from. Args: repo base fetch_timeout.
-LAUNCH_FETCH = r"""repo=$(expand_tilde "$1"); base="$2"; fetch_timeout="$3"
-bounded "$fetch_timeout" git -C "$repo" fetch -q origin >/dev/null; frc=$?
+LAUNCH_FETCH = FETCH_ORIGIN + r"""repo=$(expand_tilde "$1"); base="$2"; fetch_timeout="$3"
+fetch_origin "$repo" "$fetch_timeout"; frc=$?
 [ "$frc" -ne 124 ] || { echo "LAUNCH REFUSED: git fetch in $repo timed out after ${fetch_timeout}s" >&2; exit 1; }
 [ "$frc" -eq 0 ] || { echo "LAUNCH REFUSED: fetch failed in $repo" >&2; exit 1; }
 git -C "$repo" rev-parse --verify "$base^{commit}"
@@ -1591,6 +1592,13 @@ if [ -f "$d/meta" ] && [ "$replace" != 1 ]; then
 fi
 if [ -z "$cwd" ]; then
   repo=$(expand_tilde "$repo")
+  # Resolved from here, where the caller's path was read: `git -C "$repo"` would read a relative
+  # "$repo-worktrees" from inside the checkout (ludics#2241). -P is how git enters it.
+  case $repo in
+    /*) ;;
+    *) abs=$(cd -P -- "./$repo" 2>/dev/null && pwd -P) && [ -n "$abs" ] || refuse "cannot enter $repo"
+       repo=$abs ;;
+  esac
   cwd="$repo-worktrees/$name"
   if [ ! -d "$cwd" ]; then
     # base is the immutable SHA fetched and confirmed before admission.

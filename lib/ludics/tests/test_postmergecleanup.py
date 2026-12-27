@@ -449,6 +449,37 @@ class Reservations(unittest.TestCase):
             self.assertTrue(refused.exception.message.startswith(
                 f"{refusal}: fatal: failed to read .git/worktrees/half/commondir: "), refused.exception.message)
 
+    def test_the_listing_and_the_fetches_are_made_again(self) -> None:
+        main = self.cleanup.main
+        origin = os.path.join(self.top, "origin")
+        subprocess.run(["git", "clone", "-q", "--bare", main, origin], check=True)
+        subprocess.run(["git", "-C", main, "remote", "add", "origin", origin], check=True)
+        later = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", origin, "commit-tree",
+                                "-p", "main", "-m", "later", "main^{tree}"], check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", origin, "update-ref", "refs/heads/main", later], check=True)
+        self.cleanup.base_remote_ref, self.cleanup.branch = "refs/remotes/origin/main", "main"
+        self.cleanup.origin_push_url, self.cleanup.remote_master = origin, self.cleanup.local_branch_oid
+        with mock.patch.object(worktreeadd, "PAUSE", 0), contextlib.redirect_stderr(io.StringIO()):
+            with half_made_worktree(main, of="worktree list") as calls:
+                self.cleanup.scan_branch_owner("refs/heads/none")
+                self.assertEqual(len(calls()), 2)
+            with half_made_worktree(main, of="fetch") as calls:
+                self.assertEqual((self.cleanup.remote_base_still_integrates(), len(calls())), ("", 2))
+            with half_made_worktree(main, of="fetch") as calls:
+                self.cleanup.prove_integration()
+                self.assertEqual(len(calls()), 2)
+        tip = subprocess.run(["git", "-C", main, "rev-parse", "refs/remotes/origin/main"], check=True, capture_output=True, text=True)
+        self.assertEqual(tip.stdout.strip(), later)
+
+    def test_a_listing_that_fails_otherwise_is_refused_at_once_in_gits_words(self) -> None:
+        said = io.StringIO()
+        with (half_made_worktree(self.cleanup.main, 99, of="worktree list", also="echo 'fatal: another' >&2; exit 128") as calls,
+              contextlib.redirect_stderr(said)):
+            with self.assertRaises(cli.Exit) as refused:
+                self.cleanup.scan_branch_owner("refs/heads/none")
+            self.assertEqual(len(calls()), 1)
+        self.assertEqual((refused.exception.message, said.getvalue()), ("could not inspect registered worktrees", "fatal: another\n"))
+
 
 class FinishingCommand(unittest.TestCase):
     def command(self, url: str) -> str:
@@ -559,7 +590,7 @@ class Interrupted(unittest.TestCase):
             f.write(
                 "#!/bin/sh\n"
                 'case " $* " in *" fetch --no-tags origin "*)\n'
-                '  kill -TERM "$PPID"; sleep 2; : >"$0.finished" ;;\n'
+                '  kill -TERM "$PPID"; sleep 2; echo "From origin" >&2; : >"$0.finished" ;;\n'
                 'esac\n'
                 f'exec {shutil.which("git")} "$@"\n'
             )
@@ -614,7 +645,8 @@ class Interrupted(unittest.TestCase):
     def test_sigterm_lets_the_running_git_finish(self) -> None:
         # The shell's EXIT trap never signalled a child: a Git killed mid-update would leave its
         # ref lock behind in the caller's repository. The fake's descendants hold the captured
-        # streams, so the run above returns only once the fake has finished, or been killed.
+        # streams, so the run above returns only once the fake has finished, or been killed, as it would
+        # be by writing to a pipe that the helper alone had read.
         self.terminated()
         self.assertTrue(os.path.exists(f"{self.bin}/git.finished"), "the running git was killed")
 

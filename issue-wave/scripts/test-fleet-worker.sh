@@ -2998,6 +2998,11 @@ expect "launch refuses an owner/name --repo that is no path on the box" 2 "launc
 mkdir -p "$TMP/relrepo/example/project"
 expect "an existing relative --repo shaped like owner/name is still a path" 1 "fetch failed in example/project" -- \
   bash -c 'cd "$1" && shift && "$@"' _ "$TMP/relrepo" "$FW" launch testbox w-rel --target-repo example/project --kind claude --brief "$brief" --repo example/project --branch claude/w-rel
+# Past the fetch, its worktree goes beside the checkout, as an absolute --repo's does (ludics#2241).
+expect "a relative --repo launches in a worktree beside the checkout" 0 "LAUNCHED testbox/w-relwt .* cwd=$proj-worktrees/w-relwt " -- \
+  bash -c 'cd "$1" && shift && "$@"' _ "${proj%/*}" "$FW" launch testbox w-relwt --target-repo example/project --kind claude --brief "$brief" --repo "${proj##*/}" --branch claude/w-relwt
+settle w-relwt
+[ ! -e "$proj/${proj##*/}-worktrees" ] && ok "...with nothing made inside the checkout" || ko "a relative --repo made $(ls -d "$proj/${proj##*/}-worktrees"/*)"
 expect "launch says on stderr which sibling did not answer, and still launches" 0 "preflight note for testbox/w-cross: (cross-box unreachable, asleep or off the network: otherbox)" -- \
   env FLEET_BOXES="testbox otherbox" SHIM_SSH_DOWN=otherbox "$FW" launch testbox w-cross --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
 settle w-cross

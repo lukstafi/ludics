@@ -1,28 +1,24 @@
-"""``git worktree add`` over another add's half-made worktree (ludics#2187): both forms of the helper, each case
-of THE BOUNDARY (worktreeadd.py), against real git. Its callers' own cases are in their modules' tests."""
+"""``git worktree add``, ``worktree list`` and ``fetch`` over another add's half-made worktree (ludics#2187, #2241):
+both forms of the helper, each case of THE BOUNDARY (worktreeadd.py), against real git. Its callers' own cases are in their modules' tests."""
 
 import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import proc, worktreeadd
+from ludics.fleetworker import farside
 from ludics.tests.fake import half_made_worktree
 
 BASH = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash") or "bash"  # 3.2 on macOS
 LINE = "fatal: failed to read .git/worktrees/half/commondir: "
 
 
-class Case(unittest.TestCase):
-    """The cases, for each form; ``add`` runs it with no pause between tries, ``path`` read from the
-    checkout when it starts with ``..``, else in this test's directory."""
-
-    def add(self, path: str, new_branch: str = "", rev: str = "HEAD") -> proc.Completed:
-        raise NotImplementedError
-
+class Repo(unittest.TestCase):
     def setUp(self) -> None:
         self.top = os.path.realpath(tempfile.mkdtemp(prefix="worktreeadd test."))
         self.addCleanup(shutil.rmtree, self.top, True)
@@ -34,6 +30,14 @@ class Case(unittest.TestCase):
     def git(self, *args: str, where: str = "") -> str:
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", where or self.repo, *args],
                               check=True, capture_output=True, text=True).stdout.strip()
+
+
+class Case(Repo):
+    """The cases, for each form; ``add`` runs it with no pause between tries, ``path`` read from the
+    checkout when it starts with ``..``, else in this test's directory."""
+
+    def add(self, path: str, new_branch: str = "", rev: str = "HEAD") -> proc.Completed:
+        raise NotImplementedError
 
     def path(self, name: str) -> str:
         return name if name.startswith("..") else os.path.join(self.top, name)
@@ -153,6 +157,88 @@ class InShell(Case):
 
 
 del Case  # its forms run the cases
+
+
+class Listing(Repo):
+    def listed(self) -> proc.Completed:
+        with mock.patch.object(worktreeadd, "PAUSE", 0):
+            return worktreeadd.git_again(self.repo, "worktree", "list", "--porcelain")
+
+    def test_one_that_met_an_empty_commondir_is_made_again(self) -> None:
+        with half_made_worktree(self.repo, 2, of="worktree list") as calls:
+            done = self.listed()
+            self.assertEqual((done.rc, len(calls())), (0, 3), done)
+        self.assertIn(f"worktree {self.repo}\n", done.stdout)
+
+    def test_a_commondir_that_stays_empty_is_refused_after_the_last_try(self) -> None:
+        with half_made_worktree(self.repo, 99, of="worktree list") as calls:
+            done = self.listed()
+            self.assertEqual((done.rc, len(calls())), (128, worktreeadd.TRIES), done)
+        self.assertTrue(done.stderr.startswith(LINE), done.stderr)
+
+    def test_any_other_failure_is_refused_at_once_in_gits_words(self) -> None:
+        with half_made_worktree(self.repo, 99, of="worktree list", also="echo 'fatal: another' >&2; exit 128") as calls:
+            done = self.listed()
+            self.assertEqual((done.rc, len(calls()), done.stderr), (128, 1, "fatal: another\n"))
+
+
+class Fetch(Repo):
+    """``fetch`` runs a form of it and returns its status; a checkout one commit behind its origin."""
+
+    def fetch(self) -> int:
+        raise NotImplementedError
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.origin, self.repo = self.repo, os.path.join(self.top, "clone")
+        self.git("clone", "-q", self.origin, self.repo, where=self.top)
+        self.git("commit", "-q", "--allow-empty", "-m", "later", where=self.origin)
+        self.later = self.git("rev-parse", "HEAD", where=self.origin)
+
+    def tip(self) -> str:
+        return self.git("rev-parse", "refs/remotes/origin/main")
+
+    def test_one_that_met_an_empty_commondir_is_made_once_more(self) -> None:
+        for name, after in (("empty", ":"), ("gone", 'rm -rf "$half"')):
+            with self.subTest(name), half_made_worktree(self.repo, of="fetch", after=after) as calls:
+                self.assertEqual((self.fetch(), len(calls())), (0, 2))
+                self.assertEqual(self.tip(), self.later)
+            self.git("update-ref", "refs/remotes/origin/main", self.head)
+
+    def test_a_commondir_that_stays_empty_is_refused_after_one_more_try(self) -> None:
+        with half_made_worktree(self.repo, 99, of="fetch") as calls:
+            self.assertEqual((self.fetch(), len(calls())), (1, 2))
+        self.assertEqual(self.tip(), self.head)
+
+    def test_any_other_failure_is_refused_at_once(self) -> None:
+        self.git("remote", "set-url", "origin", os.path.join(self.top, "none"))
+        with half_made_worktree(self.repo, 0, of="fetch") as calls:
+            self.assertEqual((self.fetch(), len(calls())), (128, 1))
+
+
+class FetchInPython(Fetch):
+    def fetch(self) -> int:
+        with mock.patch.object(worktreeadd, "PAUSE", 0):
+            return worktreeadd.git_again(self.repo, "fetch", "origin", tries=worktreeadd.FETCH_TRIES).rc
+
+
+class FetchInShell(Fetch):
+    def fetch(self, seconds: int = 30) -> int:
+        script = 'STATE= BOX_IS_LOCAL=0 BOX=far TMUX_SOCKET=\n' + farside.HELPERS + worktreeadd.FETCH_ORIGIN + 'fetch_origin "$@"\n'
+        done = subprocess.run([BASH, "-c", script, "x", self.repo, str(seconds)], capture_output=True, text=True, check=False)
+        self.assertEqual((done.stdout, done.stderr), ("", ""))
+        return done.returncode
+
+    def test_both_tries_share_the_one_bound(self) -> None:
+        # The second try, held for 60 s, is ended when the 6 s that began with the first are over.
+        held = '[ "$(grep -c "" "$0.adds")" = 1 ] || exec sleep 60'
+        with half_made_worktree(self.repo, 2, of="fetch", also=held, after="sleep 3") as calls:
+            began = time.monotonic()
+            self.assertEqual((self.fetch(6), len(calls())), (124, 2))
+            self.assertLess(time.monotonic() - began, 9)
+
+
+del Fetch  # its forms run the cases
 
 
 if __name__ == "__main__":

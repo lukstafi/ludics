@@ -359,6 +359,11 @@ class Prep(WaveDirCase):
         wt = os.path.join(self.dir, "repo-worktrees", "w1-42")
         self.assertEqual((git("-C", wt, "rev-parse", "HEAD"), git("-C", wt, "branch", "--show-current")), (self.base, "claude/w1-42"))
 
+    def test_a_listing_over_another_adds_empty_commondir_is_read_again(self) -> None:
+        with self.world(), half_made_worktree(os.path.join(self.dir, "repo"), of="worktree list") as lists:
+            rc, out, err = self.prep("t42", "--base", "main")
+            self.assertEqual((rc, len(lists())), (0, 2), out + err)
+
     def test_coordinator_inputs_go_to_the_assign_base_and_manifest_only(self) -> None:
         with self.world():
             for pattern in ("../src", ""):
