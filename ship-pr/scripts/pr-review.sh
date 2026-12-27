@@ -338,7 +338,7 @@
 #                                          # the line a PR owes for each bg-run.sh directory of a slot
 #                                          # batch, a leg or a merge-build --recheck-only: command,
 #                                          # exit status, commit, tree at start; MISSING names each
-#                                          # fact the log lacks (#2275; see prreview/runevidence.py).
+#                                          # fact the directory lacks (#2275; see prreview/runevidence.py).
 #                                          # It prints only. Exit 0 nothing missing, 1 something is.
 #   pr-review.sh lease-preflight <owner/repo> [--boxes <box> ...]
 #                                          # read each box's lease support, anchor identity, and
@@ -1053,7 +1053,7 @@ main() {
                                              # --plan-only reports the plan before the build slot
                                              # --recheck-only runs only the config's due guard and recheck
   pr-review.sh run-evidence <run dir>...     # the line a PR owes for each run (a slot batch, a leg, a
-                                             # merge-build --recheck-only), and what its log lacks
+                                             # merge-build --recheck-only), and what its directory lacks
   pr-review.sh lease-preflight <owner/repo> [--boxes <box> ...]
                                              # compare served readers, anchor directories, and in-flight merges
   pr-review.sh local-review <base> [--out <dir>] [-C <dir>]  # the local Codex review before the

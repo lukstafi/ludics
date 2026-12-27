@@ -7071,12 +7071,6 @@ tail -n 1 "$LEG_BATCHES" | jq -e --arg wt "$lwt" '.request == "leg-a" and .check
   and .cwd == $wt and .command == "tools/check.sh '"'two words' '\$(x)' ''"'" and .exit == 0 and .kind == "cpu"' >/dev/null &&
   ok "...and its line in the box's batch log, naming the request, the worktree and the runner" ||
   ko "the leg's batch line: $(tail -n 1 "$LEG_BATCHES" 2>&1)"
-# run-evidence (ludics#2275) reads a leg's facts, its runner's words among them, from the log's own lines.
-mkdir -p "$TMP/leg-evidence" && printf '%s\n' "$out" >"$TMP/leg-evidence/log" && echo 0 >"$TMP/leg-evidence/rc" &&
-  echo 1 >"$TMP/leg-evidence/cpid" && echo leg-a >"$TMP/leg-evidence/request"
-evidence=$("$HERE/../../ship-pr/scripts/pr-review.sh" run-evidence "$TMP/leg-evidence" 2>&1); rc=$?
-[ "$rc" = 0 ] && [ "$evidence" = "- \`tools/check.sh two words \$(x) \`; exit 0; commit $lb; tree clean at start; on testbox; run directory \`$TMP/leg-evidence\`" ] &&
-  ok "...and run-evidence states its command, status, commit and clean start" || ko "run-evidence (exit $rc): $evidence"
 [ "$(git -C "$lwt" rev-parse HEAD)" = "$lb" ] && [ "$(tail -n 1 "$LEG_MARK")" = "$lb" ] && ok "...at the branch's commit" || ko "the worktree is not at $lb"
 [ -z "$(git -C "$lco" for-each-ref refs/fleet-leg)" ] && ok "...the private ref deleted" || ko "a fleet-leg ref was left: $(git -C "$lco" for-each-ref refs/fleet-leg)"
 [ "$(git -C "$lco" rev-parse HEAD)" = "$la" ] && ok "...the main checkout untouched" || ko "the main checkout moved"
@@ -7966,6 +7960,11 @@ grep -Fq "runner sentinel 'execution-leg: exit: 0'" <<<"$out" && grep -Fq "\"obs
 # the conclusion is bound by it; read for another request (on the one box, --box) it is refused.
 [ "$(cat "$lbg/request" 2>/dev/null)" = leg-d ] && [ -z "$(find "$lbg" -name '.request.*')" ] &&
   ok "...the leg having written its request into the directory" || ko "the leg's directory names no request: $(ls -A "$lbg")"
+# THE RUN'S FACTS (ludics#2275): run-evidence states the leg from the files it left, on its own box here and over ssh.
+leg_evidence() { "$HERE/../../ship-pr/scripts/pr-review.sh" run-evidence "$1" 2>&1; }
+evidence=$(leg_evidence "$lbg"); rc=$?
+[ "$rc" = 0 ] && [ "$evidence" = "- \`tools/check.sh\`; exit 0; commit $lb; tree clean at start; on testbox; run directory \`$lbg\`" ] &&
+  ok "...and run-evidence states its command, status, commit and clean start" || ko "run-evidence (exit $rc): $evidence; $(ls -A "$lbg")"
 grep -Fq "its request file binds $lbg on testbox to leg-d" <<<"$out" && ok "...which binds the conclusion" || ko "the conclusion is not bound: $out"
 lreq leg-1063
 expect "the directory read for another request is refused, naming both" 1 \
@@ -7982,6 +7981,13 @@ expect "a leg that inherited another run's BG_RUN_DIR runs as before" 1 "EXECUTI
 expect "a leg over ssh passes the runner's words through the remote shell untouched" 0 "runner argv: \\[a b\\] \\['q'\\] \\[\$HOME\\] \\[;\\]" -- \
   env SHIM_SSH_LOCAL=other "${FWL[@]}" execution leg --request leg-o --rev claude/topic --checkout "$lco" --worktree "$lwt" -- tools/check.sh "a b" "'q'" '$HOME' ';'
 grep -q "^EXECUTION LEG other: refreshed $lwt at $lb" <<<"$out" && ok "...on the reserved box" || ko "not run as other: $out"
+printf 'echo "EXECUTION LEG other: runner exit 0 at %s"; printf "no newline"; exit 7\n' "$la" >"$TMP/leg-evidence.sh"
+lev=$(bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" new "$TMP/leg runs") || ko "could not allocate a bg-run directory (setup)"
+bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" start "$lev" -- env SHIM_SSH_LOCAL=other "${FWL[@]}" execution leg --request leg-o \
+  --rev claude/topic --checkout "$lco" --worktree "$lwt" --file "$TMP/leg-evidence.sh" -- sh '{file}' 'a b' >/dev/null 2>&1
+evidence=$(leg_evidence "$lev"); rc=$?
+[ "$rc" = 1 ] && [ "$evidence" = "- \`sh '{file}' 'a b'\`; exit 7; commit $lb; tree clean at start; on other; MISSING what {file} ran: only its name is recorded, --file $(printf %q "$TMP/leg-evidence.sh"); run directory \`$lev\`" ] &&
+  ok "run-evidence of a leg over ssh reads its files, not what its runner printed" || ko "run-evidence (exit $rc): $evidence; $(cat "$lev/log")"
 expect "a box that does not answer is UNREACHABLE (exit 4), not a runner's status" 4 "^EXECUTION LEG UNREACHABLE other: ssh failed or the connection dropped" -- \
   leg --request leg-o --rev claude/topic --checkout "$lco" --worktree "$lwt" -- tools/check.sh
 # ludics#1530, THE UNREACHED LEG. Two legs under leg-o's one dispatch: the first above was released and

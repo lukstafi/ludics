@@ -50,6 +50,9 @@ class Stream(unittest.TestCase):
     """The leg's status is the sentinel's when it came, else the far side's own, and ssh's 255 with
     no sentinel is UNREACHABLE (4), since a runner's 255 always comes with one."""
 
+    def setUp(self) -> None:
+        self.ran: list[tuple[int, str, str]] = []
+
     def run_far(self, script: str, *, local: bool) -> tuple[int | leg.Held, str, str]:
         out, said, err = io.BytesIO(), io.StringIO(), io.StringIO()
 
@@ -66,12 +69,26 @@ class Stream(unittest.TestCase):
 
         bash = shutil.which("bash") or "/bin/bash"
         with contextlib.redirect_stderr(err), mock.patch.object(leg.sys, "stdout", Out()):
-            rc = leg.stream([bash, "-s"], script, "box", "t0k", local=local)
+            rc = leg.stream([bash, "-s"], script, "box", "t0k", local=local,
+                            ran=lambda code, commit, tree: self.ran.append((code, commit, tree)))
         return rc, out.getvalue().decode(), said.getvalue() + err.getvalue()
 
     def test_the_sentinel_is_the_status_and_every_line_passes_through(self) -> None:
         rc, out, _ = self.run_far("echo one\nprintf 'execution-leg t0k: exit: 125\\n'\nexit 0\n", local=False)
         self.assertEqual((rc, out), (125, "one\nexecution-leg: exit: 125\n"))
+
+    def test_the_status_line_tells_of_the_runner_and_prints_nothing_of_it(self) -> None:
+        """ludics#2275, THE RUN'S FACTS: under this leg's token alone, even at the end of a long unfinished line."""
+        for sha, tree in (("a" * 40, "clean"), ("b" * 64, "UNREAD")):
+            with self.subTest(tree=tree):
+                self.ran.clear()
+                rc, out, _ = self.run_far(f"printf 'execution-leg f00: exit: 0 7 {sha} clean\\n'; head -c 300 /dev/zero | tr '\\0' z\n"
+                                          f"printf 'execution-leg t0k: exit: 125 255 {sha} {tree}\\r\\n'\n", local=False)
+                self.assertEqual((rc, out), (125, f"execution-leg f00: exit: 0 7 {sha} clean\n{'z' * 300}\nexecution-leg: exit: 125\n"))
+                self.assertEqual(self.ran, [(255, sha, tree)])
+        self.ran.clear()
+        self.assertEqual(self.run_far("echo 'execution-leg t0k: exit: 1'\n", local=False)[0], 1)
+        self.assertEqual(self.ran, [], "a leg whose runner did not end has nothing to tell")
 
     def test_a_sentinel_after_output_with_no_newline_gets_a_line_of_its_own(self) -> None:
         rc, out, _ = self.run_far("printf partial; printf 'execution-leg t0k: exit: 255\\n'; exit 255\n", local=False)
@@ -2850,6 +2867,31 @@ class RunRequest(unittest.TestCase):
         leg.publish_run_file({"BG_RUN_DIR": self.dir}, "unsent", "v1 req-1 rog release\n", "the unsent receipt")
         self.assertEqual(Path(self.dir, "unsent").read_text(), "v1 req-1 rog ack\n")
         self.assertEqual(sorted(os.listdir(self.dir)), ["cpid", "unsent"])
+
+    def test_the_runs_facts_are_its_own_legs_and_the_first_batchs(self) -> None:
+        # THE RUN'S FACTS (ludics#2275); that a slot's are is test_prreview_runevidence.py's.
+        self.addCleanup(os.environ.pop, "BG_RUN_BATCH", None)
+        env = {"BG_RUN_DIR": self.dir}
+
+        def files() -> dict[str, Any]:
+            return {name: json.loads(Path(self.dir, name).read_text()) for name in sorted(os.listdir(self.dir)) if name != "cpid"}
+
+        end = {"box": "rog", "exit": 7, "commit": "a" * 40, "tree": "clean"}
+        self.cpid(os.getpid())
+        leg.leg_started(env, ["x", "a\nb"], "/t/f")
+        leg.leg_ended(env, "rog", 7, "a" * 40, "clean")
+        leg.leg_started({**env, "BG_RUN_BATCH": self.dir}, ["y"], "")  # started by that leg's own command
+        self.assertEqual(files(), {"batch": {"kind": "leg", "command": ["x", "a\nb"], "file": "/t/f"}, "batch.end": end})
+        for name in ("batch", "batch.end"):
+            os.remove(os.path.join(self.dir, name))
+        os.environ.pop("BG_RUN_BATCH")
+        self.cpid(os.getpid() + 1)
+        leg.leg_started(env, ["x"], "")
+        leg.leg_ended(env, "rog", 7, "a" * 40, "clean")
+        self.cpid(os.getpid())  # a shell that ended by becoming its last leg
+        leg.leg_started(env, ["y"], "")
+        leg.leg_ended(env, "rog", 7, "a" * 40, "clean")
+        self.assertEqual(files(), {"batch": {"kind": "part"}})
 
     def test_the_directorys_own_command_writes_it_once(self) -> None:
         self.cpid(os.getpid())
