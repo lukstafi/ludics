@@ -50,8 +50,8 @@ list and 3,000 may not be. The maintainer decided to accept every whole one (lud
 
 A shorter list is whole only when its pages show it, since a read that lost its further pages looks like
 a narrower commit. Every page but the last holds ``COMMIT_PAGE`` files and the last one fewer; after a
-full last page the next is asked for, and must list none. Any other list is refused. A commit of n files
-costs n // 100 + 1 requests, 30 at most.
+full last page the next is asked for, and must list none. Any other list is a failed read, which proves
+nothing and may be asked again. A commit of n files costs n // 100 + 1 requests, 30 at most.
 
 DESTINATION-KIND BOUNDARY (closed list) for ``commit-files/<sha[:2]>/<sha>.json``:
   - absent path: creates real ``commit-files`` and ``<sha[:2]>`` directories (refusing symlinked
@@ -191,6 +191,8 @@ class Reads:
         self.range_failed = ""
         # The commits this process has read, for a second walk of a wait with no state directory.
         self._commits: dict[str, CommitFiles] = {}
+        # What was wrong with ``commit_files``' last answer when it is None though GitHub answered.
+        self.commit_unread = ""
         # The pages of commits' file lists read so far, which ``range_files``' cap counts.
         self._commit_pages = 0
         # The workflow files the most recent ``range_files`` call saw changed, each with the
@@ -415,16 +417,18 @@ class Reads:
                 *([] if page else ["--paginate"]),
                 f"repos/{self.repo}/commits/{sha}?per_page={COMMIT_PAGE}" + (f"&page={page}" if page else ""),
                 "--jq",
-                # Each page opens with the parent, on a row no file can have: its name is empty.
+                # Each page opens with the parent, on a row no file can have: its name is empty. A page
+                # with no file array is no empty one: jq fails on it, and so does the read.
                 '["", (.parents[0].sha // "")],\n'
-                '          (.files[]? | [.filename, (.previous_filename // "")]) | @tsv',
+                '          (.files[] | [.filename, (.previous_filename // "")]) | @tsv',
             ]
         )
 
     def commit_files(self, sha: str) -> CommitFiles | str | None:
         """The commit's files and first parent as GitHub has them, kept for ``_read_commit_cache``;
         or, for a list that proves nothing (WIDE AND EMPTY COMMITS), a line saying so; or None when
-        the read failed or answered no commit."""
+        the read failed or did not answer the whole list (``commit_unread``)."""
+        self.commit_unread = "it answered no commit"
         raw = self._commit_rows(sha)
         if raw is None:
             return None
@@ -455,7 +459,8 @@ class Reads:
             self._commit_pages += 1
             whole = all(row.startswith("\t") for row in nonempty_lines(beyond))
         if not whole:
-            return f"the list of the files {sha[:8]} changed may lack some of its pages, so it is not taken as whole"
+            self.commit_unread = "its file list may lack some of its pages"
+            return None
         commit = CommitFiles(parents[0], nonempty_lines("\n".join(named).replace("\t", "\n")))
         self._commits[sha] = commit
         self._write_commit_cache(sha, commit)
@@ -534,7 +539,7 @@ class Reads:
                     return None
                 if answer is None:
                     self.range_failed = (f"commit {sha[:8]} could not be read"
-                                         f" ({self.session.err_line() or 'it answered no commit'})")
+                                         f" ({self.session.err_line() or self.commit_unread})")
                     return None
                 commit = answer
             parent = commit.parent if parents is None else parents.get(sha, "")

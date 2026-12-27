@@ -3339,7 +3339,7 @@ class LongRangePathFilterCache(unittest.TestCase):
         commits = self._chain(3)
         at = commits[1]
         files = [*({"filename": f"src/{i}.ml"} for i in range(449)), {"filename": "lean/Proof.lean"}]
-        cut = f"the list of the files {at[:8]} changed may lack some of its pages, so it is not taken as whole"
+        cut = f"commit {at[:8]} could not be read (its file list may lack some of its pages); reading again may answer"
         page = f"repos/o/r/commits/{at}?per_page=100"
         whole = self._commit_answers(at, commits[0], files)[page]
         assert isinstance(whole, str)
@@ -3358,7 +3358,7 @@ class LongRangePathFilterCache(unittest.TestCase):
                 self.assertIn(f"path-filter proof for Lean\\ proofs not attempted: {cut}", out)
                 self.assertFalse(os.path.exists(self._cache_file(state, at)), "nor is it kept for a later proof")
         # The page past a full one is a read like any other: one that fails proves nothing, and is named.
-        for lost in ((1, "gh: Not Found (HTTP 404)"), ""):
+        for lost in ((1, "gh: Not Found (HTTP 404)"), "", json.dumps({"parents": [{"sha": commits[0]}]})):
             with self.subTest(lost=lost):
                 world = {**self._range_world(commits, file_overrides={at: files[:200]}), f"{page}&page=3": lost}
                 rc, out, err, _ = base_run(world, ["main", "--snapshot"])
@@ -3401,8 +3401,11 @@ class LongRangePathFilterCache(unittest.TestCase):
         compare = f"repos/o/r/compare/{A}...{commits[-1]}?per_page=250"
         middle = f"repos/o/r/commits/{commits[1]}?per_page=100"
         lost = (1, "gh: Not Found (HTTP 404)")
+        page = json.dumps({"parents": [{"sha": commits[0]}], "files": [{"filename": "src/x.ml"}]})
         for name, endpoint, bad in (("a commit", middle, lost), ("the compare", compare, lost),
-                                    ("a commit answered as none", middle, "")):
+                                    ("a commit answered as none", middle, ""),
+                                    ("a commit's list with a gap", middle, f"{page}\n{page}"),
+                                    ("a page with no file array", middle, page.replace("files", "file"))):
             for kept in (False, True):
                 with self.subTest(name, state=kept), tempfile.TemporaryDirectory() as state:
                     answers = self._range_world(commits)
