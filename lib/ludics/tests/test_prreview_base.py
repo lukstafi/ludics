@@ -1035,6 +1035,19 @@ class AdvisoryRed(unittest.TestCase):
             with open(path, encoding="utf-8") as f:
                 self.assertEqual([(r["job"], r["sha"], r["run"]) for r in json.load(f)],
                                  [("bash 3.2 suites, a (macos)", B, "9")], "named once, not once per read")
+            self.assertEqual(out.count("  advisory-red  "), 1, out)
+            # The tip's own green over it is the fold's verdict, so the interim's read alone meets the red.
+            page = runs(fly, at(C, 7, "2026-10-05T10:25:00Z"), red, prev)
+            for size in (10, 100):
+                answers[f"repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page={size}"] = page
+            rc, out, _, _ = base_run(answers, ["main", "--wait=900", "--interim", "--advisory-red", path],
+                                     clock=FakeClock(), gate=head, knobs={"SHIP_PR_BASE_ABSENT_GRACE": "0"})
+            self.assertEqual(rc, 0, out)
+            self.assertIn(f"  green    ci — success at {C[:8]}", out)
+            self.assertIn(f"  advisory-red  ci — failure at {B[:8]} (2026-10-05T10:20:00Z), its newest judged push run"
+                          " at an older commit, only in advisory job(s): bash 3.2 suites, a (macos) (failure)  ", out)
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual([(r["sha"], r["run"]) for r in json.load(f)], [(B, "9")])
         rc, out, _, _ = base_run(answers, ["main", "--wait=120", "--interim"], clock=FakeClock(), gate=head,
                                  knobs={"SHIP_PR_BASE_ABSENT_GRACE": "0"})
         self.assertNotEqual(rc, 0, out)
@@ -2163,6 +2176,8 @@ class InterimChain(unittest.TestCase):
         self.assertIn(f"(run 11 of ci at {B[:8]} is still running (job 'fixtures (ubuntu)' is still running (or"
                       " queued) and is not advisory) — excused by the chain of green roll-forwards below)", out)
         self.assertNotIn("holds the interim:", out, "an excused run is not also named as holding")
+        self.assertIn(f"  advisory-red  ci — failure at {B[:8]} (2026-09-10T00:58:00Z), in the chain below the tip,"
+                      f" only in advisory job(s): {MAC} (failure)  https://x/1001\n", out)
         rc, out, _ = self._base(answers)
         self.assertEqual(rc, 4, out)
         self.assertIn("its push run 99 of ci concluded failure, a red in the span)", out)
@@ -2609,6 +2624,9 @@ class IntegrationLegs(unittest.TestCase):
             with self.subTest(expected=expected):
                 rc, out, _ = self._base(answers, BOTH, "--wait=0", "--snapshot", "--advisory-red", "@DIR@/adv.json")
                 self.assertEqual(rc, expected, out)
+                self.assertEqual(
+                    f"  advisory-red  ci — failure at {B[:8]} (2026-09-10T00:59:00Z), its newest judged push run,"
+                    f" only in advisory job(s): {MAC} (failure)  https://x/1000\n" in out, expected == 0, out)
 
     def test_the_tips_run_is_read_again_before_the_legs_are_taken(self) -> None:
         """A run that finished while the source was read is the tip's verdict: one more round reads it."""

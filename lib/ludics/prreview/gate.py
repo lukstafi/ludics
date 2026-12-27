@@ -1627,6 +1627,12 @@ class Gate:
         )
         return isinstance(result, GhOk) and result.stdout == "dirty"
 
+    def _read_by(self, grace_ends: int | None, quiet_since: int | None) -> int | None:
+        """When the next round is due at the latest: the end of the grace that holds this one, or of the quiet
+        grace, at which ``conflicts_on`` asks its question, whichever is sooner. None: neither is running."""
+        asks_at = quiet_since + self.config.absent_grace if self.conflicts_on and quiet_since is not None else None
+        return min((end for end in (grace_ends, asks_at) if end is not None), default=None)
+
     def _pause(self, pr: str, deadline: int, last_pause: int | None, changed: bool,
                reason: str = "retrying an unread build signal", until: int | None = None) -> int:
         """Sleep up to the deadline, or up to ``until`` where that is sooner, and return the nominal
@@ -1655,7 +1661,9 @@ class Gate:
         have been quiet for ABSENT_GRACE seconds on end:
         - under ``conflicts_on``, each quiet round asks ``conflicting``; a conflict is the verdict
           ``conflict`` (ludics#1110). A round that reads ``absent`` asks at once, grace or no: the
-          creation grace has already passed for it, and a conflict is why no run exists.
+          creation grace has already passed for it, and a conflict is why no run exists. The pause of
+          a quiet round ends no later than that grace (ludics#2199). BOUNDARY: a round whose reads
+          failed is no quiet round, and keeps its ordinary pause.
         - with no ``recover`` (``checks``; ``merge --wait``'s recovery reruns a cancelled run
           itself), a round held by stopped runs alone, nothing in flight, ends the wait
           (ludics#1097) once the rounds have been held THAT way for the grace, counted apart from
@@ -1704,7 +1712,7 @@ class Gate:
         run_why = run_topic = ""
         told = ""
         last_sig = ""
-        quiet_since: float | None = None
+        quiet_since: int | None = None
         stopped_since: int | None = None
         named_cancellations: set[tuple[str, str]] = set()
         while True:
@@ -2015,9 +2023,10 @@ class Gate:
             #
             # A round that the run-creation grace or the stopped runs' grace alone holds is read again no
             # later than its end: what holds it is then over, and a backoff step past it held a head for
-            # nothing (ludics#2107).
-            last_pause = self._pause(pr, deadline, last_pause, sig != last_sig, reason,
-                                     until=None if keep else grace_ends)
+            # nothing (ludics#2107). So is a quiet round, whatever holds it, when the conflict question
+            # comes due (ludics#2199); a ``runless`` one has asked it already.
+            read_by = self._read_by(None if keep else grace_ends, None if quiet or runless else quiet_since)
+            last_pause = self._pause(pr, deadline, last_pause, sig != last_sig, reason, until=read_by)
             last_sig = sig
         note = f" ({self.check_green} build check(s) have passed so far)" if self.check_green > 0 else ""
         head = f"build signal {repo}#{pr} @{sha[:8]}"

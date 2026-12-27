@@ -1627,10 +1627,12 @@ class RunningPause(unittest.TestCase):
         step past the end. The head is 20 s old at the first read, so its grace ends 280 s later."""
         def wait(checks: str | list[str], *, wait_for: int = 1800, select: str = "", pushed: str = "2025-12-31T23:59:40Z",
                  runs_at: Callable[[int], str] = lambda _at: "", recover: Recover | None = None,
-                 start: float = T0) -> tuple[int, Gate, FakeClock]:
+                 start: float = T0, mergeable: str = "") -> tuple[int, Gate, FakeClock]:
             clk = FakeClock(t=start)
             gh = FakeGh()
             gh.on("pulls/7", ".updated_at", out="h1\t2025-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
+            if mergeable:
+                gh.on("pulls/7", ".mergeable_state", out=mergeable)
             gh.on("pulls/7", out="h1\tb1\ttopic")
             gh.on("commits/h1/check-runs", out=checks)
             gh.on("activity?ref=refs/heads/topic", out=f"h1\t{pushed}")
@@ -1651,6 +1653,7 @@ class RunningPause(unittest.TestCase):
             gate.select = select
             gate.orphans_on = recover is not None
             gate.recover = recover
+            gate.conflicts_on = bool(mergeable)
             return gate.check("7", wait_for), gate, clk
 
         other_app = "buildkite\tsuccess\tu\t1\tcompleted"
@@ -1712,6 +1715,21 @@ class RunningPause(unittest.TestCase):
         with self.subTest("control: a recovery's own wait keeps its pauses"):
             _, _, clk = wait("", recover=lambda _orphans, _runs: Wait(), wait_for=400)
             self.assertEqual(clk.sleeps, [60, 120, 220])
+        # The quiet grace (ludics#2199), 300 s from the first read, at whose end the conflict question is asked.
+        queued = cancelled.replace("completed\tcancelled", "queued\tpending")
+        held: list[tuple[str, Callable[[int], str], Recover | None, list[float]]] = [
+            ("a run with no job", lambda _at: queued, None, [60, 120, 120]),
+            ("a recovery's own wait", lambda _at: queued, lambda _orphans, _runs: Wait(), [60, 120, 120]),
+            ("the run-creation grace ends sooner", lambda _at: "", None, [60, 120, 100]),
+            ("the stopped runs' grace ends later", lambda at: queued if at < 60 else cancelled, None, [60, 60, 120, 60]),
+        ]
+        for name, runs_at, recover, sleeps in held:
+            with self.subTest("the conflict question", held_by=name):
+                rc, gate, clk = wait("", runs_at=runs_at, recover=recover, mergeable="dirty")
+                self.assertEqual((rc, gate.verdict, clk.sleeps), (4, "conflict", sleeps))
+        with self.subTest("control: a question that finds no conflict leaves the later pauses as they are"):
+            rc, gate, clk = wait("", runs_at=lambda _at: queued, mergeable="clean")
+            self.assertEqual((rc, gate.verdict, clk.sleeps), (4, "unjudged", [60, 120, 120, 480, 600, 420]))
 
     def test_a_waived_row_keeps_its_status_and_its_key(self) -> None:
         gate = make_gate(FakeGh(), FakeClock())
