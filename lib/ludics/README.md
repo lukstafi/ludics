@@ -756,6 +756,7 @@ cli.py proc.py
     lib/ludics/tests/test_prreview_watch.py
     lib/ludics/tests/test_prreview_writers.py
     lib/ludics/tests/test_suitetrace.py
+    lib/ludics/tests/test_worktreeadd.py
 
 fs.py
     ship-pr/scripts/test-pr-review-base-verdict.sh
@@ -799,7 +800,7 @@ planclaim.py
     lib/ludics/tests/test_planclaim.py
 
 worktreeadd.py
-    issue-wave/scripts/test-fleet-worker.sh "launch / attach" "execution leg" tip-run sibling-scan "wave kit"
+    issue-wave/scripts/test-fleet-worker.sh "launch / attach" "execution leg" tip-run sibling-scan "wave kit" "base gate" "codex workers" "execution assign" "conclude --standing-handback" "failure verdicts" "gemini workers" halt "preflight (tmux server" unstick usage
     issue-wave/scripts/test-cache-misses.py
     ship-pr/scripts/test-post-merge-cleanup.sh
     lib/ludics/tests/test_worktreeadd.py
@@ -1710,6 +1711,7 @@ fleetworker/assign.py fleetworker/placement.py
     lib/ludics/tests/test_fleetworker_assign.py
     lib/ludics/tests/test_fleetworker_board.py
     lib/ludics/tests/test_fleetworker_runtimes.py
+    lib/ludics/tests/test_fleetworker_transport.py
     lib/ludics/tests/test_fleetworker_wave_drive.py
     lib/ludics/tests/test_fleetworker_wave_queue.py
     lib/ludics/tests/test_fleetworker_wave_review.py
