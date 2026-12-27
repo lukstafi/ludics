@@ -969,8 +969,8 @@ section_left() {
 # as Claude Code 2.1.282 takes one at its next tool boundary, and its text joins the reply, which
 # ends a SLEEP `until a message` at once (a turn held open by state, not by the clock, #1630); `BG
 # <n>` ends the turn with a background task listed that finishes <n> s later (`BG <n> or until
-# <path>`: once that path exists, <n> s at most) and starts a turn of its own; `SILENT` exits 0 with
-# no events; `FAIL` answers with an error result and stays up.
+# <path>`: once that path exists, or after <n> s, which <path>.late then says) and starts a turn of
+# its own; `SILENT` exits 0 with no events; `FAIL` answers with an error result and stays up.
 # A control request line (`unstick --interrupt`, ludics-lite#424) is answered as Claude Code 2.1.284
 # answers it: a `control_response` receipt under its request_id, and, during a SLEEP, the turn
 # ends at once in an aborted `result` (error_during_execution, terminal_reason aborted_tools);
@@ -1049,7 +1049,7 @@ if [ "$infmt" = stream-json ]; then
       result "$text"
       bg_until=$(sed -n 's/^BG [0-9]* or until //p' <<<"$msg")
       if [ -z "$bg_until" ]; then sleep "$bg"
-      else t0=$SECONDS; until [ -e "$bg_until" ] || [ $((SECONDS - t0)) -ge "$bg" ]; do sleep 0.2; done; fi
+      else t0=$SECONDS; until [ -e "$bg_until" ] || [ -e "$bg_until.late" ]; do [ $((SECONDS - t0)) -lt "$bg" ] || : > "$bg_until.late"; sleep 0.2; done; fi
       # As the real CLI: the task list clears, then the notification lands, then the new turn's
       # init, in separate writes (gaps widened so a reader can land between them).
       echo '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
@@ -1705,6 +1705,13 @@ git_dir_repo() {
 }
 git_dir_repo_unmoved() { [ -n "$git_dir_refs" ] && [ "$(git -C "$git_dir_repo" show-ref --head)" = "$git_dir_refs" ]; }
 REPLY_WAIT=90   # seconds: for a reply, and for an echo where a case pins `delivered`
+# signal_feeder <worker> <signal>: signal the worker's feeder, by the pid run.sh recorded, only while its
+# command line still names this record's input; fails when it signalled none.
+signal_feeder() {
+  local d="$ISSUE_WAVE_STATE/workers/$1" p
+  p=$(cat "$d/feeder.pid" 2>/dev/null) || return 1
+  case "$(ps -ww -o command= -p "$p")" in *tail*"$d/input.jsonl"*) kill "-$2" "$p" ;; *) return 1 ;; esac
+}
 # end_worker <worker>: end its session, by its exact name, then the CLI and the feeder if they
 # outlived it: the pids the fake claude and run.sh recorded, each only while its command line still
 # holds this session's id or this record's input path, literally. Boundary: a codex or agy worker
@@ -1714,7 +1721,7 @@ end_worker() {
   sid=$(sed -n 's/^session=//p' "$d/meta")
   "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" kill-session -t "=iw-${1//./+}"
   p=$(cat "$TMP/cli-pids/${sid:-none}") && case "$(ps -ww -o command= -p "$p")" in *"$sid"*) kill -KILL "$p" ;; esac
-  p=$(cat "$d/feeder.pid") && case "$(ps -ww -o command= -p "$p")" in *tail*"$d/input.jsonl"*) kill -KILL "$p" ;; esac
+  signal_feeder "$1" KILL
 }
 # within <worker> <attach command...>: an attach with a bound. attach waits for as long as its worker
 # runs, so a message the CLI lost held a section to its watchdog (ludics#1788). Past REPLY_WAIT the
@@ -1752,10 +1759,9 @@ echoed() { streamed "$1" "\"uuid\":\"$(tail -n 1 "$ISSUE_WAVE_STATE/workers/$1/i
 # reads each second, once per settle (ludics#2202). Any other, one still up after 10 s, or one that
 # exited with a failure, is close's, whose verdict is the status here.
 settle() {
-  local d="$ISSUE_WAVE_STATE/workers/$1" p
+  local d="$ISSUE_WAVE_STATE/workers/$1"
   within "$1" "$FW" attach testbox "$1" --interval 1 >"$TMP/settled.$1" 2>&1
-  if grep -q "^IDLE " "$TMP/settled.$1" && p=$(cat "$d/feeder.pid" 2>/dev/null) &&
-      case "$(ps -ww -o command= -p "$p")" in *tail*"$d/input.jsonl"*) kill "$p" ;; *) false ;; esac; then
+  if grep -q "^IDLE " "$TMP/settled.$1" && signal_feeder "$1" TERM; then
     for _ in $(seq 100); do
       if [ -s "$d/exit" ] && ! "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" has-session -t "=iw-${1//./+}" 2>/dev/null; then
         [ "$(cat "$d/exit")" != 0 ] || return 0
@@ -1766,6 +1772,23 @@ settle() {
   fi
   "$FW" close testbox "$1" >/dev/null 2>&1
 }
+# THE RELEASE: a fixture holds a state until <file> exists, and its reader makes the file by going to sleep
+# for its next poll, so it has read the held state whatever the box's load (ludics#2202). A fixture that
+# gives up first makes <file>.late, after which no sleep releases it.
+# releasing <file> <command...>: run the reader so. Its poll interval is 7 s, by BG_RUN_POLL or its own
+# --interval; the stand-in `sleep` knows it by that number, and takes 0.1 s.
+mkdir "$TMP/bin-release"
+cat > "$TMP/bin-release/sleep" <<'SH'
+#!/bin/sh
+[ "${1:-}" = 7 ] || exec "$REAL_SLEEP" "$@"
+[ -e "$RELEASE.late" ] || : > "$RELEASE"
+exec "$REAL_SLEEP" 0.1
+SH
+chmod +x "$TMP/bin-release/sleep"
+RELEASE_SLEEP=$(command -v sleep)
+releasing() { local file="$1"; shift; env PATH="$TMP/bin-release:$PATH" REAL_SLEEP="$RELEASE_SLEEP" RELEASE="$file" BG_RUN_POLL=7 "$@"; }
+# released <file> <what>: the reader read the held state, or the case showed nothing.
+released() { [ -e "$1" ] && [ ! -e "$1.late" ] && ok "$2" || ko "$2: $([ -e "$1.late" ] && echo "the fixture gave up first" || echo "the reader never polled")"; }
 # orphan_cli <worker> <seconds>: stand in for a CLI that outlived its tmux session, a process whose
 # command line carries the worker's record. Call it with `&`. A TERM ends its sleep with it: a plain
 # `bash -c 'sleep N; :'` dies alone and leaves the sleep in the run's process group (ludics#924).
@@ -3293,13 +3316,13 @@ expect "close ends it with the resumed turn's verdict" 0 "DONE testbox/ws exit=0
 wait "$orphan" 2>/dev/null
 # Delivery is proven by the echo, not assumed: a CLI that has not read the line yet (here inside a
 # turn that reads nothing) leaves it queued and unread, and attach waits for its reply.
-printf 'BG 60 or until %s\n' "$TMP/bg-go" > "$TMP/bg4.md"   # held through the two reads below
+printf 'BG 120 or until %s\n' "$TMP/bg-go" > "$TMP/bg4.md"   # held until attach polls, THE RELEASE
 "$FW" launch testbox wq --target-repo example/project --kind claude --brief "$TMP/bg4.md" --cwd "$proj" >/dev/null
 streamed wq '"background_tasks_changed","tasks":[{'
 expect "a message the CLI has not read is reported queued, not delivered" 0 "APPENDED testbox/wq .* queued: not echoed within 1s" -- env FLEET_DELIVERY_WAIT=1 "$FW" unstick testbox wq --message "$TMP/msg.md"
 expect "...status counts it unread" 0 "turn=.* unread=1 " -- "$FW" status testbox wq
-(sleep 3; : > "$TMP/bg-go") &   # attach begins, and reads, with the task still listed and the message unread
-expect "...and attach returns the reply to it, not the turn that ended before it was read" 0 "IDLE testbox/wq .*did: Stop and answer now" -- within wq "$FW" attach testbox wq --interval 1
+expect "...and attach returns the reply to it, not the turn that ended before it was read" 0 "IDLE testbox/wq .*did: Stop and answer now" -- within wq releasing "$TMP/bg-go" "$FW" attach testbox wq --interval 7
+released "$TMP/bg-go" "...having waited while the ended turn's task was listed and the message unread"
 expect "...after which it is read" 0 "unread=0 " -- "$FW" status testbox wq
 settle wq
 # ludics#1214: an unstick that exits 0 counts its turn on the worker's row (tally.py), routine or an
@@ -5338,16 +5361,16 @@ printf 'main %s\n' "$tip" > "$TMP/tip-heads"
 jq 'del(.requested_revision)' "$(tipreq tip-i)" > "$TMP/tip-i-tip.json"
 expect "--tip runs the commit the branch names on GitHub now" 0 "^TIP-RUN STARTED tip-i testbox $tip /" -- \
   env SHIM_GH_HEADS="$TMP/tip-heads" "${FWT[@]}" execution tip-run "$TMP/tip-i-tip.json" --tip main --checkout "$tco" --cpu -- \
-  sh -c 'n=0; until [ -e "$0" ] || [ "$n" -ge 600 ]; do sleep 0.1; n=$((n + 1)); done; echo "exit: 0"' "$TMP/tip-i-go"
+  sh -c 'n=0; until [ -e "$0" ] || [ -e "$0.late" ]; do n=$((n + 1)); [ "$n" -lt 1200 ] || : > "$0.late"; sleep 0.1; done; echo "exit: 0"' "$TMP/tip-i-go"
 tdir=$(sed -n "s/^TIP-RUN STARTED tip-i testbox $tip //p" <<<"$out")
 grep -Fq "TIP-RUN TIP tip-i: main is $tip in o/r on GitHub now" <<<"$out" && ok "...saying which commit the tip was" || ko "no TIP line: $out"
 "$FW" execution list | jq -e --arg tip "$tip" '.[] | select(.request_id == "tip-i") | .request.requested_revision == $tip' >/dev/null &&
   ok "...and recording it as the request's revision" || ko "tip-i's request: $("$FW" execution list | jq -c '.[] | select(.request_id == "tip-i") | .request')"
 expect "--wait on a run still going says RUNNING (exit 3), concluding nothing" 3 "^TIP-RUN RUNNING tip-i testbox /.*: RUNNING after [0-9][0-9]* s of --within 0$" -- \
   "${FWT[@]}" execution tip-run --wait tip-i --within 0
-(sleep 2; : > "$TMP/tip-i-go") &   # the run ends only once the wait below is on it
 expect "--wait blocks on it and concludes it, from the request id alone" 0 "^TIP-RUN CONCLUDED tip-i pass testbox $tip /" -- \
-  "${FWT[@]}" execution tip-run --wait tip-i --within 60
+  releasing "$TMP/tip-i-go" "${FWT[@]}" execution tip-run --wait tip-i --within 60
+released "$TMP/tip-i-go" "...having waited while the run went on"
 grep -Fxq "TIP-RUN CONCLUDED tip-i pass testbox $tip $tdir" <<<"$out" && ok "...naming the directory the start printed" || ko "the conclusion line: $out"
 jq -se --arg co "$tco" 'map(select(.request == "tip-i")) | length == 1 and .[0].checkout == $co and (.[0].command | startswith("sh -c "))' \
   "$HOME/.local/state/fleet-execution-slots/testbox/batches.jsonl" >/dev/null &&
@@ -7188,7 +7211,10 @@ expect "a fetch that stalls is cut at FLEET_FETCH_TIMEOUT and refused" 1 "did no
 rm -f "$TMP/leg-late"
 expect "a runner's background leftovers are reaped before the control runs" 0 "control failed as required (exit 3)" -- \
   leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/break.patch" -- \
-  sh -c 'if [ -e broken ]; then exit 3; fi; sleep 60 > /dev/null 2>&1 & echo "$!" > "$1"; exit 0' x "$TMP/leg-late"
+  sh -c 'if [ -e broken ]; then
+    p=$(cat "$1") && [ -n "$p" ] || exit 5
+    case "$(ps -o stat= -p "$p")" in ""|*Z*) exit 3 ;; *) exit 4 ;; esac
+  fi; sleep 60 > /dev/null 2>&1 & echo "$!" > "$1"; exit 0' x "$TMP/leg-late"   # 4: the child lives beside the control
 [ -s "$TMP/leg-late" ] && ! proc_alive "$(cat "$TMP/leg-late")" && ok "...the main run's background child ended with it" || ko "a background child of the main run outlived it"
 # A submodule the checkout moves past is refused, never updated: the runner would test its old commit.
 lsub="$TMP/leg sub.git"; git init -q --bare -b main "$lsub"
