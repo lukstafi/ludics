@@ -3016,7 +3016,6 @@ link_skills() { # <checkout>
   local s
   for s in issue-wave ship-pr wait-and-proceed after-merge; do ln -sfn "$1/$s" "$HOME/.claude/skills/$s"; done
 }
-own_far="lib/ludics/fleetworker/farside.py"   # it holds the list of the skills whose link must be there
 own_lands() { # <skill>: the origin gains a top-level skill, off the preflight's list in the same commit
   mkdir "$ownup/$1" && echo "# $1" > "$ownup/$1/SKILL.md" &&
     sed "s/^\(worker_skills=.*\) $1/\1/" "$ownup/$own_far" > "$TMP/own-far" && ! cmp -s "$TMP/own-far" "$ownup/$own_far" &&
@@ -3029,6 +3028,8 @@ OWN=(env FLEET_SKILLS_REPO="$own" "$own/issue-wave/scripts/fleet-worker.sh")
 cp -R "$TMP/dispatcher" "$own" && for s in issue-wave ship-pr wait-and-proceed after-merge; do
   mkdir -p "$own/$s" && echo "# $s" > "$own/$s/SKILL.md" || ko "could not write the served $s (setup)"
 done
+# Found by the list itself: the fixture edits that one line, wherever the preflight's text lives.
+own_far=$(cd "$own" && grep -rl --include='*.py' '^worker_skills=(' lib/ludics) && [ -f "$own/$own_far" ] || ko "no one file lists the skills a worker needs (setup)"
 sed 's/^\(worker_skills=(.*\))$/\1 fresh-skill fresher-skill freshly-skill freshest-skill)/' "$own/$own_far" > "$TMP/own-far" &&
   ! cmp -s "$TMP/own-far" "$own/$own_far" && cat "$TMP/own-far" > "$own/$own_far" || ko "could not list the skills to land (setup)"
 git init -q --bare -b main "$TMP/own.git" && git -C "$own" init -q -b main && git -C "$own" add -A && git -C "$own" commit -q -m served &&
