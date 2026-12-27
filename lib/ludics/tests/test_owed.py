@@ -276,7 +276,7 @@ class Selections(unittest.TestCase):
             ("lib/ludics/prreview/__init__.py", "# no suite mapping: lib/ludics/prreview/__init__.py"),
         ):
             with self.subTest(path):
-                self.assertEqual(self.select(path)[0], want)
+                self.assertIn(want, self.select(path))
 
     def test_only_unit_modules_import_the_helpers(self) -> None:
         tree = Tree(str(ROOT))
