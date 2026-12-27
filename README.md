@@ -768,6 +768,12 @@ where it fails at those medians. `.github/workflows/recorded-times-weekly.yml` r
 opens or extends one issue (#2192); its header says how a report over other records joins it.
 There, exit 3 means that something is far off.
 
+`scripts/py scripts/fleet-cut-report.py skill-scripts.yml --recent 10` (or `macos-weekly.yml
+--recent 3`) does the same for the fleet launcher's rows (#1649): each row's p90 against its job's
+cap, each section's p90, and the most even `FLEET_WORKER_TEST_CUTS` for as many rows. `--cuts` times
+a list you propose, from the same runs. It exits 3 when a row breaks THE CAPS (`skill-scripts.yml`'s
+header), and the weekly workflow above runs it for both files; its header says which jobs count.
+
 The GitHub Actions workflow in `.github/workflows/skill-scripts.yml` runs the shell suites and
 shared Python fixtures on Ubuntu, on every push to `main` and, for the jobs its change reaches, on
 every pull request. No job there

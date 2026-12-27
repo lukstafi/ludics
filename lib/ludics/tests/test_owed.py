@@ -259,7 +259,7 @@ class Selections(unittest.TestCase):
         done = proc.run_tool("scripts/py", ["-m", "ludics.owed", "--paths", "scripts/check-prompts.sh", "lib/ludics/owed.py"],
                              cwd=str(ROOT))
         self.assertEqual([line for line in done.stdout.splitlines() if "run-python-tests.py --modules test_" in line],
-                         [f"{owed.UNIT_RUN} test_bash5 test_checkprompts_cli test_checkprompts_cli_checks test_cijobs test_owed test_suitetrace"])
+                         [f"{owed.UNIT_RUN} test_bash5 test_checkprompts_cli test_checkprompts_cli_checks test_cijobs test_fleetcutreport test_owed test_suitetrace"])
 
     def test_a_whole_launcher_run_is_its_shards(self) -> None:
         """The printed commands, run with a stand-in for run-bash32.sh that lists each shard's sections."""
@@ -649,7 +649,8 @@ class CommittedRange(unittest.TestCase):
                 f"{BASH} scripts/test-wake-lab-linux.sh",
                 f"{BASH} scripts/test-wake-lab.sh"]),
             (".github/workflows/macos-weekly.yml", [
-                *(f"scripts/py -m unittest ludics.tests.test_{name}" for name in ("bash5", "localci", "owed", "prreview_base")),
+                *(f"scripts/py -m unittest ludics.tests.test_{name}" for name in (
+                    "bash5", "fleetcutreport", "localci", "owed", "prreview_base")),
                 "# CI on ubuntu: scripts/test-workflow-reporters.py",
                 *launch("shard selection"),
                 f"{BASH} ship-pr/scripts/test-pr-review-api-contract.sh"]),

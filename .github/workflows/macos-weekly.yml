@@ -330,13 +330,10 @@ jobs:
     # The fleet launcher suite, one contiguous part of its sections per row (`--shard`, cut at
     # FLEET_WORKER_TEST_CUTS); the row passes job-index/job-total, so a matrix that loses a row no
     # longer matches the cut list and the suite refuses it, and a new section lands in some part.
-    # Run 50674182479 lost shard 3 at 1223s during the fifth of six execution leg sections.
-    # Give the last three to shard 4 and move codex workers from shard 2 to shard 1. Over the four
-    # sizing runs, summing each section's slowest completed time (including those before the
-    # cancellation) gives 966/874/968/1019/1058/777s. The last two leg sections have three samples
-    # and last-pushed has two. Allow 50s per row for setup and teardown (up to 48s beyond the
-    # section totals in successful jobs). The longest needs ceil(1.5 x 1108 / 60) = 28 minutes.
-    # Keep the 600s section watchdog and disable fail-fast so every row gets a verdict.
+    # `scripts/py scripts/fleet-cut-report.py macos-weekly.yml --recent 3` prints what each row takes
+    # and needs, and recorded-times-weekly.yml runs it weekly (ludics#1649). The cap is above that
+    # need, so that the 600s section watchdog has time to report a hang after a row's last section.
+    # fail-fast is off so every row gets a verdict.
     strategy:
       fail-fast: false
       matrix:
@@ -383,8 +380,8 @@ jobs:
         run: |
           set -eo pipefail
           suite_title="macOS suite failed"
-          # Even twelve stalled reads (jobs and eleven rows) leave over two
-          # minutes of the five-minute job for the issue lookup and post.
+          # Even eighteen stalled reads (jobs and seventeen rows) leave over 80
+          # seconds of the five-minute job for the issue lookup and post.
           read_details() {
             timeout -k 2 10 gh api --paginate "$1"
           }

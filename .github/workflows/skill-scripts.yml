@@ -57,8 +57,10 @@ name: skill scripts
 # ludics-lite#474's PR; the Ubuntu caps were re-derived on the ubuntu-26.04 image in ludics#955's
 # PR, a job's p90 over its green runs on that image alone (the image is the job log's `Image:`
 # line), and the sharded jobs' in ludics#974's. Re-measure with `gh run view <id> --json jobs`
-# rather than trusting a figure written here; the fleet launcher suite prints each section's time
-# (`--- <N>s: <name>`), which is what its cut lists are balanced on.
+# rather than trusting a figure written here; `scripts/py scripts/fleet-cut-report.py` does it for
+# the fleet launcher's rows, here and in macos-weekly.yml, prints the most even cuts, and weekly
+# reports a row that breaks the rule (recorded-times-weekly.yml, ludics#1649). It times a moved cut
+# by its sections' sum in each run, not by the sum of their p90s.
 
 on:
   pull_request:
@@ -497,16 +499,13 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' fleet-worker ') }}
     runs-on: ubuntu-latest
-    # A matrix since ludics#974, seven contiguous ranges since #1649, cut again in #2165: row 2
-    # (`board`..`execution conclude --standing-handback`) had grown to a whole-job p90 of 1026s
-    # and was cancelled twice at the 19-minute cap with every section passed (run 51959294129).
-    # Each row is the sum of its sections' p90s over 30 green runs of 2026-12-26 (51948230064 to
-    # 51971778939), 677/697/652/692/732/679/595s, plus 14s of setup and teardown (p90, max 16s).
-    # The longest needs ceil(1.5 x 746 / 60) = 19. The cap is 22 so that the section watchdog
-    # below has time to report a hang, after a row's last section too; it also meets THE CAPS up
-    # to a p90 of 880s.
+    # A matrix since ludics#974, seven contiguous ranges since #1649, cut again in #2165. #2202
+    # shortened the sections: by scripts/fleet-cut-report.py over its five CI runs, 52036924053 to
+    # 52059417921, the rows take 365 to 543 s, the longest needs 14 minutes, and no list for seven
+    # rows is much more even.
+    # The cap is 22 so that the section watchdog below has time to report a hang, after a row's last
+    # section too; it also meets THE CAPS up to a p90 of 880s.
     # A section nearing its 510s watchdog is split (ludics#1662, #1649), not given a longer one.
-    # Re-measure with each row's own runs.
     # job-index/job-total refuses a missing matrix row; new sections enter one range.
     # fail-fast off keeps a red row from cancelling another row's verdict.
     strategy:
@@ -528,13 +527,12 @@ jobs:
         uses: ./.github/actions/setup-tmux
       - name: Exercise the fleet launcher against the local box
         # The suite's per-section watchdog (ludics-lite#640), tighter than its 600 s default so a
-        # hang still fails by name inside this job's cap. The slowest section, `execution tip-run`,
-        # has a p90 of 289 s (max 298) over the runs measured above, x1.5 = 434. A hang after a
-        # row's last section, in the setup or the suite's exit cleanup, restarts the watchdog at
-        # that section's end: in the longest row, by 772 s with every section at its slowest, plus
-        # 16 s of setup, so the timeout expires by 1298 s of the 1320. The report comes after
-        # that: the supervisor polls once a second, and first stops the run's process group, with
-        # 5 s of grace (WATCH_GRACE) for what ignores TERM. The 22 s left are for those.
+        # hang still fails by name inside this job's cap. The slowest section took 195 s in the
+        # runs measured above. A hang after a row's last section, in the setup or the suite's exit
+        # cleanup, restarts the watchdog at that section's end: by 543 s in the longest row, so the
+        # timeout expires by 1053 s of the 1320. The report comes after that: the supervisor polls
+        # once a second, and first stops the run's process group, with 5 s of grace (WATCH_GRACE)
+        # for what ignores TERM.
         env:
           FLEET_WORKER_TEST_SECTION_TIMEOUT: 510
         run: issue-wave/scripts/test-fleet-worker.sh --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"

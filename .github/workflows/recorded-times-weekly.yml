@@ -4,7 +4,8 @@ name: recorded times
 # in a pull request compares them with CI's. A record that has gone stale lets the check pass a shard
 # that then reaches its watchdog on main (ludics#2192). So once a week CI's times are held against the
 # records, and one issue names those far off. scripts/python-timings.py's header has what is compared,
-# and its FAR_OFF_* constants the threshold.
+# and its FAR_OFF_* constants the threshold. The fleet launcher's rows are held against their caps the
+# same way, by scripts/fleet-cut-report.py (ludics#1649).
 #
 # TO ADD A REPORT over other recorded times, add a `compare` line to the step below. Its command
 # prints what is wrong with the records, the findings first, and exits 0 for nothing, 3 for something
@@ -12,7 +13,7 @@ name: recorded times
 #
 # A stale record does not turn the job red: it is news about main's records, and would hold every pull
 # request that this runs on. Only a comparison that was not made does. It runs on a pull request that
-# changes this file or that script, which opens no issue. It is no push run, so `pr-review.sh base`
+# changes this file or either script, which opens no issue. It is no push run, so `pr-review.sh base`
 # does not read it.
 
 on:
@@ -24,6 +25,7 @@ on:
     paths:
       - .github/workflows/recorded-times-weekly.yml
       - scripts/python-timings.py
+      - scripts/fleet-cut-report.py
 
 permissions:
   contents: read
@@ -78,6 +80,11 @@ jobs:
           {
             compare "Unit test modules: MODULE_TIMINGS in scripts/run-python-tests.py (refresh: scripts/py scripts/python-timings.py --recent 10)" \
               scripts/py scripts/python-timings.py --recent 10 --stale
+            compare "Fleet launcher rows: FLEET_WORKER_TEST_CUTS in skill-scripts.yml" \
+              scripts/py scripts/fleet-cut-report.py skill-scripts.yml --recent 10 --stale
+            # Three weekly runs, so a re-cut or a refreshed record is not judged by an older month.
+            compare "Fleet launcher rows and recorded seconds: macos-weekly.yml and test-fleet-worker.sh" \
+              scripts/py scripts/fleet-cut-report.py macos-weekly.yml --recent 3 --stale
           } >"$RUNNER_TEMP/report"
           cat "$RUNNER_TEMP/report"
           delim="RECORDED_TIMES_$(openssl rand -hex 16)"
