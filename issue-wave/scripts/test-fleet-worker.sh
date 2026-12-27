@@ -2258,9 +2258,9 @@ expect "a sibling refusing the key refuses the preflight" 1 "no non-interactive 
 # ludics#2180: only ssh's last line, whole, is a refused credential, as `execution assign` reads it.
 SAYS=(env FLEET_BOXES="testbox otherbox" SHIM_SSH_FAILS=otherbox)
 loadkey='Load key "/k": Permission denied'
-expect "a sibling whose host key does not verify refuses the preflight" 1 "no non-interactive ssh to otherbox from testbox: Host key verification failed\. (provision the key" -- \
+expect "a sibling whose host key does not verify refuses the preflight" 1 "no non-interactive ssh to otherbox from testbox: Host key verification failed\. (compare the host key otherbox presents with the one read on that box itself, and only if they match correct its known_hosts entry on testbox, ludics-lite#57)" -- \
   "${SAYS[@]}" SHIM_SSH_SAYS="Host key for otherbox has changed and you have requested strict checking."$'\n'"Host key verification failed." "$FW" preflight testbox --no-probe
-expect "a sibling refusing the key after a Load key warning refuses the preflight" 1 "no non-interactive ssh to otherbox from testbox: me@otherbox: Permission denied (publickey)\. (provision the key" -- \
+expect "a sibling refusing the key after a Load key warning refuses the preflight" 1 "no non-interactive ssh to otherbox from testbox: me@otherbox: Permission denied (publickey)\. (provision the key, ludics-lite#57)" -- \
   "${SAYS[@]}" SHIM_SSH_SAYS="$loadkey"$'\n'"me@otherbox: Permission denied (publickey)." "$FW" preflight testbox --no-probe
 expect "a sibling a local firewall keeps us from is noted, not refused as a missing key" 0 "PREFLIGHT OK.*cross-box unreachable, asleep or off the network: otherbox" -- \
   "${SAYS[@]}" SHIM_SSH_SAYS="ssh: connect to host otherbox port 22: Permission denied" "$FW" preflight testbox --no-probe
@@ -7299,10 +7299,11 @@ if [ "$(id -u)" = 0 ]; then echo "SKIP: root opens every directory (the control'
   chmod 700 "$lwt/shut" && rm -rf "${lwt:?}/shut" || ko "could not remove the main run's shut directory"
 fi
 # Each run carries the leg's --deadline; the wrapper holding both runs carries none, so a main run
-# that spends most of it leaves the control its own: 2 s each under 3, which one bound over both would cut.
+# that spends most of it leaves the control its own: 6 s each under 11, which one bound over both would
+# cut, and which leaves each run 5 s for its start on a busy box.
 expect "a controlled leg gives each run the whole --deadline" 0 "control failed as required (exit 3)" -- \
-  leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/break.patch" --deadline 3 -- \
-  sh -c 'sleep 2; if [ -e broken ]; then exit 3; fi; exit 0'
+  leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/break.patch" --deadline 11 -- \
+  sh -c 'sleep 6; if [ -e broken ]; then exit 3; fi; exit 0'
 expect "the checkout spelled another way is still no worktree to move" 1 "is --checkout" -- \
   leg --request leg-a --rev main --checkout "$lwt" --worktree "$lwt/." -- tools/check.sh
 n=$(batches)
@@ -9934,9 +9935,10 @@ expect "...where a probe with no Python >= 3.12 to judge the marker still answer
 expect "...as does a slot nested a level deeper, through a shell" 0 "^deeper$" -- \
   "${FWS[@]}" execution hold --request hold-measure -- sh -c '"$1" execution slot -- "$1" execution slot -- echo deeper' _ "$FW"
 # The slot inside its measurement's hold runs in the hold's process group, not one of its own, so
-# the hold's group kill reaches everything it started (ludics-lite#566).
+# the hold's group kill reaches everything it started (ludics-lite#566). The sleep's output leaves
+# expect's pipe, here and in THE NESTED SLOT's cases: a survivor holding it would be waited out unseen.
 expect "a measurement hold's --deadline ends a grandchild that the slot inside it started" 124 "EXECUTION HOLD testbox: --deadline 2s reached" -- \
-  "${FWS[@]}" execution hold --request hold-measure --deadline 2 -- "$FW" execution slot -- bash -c "sleep ${GM}10 & wait"
+  "${FWS[@]}" execution hold --request hold-measure --deadline 2 -- "$FW" execution slot -- bash -c "sleep ${GM}10 >/dev/null 2>&1 & wait"
 swept 10 && ok "...leaving no sleep behind" || ko "the hold's deadline missed the nested slot's grandchild: $(pgrep -fl "$(gmre 10)")"
 "${FWS[@]}" execution hold --request hold-measure -- sleep 30 > "$TMP/hold-m0.log" 2>&1 &
 m0=$!
@@ -10314,10 +10316,10 @@ swept 9 || ko "the guarded deadline left its sleep running: $(pgrep -fl "$(gmre 
 # THE NESTED SLOT runs in its enclosing slot's process group: a group of its own would leave its
 # tree to the inner wrapper's own reaping, out of the outer group kill's reach.
 expect "an outer slot's --deadline ends a grandchild started under a nested slot" 124 "EXECUTION SLOT testbox: --deadline 2s reached" -- \
-  "${FWS[@]}" execution slot --wait 0 --deadline 2 -- "$FW" execution slot --wait 0 -- bash -c "sleep ${GM}5 & wait"
+  "${FWS[@]}" execution slot --wait 0 --deadline 2 -- "$FW" execution slot --wait 0 -- bash -c "sleep ${GM}5 >/dev/null 2>&1 & wait"
 swept 5 && ok "...leaving no sleep behind" || ko "the outer deadline missed the nested slot's grandchild: $(pgrep -fl "$(gmre 5)")"
 expect "...and one started under a nested slot with a later deadline of its own" 124 "EXECUTION SLOT testbox: --deadline 2s reached" -- \
-  "${FWS[@]}" execution slot --wait 0 --deadline 2 -- "$FW" execution slot --wait 0 --deadline 600 -- bash -c "sleep ${GM}6 & wait"
+  "${FWS[@]}" execution slot --wait 0 --deadline 2 -- "$FW" execution slot --wait 0 --deadline 600 -- bash -c "sleep ${GM}6 >/dev/null 2>&1 & wait"
 swept 6 && ok "...which the inner wrapper ends when the outer group kill reaches it" || ko "the nested deadline's group outlived the outer deadline: $(pgrep -fl "$(gmre 6)")"
 # A signalled wrapper (a harness stopping the task, a Ctrl-C) ends its group, then dies of the
 # signal, so its caller reads the status it read when the batch was the pid it signalled.
