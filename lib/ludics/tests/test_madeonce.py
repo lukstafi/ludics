@@ -16,11 +16,7 @@ def git(where: str, *args: str) -> str:
                           capture_output=True, text=True).stdout.strip()
 
 
-MADE: list[str] = []
-
-
 def pair(top: str) -> str:
-    MADE.append(top)
     origin, work = os.path.join(top, "origin.git"), os.path.join(top, "work")
     git(top, "init", "-q", "--bare", "-b", "main", origin)
     git(top, "clone", "-q", origin, work)
@@ -34,19 +30,28 @@ def pair(top: str) -> str:
 
 class Copied(unittest.TestCase):
     def test_each_copy_is_its_own_and_reads_as_made_in_place(self) -> None:
-        MADE.clear()
-        for case in ("the first", "the second"):
-            with self.subTest(case), tempfile.TemporaryDirectory(prefix="ludics made ") as into:
-                sha = copied(pair, into)
-                origin, work = os.path.join(os.path.realpath(into), "origin.git"), os.path.join(into, "work")
-                self.assertEqual(git(work, "rev-parse", "HEAD"), sha)
-                self.assertEqual(git(work, "remote", "get-url", "origin"), origin)
-                # Reads the index alone: diff-files compares each entry's inode and times, and refreshes none.
-                self.assertEqual(git(work, "diff-files"), "")
-                git(work, "commit", "-q", "--allow-empty", "-m", "the case's own")
-                git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
-                self.assertNotEqual(git(origin, "rev-parse", "main"), sha)
-        self.assertEqual(len(MADE), 1)
+        made: list[str] = []
+
+        def make(top: str) -> str:  # this call's own, so nothing is held for it yet
+            made.append(top)
+            return pair(top)
+
+        # Under /tmp whatever the caller's TMPDIR is: a path of PLAIN characters, which is copied to.
+        with tempfile.TemporaryDirectory(prefix="ludics made ", dir="/tmp") as scratch, \
+                mock.patch.object(tempfile, "tempdir", scratch):
+            for case in ("the first", "the second"):
+                with self.subTest(case):
+                    into = tempfile.mkdtemp()
+                    sha = copied(make, into)
+                    origin, work = os.path.join(os.path.realpath(into), "origin.git"), os.path.join(into, "work")
+                    self.assertEqual(git(work, "rev-parse", "HEAD"), sha)
+                    self.assertEqual(git(work, "remote", "get-url", "origin"), origin)
+                    # Reads the index alone: diff-files compares each entry's inode and times, and refreshes none.
+                    self.assertEqual(git(work, "diff-files"), "")
+                    git(work, "commit", "-q", "--allow-empty", "-m", "the case's own")
+                    git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+                    self.assertNotEqual(git(origin, "rev-parse", "main"), sha)
+        self.assertEqual(len(made), 1)
 
     def test_a_path_git_escapes_leaves_no_case_with_anothers_remote(self) -> None:
         for name in ('a"quote', "a\\backslash", "a;semicolon", "a#hash"):
