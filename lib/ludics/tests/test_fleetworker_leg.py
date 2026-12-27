@@ -2872,7 +2872,7 @@ class RunRequest(unittest.TestCase):
 
     def test_the_runs_facts_are_its_own_legs_and_the_first_batchs(self) -> None:
         # THE RUN'S FACTS (ludics#2275); that a slot's are is test_prreview_runevidence.py's.
-        self.addCleanup(os.environ.pop, "BG_RUN_BATCH", None)
+        self.enterContext(mock.patch.dict(os.environ))  # put back: this suite may run in a batch of its own
         env = {"BG_RUN_DIR": self.dir}
 
         def files() -> dict[str, Any]:
