@@ -56,13 +56,17 @@ class Served(unittest.TestCase):
     def expect(self, says: str = "one") -> None:
         self.assertEqual(self.start(), (0, says + "\n", ""))
 
+    def make_cache(self) -> None:
+        for level in (*reversed(self.cache.parents[:3]), self.cache):  # each 0700, whatever the umask
+            level.mkdir(mode=0o700, exist_ok=True)
+
     def plant(self, source: str, *, version: str = sys.version) -> None:
         """A kept file for the module as it stands, whose code says something else: only a start that
         reads the file says it."""
         body = marshal.dumps(compile(source, str(self.module), "exec"))
         with mock.patch.object(sys, "version", version):
             seal = bytecode.Store("").seal(str(self.module), self.module.read_bytes(), body)
-        self.cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.make_cache()
         self.kept.write_bytes(seal + body)
         self.kept.chmod(0o600)
 
@@ -202,7 +206,7 @@ class Served(unittest.TestCase):
             self.kept.unlink()
 
     def test_a_name_left_by_a_killed_start_is_taken_over(self) -> None:
-        self.cache.mkdir(mode=0o700, parents=True)
+        self.make_cache()
         left, linked = self.cache / f"ludics.probe.{os.getpid()}", self.top / "linked"
         linked.write_bytes(b"left" * 10000)
         os.link(linked, left)
