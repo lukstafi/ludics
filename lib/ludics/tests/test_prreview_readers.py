@@ -780,7 +780,11 @@ class NudgeRead(unittest.TestCase):
 
     def test_only_a_completed_row_gives_the_head_a_thumb_without_the_push(self) -> None:
         """ludics#2101: a row naming the head gave it the 👍 whatever the row said. What each row
-        answers over a 👍 from before the head's push, from after it, and under an unread push."""
+        answers over a 👍 from before the head's push, from after it, and under an unread push.
+
+        Unresolved findings on the head's own record outrank a 👍 of any time (ludics#2193): a clean
+        rerun on the same head rewrote the record two seconds before its 👍 (lukstafi/ludics#2098's
+        3c6591a, 2026-12-25), so a 👍 beside such a record is an earlier head's, landing late."""
         def record(status: str, unresolved: bool | None) -> str:
             return "<!-- codex-review-state:v1 " + json.dumps({"code_review": {
                 "commit_sha": HEAD, "has_any_findings": unresolved, "has_unresolved_findings": unresolved,
@@ -793,7 +797,7 @@ class NudgeRead(unittest.TestCase):
             ("Completed, no findings recorded", done, record("completed", None), HEAD[:7],
              "failed", "approved", "expected"),
             ("Completed, findings unresolved", done, record("completed", True), HEAD[:7],
-             "expected", "approved", "expected"),
+             "expected", "expected", "expected"),
             ("Completed in another shape", "✅ Completed", "", HEAD[:7], "expected", "approved", "expected"),
             ("Completed naming no commit", done, record("completed", None).replace(f'"{HEAD}"', "null"), "",
              "failed", "approved", "expected"),
@@ -822,10 +826,23 @@ class NudgeRead(unittest.TestCase):
                         # The row gave it, not the push, nor the clean record's own arm further on.
                         self.assertEqual(got.detail, f"👍 from {REV}")
                         self.assertEqual(gh.calls.count(PUSH_LOG), 0)
+                    if name == "Completed, findings unresolved":
+                        self.assertIn(f"the 👍 at {iso(plus)} is no approval, since {REV}'s summary"
+                                      " records unresolved findings for head aaaaaaa", got.detail)
+
+    def test_unresolved_findings_and_a_review_of_the_head_leave_a_later_thumb_idle(self) -> None:
+        """ludics#2193: the round's review in the feed too, the 👍 after both the push and it."""
+        for unresolved, want in ((True, "idle"), (False, "approved")):
+            with self.subTest(unresolved=unresolved):
+                got = run_state(feeds(
+                    reactions=[reaction("+1", iso(50))], reviews=[review(5, HEAD, iso(103))],
+                    comments=[state_summary(1, iso(100), state_record(unresolved=unresolved))],
+                    head_at=iso(500), created=iso(9000)))
+                self.assertEqual(got.tok, want, got.detail)
 
     def test_an_earlier_head_s_thumb_over_an_older_eyes_leaves_the_run_failed(self) -> None:
         """ludics#2174: the 👀 bounds the run, and an earlier head's 👍 after it is no word of the
-        reviewer's inside it. One that may be this head's still is, and so is a review."""
+        reviewer's inside it. One that may be this head's still is."""
         row = comment(5, iso(100), (
             "<!-- codex-pull-request-review-summary -->\n| Review | Status | Commit | Trigger |\n"
             f'| 📝 **Code Review** | ⚠️ **Failed** <relative-time datetime="{iso(100)}">x</relative-time>'
@@ -834,7 +851,7 @@ class NudgeRead(unittest.TestCase):
             ("before the push", 600, iso(500), [], "failed"),
             ("in the push's second", 500, iso(500), [], "expected"),
             ("the push unread", 600, "yesterday", [], "expected"),
-            ("an earlier head's review since the 👀", 600, iso(500), [review(5, "b" * 40, iso(700))], "expected"),
+            ("an earlier head's review since the 👀 too", 600, iso(500), [review(5, "b" * 40, iso(700))], "failed"),
         ):
             with self.subTest(name):
                 got = run_state(feeds(reactions=[reaction("eyes", iso(900)), reaction("+1", iso(plus))],
@@ -843,6 +860,33 @@ class NudgeRead(unittest.TestCase):
                 self.assertEqual(got.tok, want, got.detail)
                 if want == "failed":
                     self.assertIn(f"no 👍 for it (the one at {iso(600)} is from before the head arrived", got.detail)
+
+    def test_a_review_of_another_commit_from_before_the_arrival_leaves_the_run_failed(self) -> None:
+        """ludics#2193: a review names its commit, so one of an earlier head from before this one
+        arrived says nothing about this head's run, though it is newer than the 👀 the run is
+        bounded by. One since the arrival, or not provably from before it, still ends the reading."""
+        failed = comment(5, iso(100), (
+            "<!-- codex-pull-request-review-summary -->\n| Review | Status | Commit | Trigger |\n"
+            f'| 📝 **Code Review** | ⚠️ **Failed** <relative-time datetime="{iso(100)}">x</relative-time>'
+            f" | `{HEAD[:7]}` | New commits |"))
+        unjudged = state_summary(5, iso(100), state_record(unresolved=None, any_findings=None))
+        other = "b" * 40
+        for name, reviews, pushed, want in (
+            ("before the push", [review(5, other, iso(700))], iso(500), "failed"),
+            ("in the push's second", [review(5, other, iso(500))], iso(500), "expected"),
+            ("since the push", [review(5, other, iso(300))], iso(500), "expected"),
+            ("one before the push, one since", [review(5, other, iso(700)), review(6, other, iso(300))],
+             iso(500), "expected"),
+            ("the push unread", [review(5, other, iso(700))], "yesterday", "expected"),
+            ("of the head", [review(5, HEAD, iso(300))], iso(500), "idle"),
+            # A head pushed away and back since: its review is its own from before its newest push.
+            ("of the head, before the push", [review(5, HEAD, iso(700))], iso(500), "idle"),
+        ):
+            for row, comments in (("Failed", [failed]), ("Completed, no findings recorded", [unjudged])):
+                with self.subTest(name, row=row):
+                    got = run_state(feeds(reactions=[reaction("eyes", iso(900))], comments=comments,
+                                          reviews=reviews, head_at=iso(500), pushed_at=pushed, created=iso(9000)))
+                    self.assertEqual(got.tok, want, got.detail)
 
     def test_an_earlier_head_s_thumb_over_a_row_naming_no_commit_is_dated_by_the_arrival(self) -> None:
         """ludics#2174: only a 👍 from before the head's arrival leaves the run failed; one that may
@@ -1173,6 +1217,8 @@ class SummaryStateRecord(unittest.TestCase):
         over its 👀 looked silent and approved the head."""
         for name, record, old, fresh in (
             ("unresolved findings", state_record(unresolved=True), "stalled", "reviewing"),
+            # ludics#2193: nor does a record that does not say whether any is unresolved.
+            ("unresolved null", state_record(unresolved=None, any_findings=False), "stalled", "reviewing"),
             ("control: a clean record", state_record(), "approved", "approved"),
             ("control: no record that reads", "{}", "approved", "approved"),
         ):

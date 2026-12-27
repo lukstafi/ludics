@@ -2094,6 +2094,31 @@ test_a_clean_state_record_on_the_head_is_a_verdict() {
   assert_eq "$(grep -c -x "repos/$REPO/issues/7/comments" "$REQUEST_LOG" || true)" 0 "and posts none"
 }
 
+# ludics#2193: the app rewrites the record before it puts up a clean round's 👍, so one beside
+# unresolved findings on the head is an earlier head's, landing late.
+test_unresolved_findings_on_the_head_outrank_a_thumbs_up_since_its_push() {
+  retune GRACE=2
+  state_fixture
+  REACTIONS_JSON="[$(reaction +1 2026-10-18T16:25:00Z)]"
+  COMMENTS_JSON="[$(state_summary 1 2026-10-18T16:27:30Z "$(state_record_with has_unresolved_findings true)")]"
+  run_status
+  assert_eq "$(state_tok "$STATE")" expected "a 👍 since the push does not approve the findings the record names"
+  assert_contains "$LINE" "the 👍 at 2026-10-18T16:25:00Z is no approval, since $REVIEWER's summary records unresolved findings for head 66de063" \
+    "and the line says why"
+  # `watch` waits its grace out and hands the head back; the head's own Completed row bars a request.
+  run_watch 0,1,0 1 3
+  assert_eq "$WATCH_RC" 0 "a verdict, not a quiet window"
+  assert_not_contains "$WATCH_OUT$WATCH_ERR" "approved (" "the watch does not end on that 👍"
+  assert_contains "$WATCH_OUT" "not nudged automatically ($REVIEWER's summary marks head 66de063's Code Review completed" \
+    "it names what bars its own request"
+  assert_contains "$WATCH_OUT" "records unresolved findings for head 66de063" "and why the 👍 is not the head's"
+  assert_eq "$(grep -c -x "repos/$REPO/issues/7/comments" "$REQUEST_LOG" || true)" 0 "and posts none"
+  # The clean rerun's record, and the 👍 it is written before.
+  COMMENTS_JSON="[$(state_summary 1 2026-10-18T16:27:30Z "$STATE_RECORD")]"
+  run_status
+  assert_eq "$(state_tok "$STATE")" approved "the record rewritten clean gives the head its 👍"
+}
+
 test_a_state_record_yields_to_what_the_reviewer_posted() {
   state_fixture
   # #683's order: a findings review of the head three seconds before the record is written.
@@ -2340,6 +2365,13 @@ test_watch_re_requests_a_failed_run_under_an_earlier_head_s_thumbs_up_once() {
   run_watch 0,1,0 1 3
   assert_eq "$(grep -c -x "repos/$REPO/issues/7/comments" "$REQUEST_LOG" || true)" 1 \
     "one re-request posted with a 👀 older than that 👍 still up"
+  rm -f "$TEST_ROOT/posted"
+  # ... or its review (ludics#2193): the fixture's, of another commit, from before the push.
+  failed_run_fixture
+  REACTIONS_JSON="[$(reaction eyes 2026-09-04T22:20:00Z)]"
+  run_watch 0,1,0 1 3
+  assert_eq "$(grep -c -x "repos/$REPO/issues/7/comments" "$REQUEST_LOG" || true)" 1 \
+    "one re-request posted with a 👀 older than that review still up"
   rm -f "$TEST_ROOT/posted"
   # ... nor a row that names no commit.
   commitless_fixture
@@ -3005,6 +3037,7 @@ tests=(
   test_a_completed_row_outside_the_allowlist_is_not_a_verdict
   test_a_completed_row_approval_passes_the_thread_gate
   test_a_clean_state_record_on_the_head_is_a_verdict
+  test_unresolved_findings_on_the_head_outrank_a_thumbs_up_since_its_push
   test_a_state_record_yields_to_what_the_reviewer_posted
   test_a_stale_eyes_under_the_head_s_running_row_is_reviewing
   test_a_stale_eyes_still_decides_without_the_head_s_newer_running_row
