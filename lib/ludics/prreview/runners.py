@@ -99,8 +99,6 @@ class HeadRun:
     attempt: str = ""
     prs: str = ""
     suite: str = "-"
-    # ``head_branch``: the branch (or tag) the run was started on, "-" or "" where it does not read.
-    branch: str = ""
 
 
 @dataclass(frozen=True)

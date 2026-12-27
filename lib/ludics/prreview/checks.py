@@ -38,7 +38,7 @@ ERE matches -- grep reads it, as it reads the advisory list (ere.py) -- under th
 and exit statuses, so a worker can wait on one fast job while a slow one runs. The selection is the
 ERE alone: the advisory list is not read, and an advisory check the ERE matches is waited for. A
 selection that matches no check run is held while a matching one can still appear (a run in
-flight, or a head inside the creation grace with no run but those started by hand or by another branch's push), and otherwise
+flight, or a head inside the creation grace with no pull request run among its runs), and otherwise
 refused with 2 and
 ``verdict=unknown``, never green. Boundary: it reads check runs as they exist at each read; a job
 that has no check run yet while others it would match have settled (a ``needs:`` dependent not yet

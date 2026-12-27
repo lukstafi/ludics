@@ -25,8 +25,9 @@ paths-ignore filters (#2234), closed list for ``workflow_filter``:
   indicator (_INDICATOR: an unquoted leading star is an alias, not a glob, and & an anchor); any
   other item refuses the whole filter. ``glob_ere`` says which patterns are read.
 * Anything else is None, no proof: whole-list anchors and aliases, merge keys, a quoted event or
-  filter, flow mappings. A valid file may be refused, and its run-less head is then never called
-  ABSENT: a pattern not known may be a negation, so the others prove nothing. Valid mappings are assumed: a repeated key is not looked for, nor a quoted
+  filter, flow mappings. A valid file may be refused, an alias among its items included, and
+  ``checks``/``merge`` then hold its run-less head past the run-creation grace too, never ABSENT
+  (decided in #2234): a pattern not known may be a negation, so the others prove nothing. Valid mappings are assumed: a repeated key is not looked for, nor a quoted
   scalar whose continuation is indented less than YAML allows.
 
 Two narrow state machines over a workflow file's text, and the path-filter translation:

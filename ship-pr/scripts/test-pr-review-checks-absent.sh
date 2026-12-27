@@ -1527,7 +1527,7 @@ test_green_over_finished_runs_is_green() {
   PUSH_AGE=5
   PR_UPDATED_AGE=5
   CHECK_RUNS_SEQ=("$(check_runs_json '[{"name":"ci","conclusion":"success","html_url":"u"}]')")
-  RUNS_SEQ=("$(runs_json '[{"name":"ci","status":"completed","conclusion":"success"}]')")
+  RUNS_SEQ=("$(runs_json '[{"name":"ci","event":"pull_request","status":"completed","conclusion":"success"}]')")
   run_gate
   assert_eq "$GATE_RC" 0 "green checks over a finished run list are green"
   assert_contains "$GATE_OUTPUT" "green — 1 build checks passed" "green should headline green"
@@ -1568,30 +1568,31 @@ test_green_over_a_dispatch_alone_waits_for_the_pr_s_own_run() {
 }
 
 # ludics#2234: a commit pushed to an integration branch has a finished push run before it is a PR's
-# head, and that run says as little of the PR's own.
-test_another_branch_s_push_run_waits_for_the_pr_s_own_run() {
-  local elsewhere='{"name":"ci","event":"push","head_branch":"v2","status":"completed","conclusion":"success"}'
+# head, and so has a branch pushed before its PR was opened. Neither says anything of the PR's own run.
+test_a_push_run_alone_waits_for_the_pr_s_own_run() {
+  local push='{"name":"ci","event":"push","head_branch":"v2","status":"completed","conclusion":"success"}'
   local own='{"id":300,"name":"ci","event":"pull_request","status":"completed","conclusion":"failure"}'
+  local branch
+  for branch in v2 "$HEAD_REF"; do
+    by_hand_fixture
+    RUNS_SEQ=("$(runs_json "[${push/v2/$branch}]")")
+    PUSH_AGE=1800 # opened just now over an older push
+    run_gate
+    assert_eq "$GATE_RC" 4 "a push to $branch inside the grace is no verdict ($GATE_OUTPUT)"
+    assert_contains "$GATE_OUTPUT" "none of the 1 judged workflow run(s) for this head was started by a pull request event" \
+      "and says so"
+  done
   by_hand_fixture
-  RUNS_SEQ=("$(runs_json "[$elsewhere]")")
-  run_gate
-  assert_eq "$GATE_RC" 4 "another branch's push inside the grace is no verdict ($GATE_OUTPUT)"
-  assert_contains "$GATE_OUTPUT" "by a push to another branch, and the head has been in place" "and says so"
-  by_hand_fixture
-  RUNS_SEQ=("$(runs_json "[$elsewhere]")" "$(runs_json "[$elsewhere,$own]")")
+  RUNS_SEQ=("$(runs_json "[$push]")" "$(runs_json "[$push,$own]")")
   run_merge --wait=30
   assert_eq "$MERGE_RC" 1 "the PR's own run, once there, is what judges the head ($MERGE_OUTPUT)"
   assert_eq "$MERGE_CALLS" "" "and its red merges nothing"
   by_hand_fixture
-  RUNS_SEQ=("$(runs_json "[$elsewhere]")")
+  RUNS_SEQ=("$(runs_json "[$push]")")
   PUSH_AGE=1800
   PR_UPDATED_AGE=1800
   run_merge
   assert_eq "$MERGE_RC" 0 "past the grace it judges the head, as it did ($MERGE_OUTPUT)"
-  by_hand_fixture
-  RUNS_SEQ=("$(runs_json "[${elsewhere/v2/$HEAD_REF}]")")
-  run_gate
-  assert_eq "$GATE_RC" 0 "a push run of the PR's own branch is judged at once ($GATE_OUTPUT)"
 }
 
 # What the hand-started run concluded says nothing of a check another run has yet to bring.
@@ -3105,7 +3106,7 @@ tests=(
   test_an_unread_push_still_holds_on_the_pr_clock
   test_green_over_finished_runs_is_green
   test_green_over_a_dispatch_alone_waits_for_the_pr_s_own_run
-  test_another_branch_s_push_run_waits_for_the_pr_s_own_run
+  test_a_push_run_alone_waits_for_the_pr_s_own_run
   test_a_selection_waits_past_a_finished_dispatch_for_the_pr_s_own_run
   test_green_over_a_queued_sibling_is_not_green
   test_checkless_red_run_is_red

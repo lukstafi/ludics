@@ -480,7 +480,7 @@ class GateLoop(unittest.TestCase):
         gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
         gh.on("pulls/7", out="h1\tb1\ttopic")
         gh.on("check-runs", out=["ci\tpending\tu\t1", "ci\tsuccess\tu\t1"])
-        gh.on("actions/runs?head_sha=h1", out="2026-01-01T00:00:00Z\t100\t1\tpush\tci\tcompleted\tsuccess\t1")
+        gh.on("actions/runs?head_sha=h1", out="2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tcompleted\tsuccess\t1")
         clock = FakeClock()
         gate = make_gate(gh, clock)
         rc = gate.check("7", 600)
@@ -537,7 +537,7 @@ class GateLoop(unittest.TestCase):
             gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
             gh.on("pulls/7", out=second, rc=0 if second else 1, err="" if second else "gh: HTTP 503")
             gh.on("check-runs", out="ci\tsuccess\tu\t1")
-            gh.on("actions/runs?head_sha=h1", out="2026-01-01T00:00:00Z\t100\t1\tpush\tci\tcompleted\tsuccess\t1")
+            gh.on("actions/runs?head_sha=h1", out="2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tcompleted\tsuccess\t1")
             with self.subTest(second=second):
                 self.assertEqual(make_gate(gh, FakeClock()).check("7", 600), want)
 
@@ -552,7 +552,7 @@ class GateLoop(unittest.TestCase):
             gh.routes.append(Route(("pulls/7", ".updated_at"), [fail] * 20 + [first] if not again else [first]))
             gh.routes.append(Route(("pulls/7",), [fail] * 20 + [reread] if again else [reread]))
             gh.on("check-runs", out="ci\tsuccess\tu\t1")
-            gh.on("actions/runs?head_sha=h1", out="2026-01-01T00:00:00Z\t100\t1\tpush\tci\tcompleted\tsuccess\t1")
+            gh.on("actions/runs?head_sha=h1", out="2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tcompleted\tsuccess\t1")
             clock = FakeClock()
             gate = make_gate(gh, clock)
             gate.session.config = replace(gate.session.config, api_attempts=4)
@@ -569,7 +569,7 @@ class GateLoop(unittest.TestCase):
                 gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
             gh.on("pulls/7", rc=1, err="gh: HTTP 503")
             gh.on("check-runs", out="ci\tsuccess\tu\t1")
-            gh.on("actions/runs?head_sha=h1", out="2026-01-01T00:00:00Z\t100\t1\tpush\tci\tcompleted\tsuccess\t1")
+            gh.on("actions/runs?head_sha=h1", out="2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tcompleted\tsuccess\t1")
             clock = FakeClock()
             gate = make_gate(gh, clock)
             with self.subTest(again=again):
@@ -587,7 +587,7 @@ class GateLoop(unittest.TestCase):
             gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
             gh.on("pulls/7", rc=1, err=err)
             gh.on("check-runs", out="ci\tsuccess\tu\t1")
-            gh.on("actions/runs?head_sha=h1", out="2026-01-01T00:00:00Z\t100\t1\tpush\tci\tcompleted\tsuccess\t1")
+            gh.on("actions/runs?head_sha=h1", out="2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tcompleted\tsuccess\t1")
             clock = FakeClock()
             with self.subTest(err=err):
                 self.assertEqual(make_gate(gh, clock).check("7", wait), 3)
@@ -599,7 +599,7 @@ class GateLoop(unittest.TestCase):
         gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
         gh.on("pulls/7", out=["-\t-\t-", "h2\tb1\ttopic"])
         gh.on("check-runs", out="ci\tsuccess\tu\t1")
-        gh.on("actions/runs?head_sha=h1", out="2026-01-01T00:00:00Z\t100\t1\tpush\tci\tcompleted\tsuccess\t1")
+        gh.on("actions/runs?head_sha=h1", out="2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tcompleted\tsuccess\t1")
         gate = make_gate(gh, FakeClock())
         self.assertEqual((gate.check("7", 600), gate.verdict), (5, "superseded"))
         self.assertEqual(gate.unread, ["re-read o/r#7's head SHA: it answered no SHA"])
@@ -609,7 +609,7 @@ class GateLoop(unittest.TestCase):
         # failed poll, as a head read is (#795): the round is read again, and the first round whose
         # reads answer is judged. A failed round of the run read asks once (ludics#929: the
         # advisory workflow lookup's failure is run_signal's too), its four attempts spent.
-        ok_runs = "2026-01-01T00:00:00Z\t100\t1\tpush\tci\tcompleted\tsuccess\t1"
+        ok_runs = "2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tcompleted\tsuccess\t1"
         for route, fails in (("check-runs", 8), ("actions/runs?head_sha=h1", 8)):
             gh = FakeGh()
             fail = proc.Completed(1, "", "gh: HTTP 503")
@@ -638,8 +638,8 @@ class GateLoop(unittest.TestCase):
         # did read decides it first; a refusal, or no wait, is 3 (UNKNOWN), never RED.
         old = "2025-12-31T23:00:00Z"
         fail = proc.Completed(1, "", "gh: HTTP 503")
-        runs = "2026-01-01T00:00:00Z\t100\t1\tpush\tci\tcompleted\tfailure\t1"
-        lint = "2026-01-01T00:00:00Z\t101\t2\tpush\tlint\tcompleted\tfailure\t2"
+        runs = "2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tcompleted\tfailure\t1"
+        lint = "2026-01-01T00:00:00Z\t101\t2\tpull_request\tlint\tcompleted\tfailure\t2"
         advisory_red = f"ci\tsuccess\t{old}\t{old}\nmacos\tfailure\t{old}\t{old}\n"
         cases = (
             ([fail] * 4, runs, 3600, (0, "green"), "failed read 1 of this wait, reading it again"),
@@ -832,7 +832,7 @@ class GateLoop(unittest.TestCase):
                     self.assertIn("could not read when o/r#7's head @h1 was pushed", self.out.getvalue())
                     self.assertIn("left it at 0000000, not this head", self.out.getvalue())
 
-    def test_runs_started_by_hand_judge_an_open_head_only_past_the_grace(self) -> None:
+    def test_runs_of_no_pull_request_event_judge_an_open_head_only_past_the_grace(self) -> None:
         """ludics#2210: a dispatch that finished before the commit was pushed to the PR's branch read
         green while the PR's own run was still to be created."""
         old, now = "2025-12-31T00:00:00Z", "2026-01-01T00:59:40Z"
@@ -846,27 +846,23 @@ class GateLoop(unittest.TestCase):
             ("an unread push", ["workflow_dispatch"], deleted, old, "-", (3, "unknown")),
             ("past the grace", ["workflow_dispatch", "schedule"], f"h1\t{old}", old, "-", (0, "green")),
             ("beside the PR's own run", ["workflow_dispatch", "pull_request"], f"h1\t{now}", now, "-", (0, "green")),
-            ("beside a push's run", ["workflow_dispatch", "push"], f"h1\t{now}", now, "-", (0, "green")),
             ("a closed PR", ["workflow_dispatch"], deleted, now, now, (0, "green")),
-            # ludics#2234: a push to another branch says as little; the PR branch's own says it was pushed.
-            ("another branch's push", ["push v2"], f"h1\t{now}", old, "-", (4, "unjudged")),
-            ("another branch's push and a dispatch", ["push v2", "workflow_dispatch"], f"h1\t{now}", old, "-",
-             (4, "unjudged")),
-            ("another branch's push past the grace", ["push v2"], f"h1\t{old}", old, "-", (0, "green")),
-            ("the PR branch's own push", ["push topic"], f"h1\t{now}", now, "-", (0, "green")),
-            ("its own push under a newer one elsewhere", ["push topic", "push v2"], f"h1\t{now}", now, "-", (0, "green")),
-            ("another branch's push beside the PR's own run", ["push v2", "pull_request"], f"h1\t{now}", now, "-",
-             (0, "green")),
-            ("a push whose branch does not read", ["push -"], f"h1\t{now}", now, "-", (0, "green")),
-            ("another branch's push of a closed PR", ["push v2"], deleted, now, now, (0, "green")),
+            # ludics#2234: whichever branch was pushed; only a pull request event's run is the PR's own.
+            ("a push", ["push"], f"h1\t{now}", old, "-", (4, "unjudged")),
+            ("a push and a dispatch", ["push", "workflow_dispatch"], f"h1\t{now}", old, "-", (4, "unjudged")),
+            ("an event of no push", ["pull_request_review"], f"h1\t{now}", old, "-", (4, "unjudged")),
+            ("a PR just opened over a finished push", ["push"], f"h1\t{old}", now, "-", (4, "unjudged")),
+            ("a push past the grace", ["push"], f"h1\t{old}", old, "-", (0, "green")),
+            ("a push beside the PR's own run", ["push", "pull_request"], f"h1\t{now}", now, "-", (0, "green")),
+            ("a target run alone", ["pull_request_target"], f"h1\t{now}", now, "-", (0, "green")),
+            ("a push of a closed PR", ["push"], deleted, now, now, (0, "green")),
         ):
             gh = FakeGh()
             gh.on("pulls/7", ".updated_at", out=f"h1\t{updated}\tb1\ttopic\to/r\t{closed}")
             gh.on("pulls/7", out="h1\tb1\ttopic")
             gh.on("check-runs", out="ci\tsuccess\tu\t1\tcompleted")
             gh.on("actions/runs?head_sha=h1", out="\n".join(
-                f"2026-01-01T00:00:0{i}Z\t10{i}\t1\t{event.split()[0]}\tci\tcompleted\tsuccess\t{i}"
-                + "".join(f"\t1\t-\t{branch}" for branch in event.split()[1:])
+                f"2026-01-01T00:00:0{i}Z\t10{i}\t1\t{event}\tci\tcompleted\tsuccess\t{i}"
                 for i, event in enumerate(events, 1)))
             gh.on("activity?ref=refs/heads/topic", out=log)
             self.out.truncate(0)
@@ -1102,7 +1098,7 @@ class GateLoop(unittest.TestCase):
             gh.on("pulls/7", out="h1\tb1\ttopic")
             gh.on("check-runs", out="ci\tsuccess\tu\t1\tcompleted\nbuild\tcancelled\tv\t2\tcompleted")
             gh.on("actions/runs?head_sha=h1", out=(
-                "2026-01-01T00:00:00Z\t100\t1\tpush\tci\tcompleted\tsuccess\t1\n"
+                "2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tcompleted\tsuccess\t1\n"
                 "2026-01-01T00:00:00Z\t101\t2\tpull_request\tgithub pages docs\tcompleted\tcancelled\t2"))
             gh.on("actions/runs/101/jobs", out="build\tcancelled\t-\t-")
             with self.subTest(env=env):
@@ -1126,8 +1122,8 @@ class GateLoop(unittest.TestCase):
     def test_a_later_red_marks_only_the_recorded_cancellation_waived(self) -> None:
         gh, clock = FakeGh(), FakeClock()
         self.quiet_head(gh, checks=["lint\tpending\tu\t1", "lint\tfailure\tu\t1"])
-        first = "2026-01-01T00:00:00Z\t101\t2\tpush\tci\tcompleted\tcancelled\t2"
-        later = "2026-01-01T00:00:01Z\t102\t3\tpush\tdocs\tcompleted\tcancelled\t3"
+        first = "2026-01-01T00:00:00Z\t101\t2\tpull_request\tci\tcompleted\tcancelled\t2"
+        later = "2026-01-01T00:00:01Z\t102\t3\tpull_request\tdocs\tcompleted\tcancelled\t3"
         gh.on("actions/runs?head_sha=h1", out=[first, f"{first}\n{later}"])
         gh.on("actions/runs/101/jobs", out="")
         gh.on("actions/runs/102/jobs", out="")
@@ -1144,7 +1140,7 @@ class GateLoop(unittest.TestCase):
             with self.subTest(mode=mode):
                 gh = FakeGh()
                 gh.on("actions/runs?head_sha=h1",
-                      out="2026-01-01T00:00:00Z\t100\t1\tpush\tci\tin_progress\tpending\t1")
+                      out="2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tin_progress\tpending\t1")
                 gh.on("actions/runs/100/jobs", out=f"build\tsuccess\t{old}\t{old}\nclaude\tpending\t{old}\t-")
                 env = {"SHIP_PR_ADVISORY_CHECKS": "^claude$"} if mode == "env" else {}
                 gate = make_gate(gh, FakeClock(), **env)
@@ -1176,7 +1172,7 @@ class GateLoop(unittest.TestCase):
             gh.on("pulls/7", out="h1\tb1\ttopic")
             gh.on("check-runs", out="ubuntu\tfailure\tu\t1\tcompleted\nmacos\tpending\tm\t1\tqueued")
             gh.on("actions/runs?head_sha=h1",
-                  out=f"2026-01-01T00:00:00Z\t100\t1\tpush\tci\tin_progress\tpending\t{suite}")
+                  out=f"2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tin_progress\tpending\t{suite}")
             gh.on("actions/runs/100/jobs", out=f"{jobs}\nmacos\tpending\t{old}\t-")
             with self.subTest(waive=waive, suite=suite, jobs=jobs):
                 gate = make_gate(gh, FakeClock(), SHIP_PR_ADVISORY_CHECKS="^macos$")
@@ -1199,7 +1195,7 @@ class GateLoop(unittest.TestCase):
             gh.on("pulls/7", out="h1\tb1\ttopic")
             gh.on("check-runs", out="ubuntu\tcancelled\tu\t1\tcompleted\nmacos\tpending\tm\t1\tqueued")
             gh.on("actions/runs?head_sha=h1",
-                  out="2026-01-01T00:00:00Z\t100\t1\tpush\tci\tin_progress\tpending\t1")
+                  out="2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tin_progress\tpending\t1")
             gh.on("actions/runs/100/jobs", out=f"{jobs}\nmacos\tpending\t{old}\t-")
             with self.subTest(waive=waive, jobs=jobs):
                 gate = make_gate(gh, FakeClock(), SHIP_PR_ADVISORY_CHECKS="^macos$")
@@ -1316,7 +1312,7 @@ class GateLoop(unittest.TestCase):
             gh.on("pulls/7", out="h1\tb1\ttopic")
             gh.on("check-runs", out="build\tsuccess\tu\t1\tcompleted\nmacos\tcancelled\tm\t1\tcompleted")
             gh.on("actions/runs?head_sha=h1",
-                  out="2026-01-01T00:00:00Z\t100\t1\tpush\tskill scripts\tcompleted\tcancelled\t1")
+                  out="2026-01-01T00:00:00Z\t100\t1\tpull_request\tskill scripts\tcompleted\tcancelled\t1")
             if jobs is None:
                 gh.on("actions/runs/100/jobs", rc=1, err="gh: HTTP 503")
             else:
@@ -1600,7 +1596,7 @@ class TimedGh(FakeGh):
             # The run is in flight while a selected-or-not check row of it is: its own state.
             rows = self.checks(int(self.clock.t) - T0)
             state = "in_progress\tpending" if "\tpending\t" in rows else "completed\tsuccess"
-            return proc.Completed(0, f"2026-01-01T00:00:00Z\t100\t1\tpush\tci\t{state}\t1\n", "")
+            return proc.Completed(0, f"2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\t{state}\t1\n", "")
         return super().__call__(name, args)
 
 
@@ -1775,18 +1771,18 @@ class RunningPause(unittest.TestCase):
                 rc, gate, clk = wait([lint, lint, f"{lint}\nbuild\tsuccess\tv\t2\tcompleted"],
                                      runs_at=lambda _at, row=row: row, select="^build$")
                 self.assertEqual((rc, gate.verdict, clk.sleeps), (0, "green", [60, 120]))
-            with self.subTest("control: a push's run beside no matching check is refused at once", concl=concl):
-                rc, _, clk = wait(lint, runs_at=lambda _at, row=row: row.replace("workflow_dispatch", "push"),
+            with self.subTest("control: the PR's own run beside no matching check is refused at once", concl=concl):
+                rc, _, clk = wait(lint, runs_at=lambda _at, row=row: row.replace("workflow_dispatch", "pull_request"),
                                   select="^build$")
                 self.assertEqual(rc, 2)
                 self.assertEqual(clk.sleeps, [])
         with self.subTest("the wait's own end is sooner"):
             self.assertEqual(wait("", wait_for=200)[2].sleeps, [60, 120, 20])
         with self.subTest("control: a run in flight is not held by the grace"):
-            run_row = "2026-01-01T00:00:00Z\t100\t1\tpush\tci\tqueued\tpending\t1"
+            run_row = "2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tqueued\tpending\t1"
             _, _, clk = wait("", runs_at=lambda _at: run_row, wait_for=600)
             self.assertEqual(clk.sleeps, [60, 120, 240, 180])
-        cancelled = "2026-01-01T00:00:00Z\t100\t1\tpush\tci\tcompleted\tcancelled\t1"
+        cancelled = "2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tcompleted\tcancelled\t1"
         with self.subTest("the stopped runs' grace, of a wait with no recovery"):
             rc, gate, clk = wait("", runs_at=lambda _at: cancelled)
             self.assertEqual((rc, gate.verdict, clk.sleeps), (4, "unjudged", [60, 120, 120]))
@@ -2023,7 +2019,7 @@ class Selection(unittest.TestCase):
             gh = FakeGh()
             self.head(gh)
             gh.on("check-runs", out="lint\tsuccess\tu\t1")
-            gh.on("actions/runs?head_sha=h1", out=f"2026-01-01T00:00:00Z\t100\t1\tpush\tci\t{status}\t{concl}\t1")
+            gh.on("actions/runs?head_sha=h1", out=f"2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\t{status}\t{concl}\t1")
             gh.on("actions/runs/100/jobs", out="lint\tfailure\t2026-01-01T00:00:00Z\t2026-01-01T00:01:00Z")
             with self.subTest(status=status, concl=concl):
                 gate = make_gate(gh, FakeClock(), select="^torch")

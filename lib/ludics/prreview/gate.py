@@ -37,17 +37,16 @@ with skipped checks, which the ordinary fold counts as green. #1930 decided to l
 gated repositories had no such workflow, and a path-filtered build skips jobs legitimately, so
 skipped jobs alone cannot refuse a replacement. Reconsider when a gated workflow runs on labels.
 
-RUNS STARTED BY HAND (ludics#2210). A dispatch can finish on a commit before it is pushed to the
-PR's branch, so its green says nothing about the runs the push creates. Nor does that of a push to
-ANOTHER BRANCH (ludics#2234): a commit first pushed to an integration branch has its run before it is a
-PR's head. An open PR's head whose every run is of ``HAND_EVENTS`` or such a push is therefore judged by
-them only past the run-creation grace; inside it, it is the 4 of a head with no run. The paths-ignore
-recognition is not asked: it refuses a workflow that declares such an event, and one must, for the run
-to exist. Boundary: any other run ends the question, a push to the PR's own branch included, as does a
-closed PR; a push run whose branch, or a PR whose head branch, does not read counts as the PR's own, as
-does one on a branch of this repository named like a fork's head branch; a red, in-flight or stopped run
-decides the whole head first, whatever started it, but says nothing of a check ``--check`` names that
-has yet to appear; and a matched ``--check`` still reads no run at all.
+NO PULL REQUEST RUN YET (ludics#2210, #2234). A dispatch, or a push to an integration branch, can finish
+on a commit before it is a PR's head, and its green says nothing about the runs the PR itself creates. So
+only a run of ``PR_EVENTS`` judges an open PR's head at once. A head whose judged runs are all of other
+events is judged by them only past the run-creation grace; inside it, it is the 4 of a head with no run.
+Whose push it was is not asked: a branch opened as a PR after its own push run finished is no different,
+and a run tells neither a fork's branch nor a tag of that name apart. The paths-ignore recognition is not
+asked: it refuses a workflow that declares the event of such a run, and one must, for the run to exist.
+Boundary: a ``PR_EVENTS`` run of any workflow ends the question, as does a closed PR; a red, in-flight or
+stopped run decides the whole head first, whatever started it, but says nothing of a check ``--check``
+names that has yet to appear; and a matched ``--check`` still reads no run at all.
 
 The shell's comments above each of those functions carry the incident history and every review
 round's reason; read them there before changing a rule here. What changed in the port is the
@@ -82,8 +81,8 @@ from ludics.prreview.workflows import RecognitionLimits, Reads, head_within_path
 
 DEFAULT_ADVISORY = knobs.DEFAULT_ADVISORY
 ADVISORY_FILE = ".github/ship-pr-advisory-checks"
-# What starts a run with no push and no pull request event behind it: a person, or the clock.
-HAND_EVENTS = ("workflow_dispatch", "schedule")
+# The events by which a pull request's own opening or push starts a run.
+PR_EVENTS = ("pull_request", "pull_request_target")
 WAIVED_CANCEL = "cancelled — WAIVED: cancelled when --override was given"
 # ``Gate.conflicting``'s projection: the one PR read that ends in this filter.
 MERGEABLE_STATE_JQ = '.mergeable_state // "-"'
@@ -895,8 +894,7 @@ class Gate:
                 "          ((.workflow_id // 0) | tostring),\n"
                 '          (.event // "-"), (.name // "-"), (.status // "unknown"), (.conclusion // "pending"),\n'
                 '          ((.check_suite_id // "-") | tostring), ((.run_attempt // 0) | tostring),\n'
-                '          ([(.pull_requests // [])[] | ((.number // 0) | tostring)] | join(",") | if . == "" then "-" else . end),\n'
-                '          (.head_branch // "-")]\n'
+                '          ([(.pull_requests // [])[] | ((.number // 0) | tostring)] | join(",") | if . == "" then "-" else . end)]\n'
                 "          | @tsv",
             ],
         )
@@ -907,9 +905,9 @@ class Gate:
         raw = newest_first_lines(result.stdout, 1, 2)
         runs: list[HeadRun] = []
         for line in herestring_lines(raw):
-            created, rid, wid, event, name, status, concl, suite, attempt, prs, branch = tab_fields(line, 11)
+            created, rid, wid, event, name, status, concl, suite, attempt, prs = tab_fields(line, 10)
             if rid:
-                runs.append(HeadRun(rid, wid, event, name, status, concl, created, attempt, prs, suite or "-", branch))
+                runs.append(HeadRun(rid, wid, event, name, status, concl, created, attempt, prs, suite or "-"))
         # A selection that matched nothing asks whether a check can still appear. A
         # superseded run cannot keep that wait alive either.
         if not self.select or not self.check_total:
@@ -1147,8 +1145,8 @@ class Gate:
                 )
             else:
                 reason = f"{runs} workflow run(s) for this head are finished and judged"
-            by_hand = self._by_hand_hold(sha, pr_at, head_ref, pr, head_repo, closed_at, waived_runs)
-            return by_hand or RunSignal(0, 0, waived_runs, reason)
+            held = self._no_pr_run_hold(sha, pr_at, head_ref, pr, head_repo, closed_at, waived_runs)
+            return held or RunSignal(0, 0, waived_runs, reason)
         at = self._head_age(sha, pr_at, head_ref, head_repo, closed_at)
         age, grace, past = at.age, at.grace, at.past
         if runs > 0:
@@ -1210,27 +1208,19 @@ class Gate:
         arrived = push.at or closed_at
         return HeadAge(now, push, push_failure, arrived, freshest_age(arrived, pr_at, now=now), self.config.absent_grace)
 
-    def _by_hand_hold(
+    def _no_pr_run_hold(
         self, sha: str, pr_at: str, head_ref: str, pr: str, head_repo: str, closed_at: str,
         waived_runs: list[WaivedRun],
     ) -> RunSignal | None:
-        """RUNS STARTED BY HAND (the header): what holds an open PR's head that has no other judged run
-        while the PR's own may still be created, or None."""
+        """NO PULL REQUEST RUN YET (the header): what holds an open PR's head that has other judged runs
+        alone while the PR's own may still be created, or None."""
         judged = list(self._judged_runs())
-        if closed_at or not judged:
-            return None
-        # Every run, not the judged ones: another branch's newer push run stands in for the PR branch's own there.
-        runs = [run for run in self._round_runs or [] if not self.is_advisory(run.name)]
-        elsewhere = [run for run in runs if run.event == "push"
-                     and run.branch not in ("", "-", head_ref) and head_ref not in ("", "-")]
-        if any(run.event not in HAND_EVENTS and run not in elsewhere for run in runs):
+        if closed_at or not judged or any(run.event in PR_EVENTS for run in judged):
             return None
         count = len({run.rid for run in judged})
-        started = ("by hand, on a schedule or by a push to another branch" if elsewhere
-                   else "by hand or on a schedule")
         return self._grace_hold(
             self._head_age(sha, pr_at, head_ref, head_repo, closed_at),
-            f"all {count} judged workflow run(s) for this head were started {started}",
+            f"none of the {count} judged workflow run(s) for this head was started by a pull request event",
             sha, pr, waived_runs,
         )
 
@@ -1781,7 +1771,7 @@ class Gate:
                 # still bring the check.
                 sig = self.run_signal(sha, pr_at, 1, base_sha, head_ref, pr, head_repo, closed_at)
                 if sig.rc == 1 or sig.stopped:
-                    sig = self._by_hand_hold(sha, pr_at, head_ref, pr, head_repo, closed_at, sig.waived_runs) or sig
+                    sig = self._no_pr_run_hold(sha, pr_at, head_ref, pr, head_repo, closed_at, sig.waived_runs) or sig
                 if sig.rc == 3:
                     ended = self._runs_unread(
                         sig, pr, sha, deadline, "Whether a check matching --check can still appear is UNKNOWN."
