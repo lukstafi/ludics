@@ -2741,8 +2741,8 @@ class Queue(DriveCase):
             return {"task": task, "profile": "sol", "host": "far", **more}
 
         self.state = "RUNNING"
-        # The held entry's box has no capacity: nothing but its task id is read.
-        rest = [entry("t51", after=["t50"]), entry("t52", after=["t51"]), entry("t53")]
+        # The held entry's box has no capacity: nothing but its task id is read. t53 names no box, so one is open to any entry.
+        rest = [entry("t51", after=["t50"]), entry("t52", after=["t51"]), {"task": "t53", "profile": "sol"}]
         self.queue(entry("t50", host="rog", only_when=1, budget=2), *rest, capacity={"far": 9})
         for made in ("logs", "msgs"):
             os.makedirs(os.path.join(self.wavedir, made), exist_ok=True)
