@@ -383,7 +383,7 @@ jobs:
         run: |
           set -eo pipefail
           suite_title="macOS suite failed"
-          # Even sixteen stalled reads (jobs and fifteen rows) leave over 100
+          # Even eighteen stalled reads (jobs and seventeen rows) leave over 80
           # seconds of the five-minute job for the issue lookup and post.
           read_details() {
             timeout -k 2 10 gh api --paginate "$1"

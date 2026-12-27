@@ -296,7 +296,3 @@ class Checkout(unittest.TestCase):
                 self.assertEqual(len(cut.rows_of(sections, job.cuts)), job.parts)
                 self.assertLessEqual(job.cap, 30)
                 self.assertIsNone(job.job.fullmatch("fleet helpers (ubuntu)"))
-
-
-if __name__ == "__main__":
-    unittest.main()
