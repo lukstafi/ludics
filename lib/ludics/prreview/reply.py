@@ -43,11 +43,13 @@ ambiguous failure.
 
 import os
 import re
+import subprocess
 from typing import NoReturn, assert_never
 
-from ludics import cli
+from ludics import cli, proc
 from ludics.prreview import space
 from ludics.prreview.core import (
+    CALLER_SHELL,
     GhFailed,
     GhOk,
     GhResult,
@@ -153,20 +155,31 @@ def option_refusal(usage: str, body: str) -> None:
         )
 
 
+def caller_isfile(path: str) -> bool:
+    """Whether ``path`` is a regular file, or a symlink to one, to the shell that typed it. Under
+    Git Bash that shell is asked: ``/tmp/reply.md`` is a file to it and not to a native Python, and
+    ``/Windows/win.ini`` the other way round. Elsewhere, and where that shell gives no answer, this
+    interpreter's own reading stands."""
+    shell = os.environ.get(CALLER_SHELL, "")
+    if shell:
+        done = proc.run_tool(shell, ["-c", '[ -f "$1" ]', "_", path], stdin=subprocess.DEVNULL)
+        if done.rc in (0, 1):
+            return done.rc == 0
+    return os.path.isfile(path)
+
+
 def path_refusal(command: str, body: str) -> None:
     """A body argument that is the path of a file (#2226: ``comment <pr> reply.md``, typed as
     ``body <pr> <file>`` is, published the local path on the PR). Refused (exit 2), before any
     request, naming the ``--body-file`` that posts what the file holds.
 
     Boundary: the WHOLE argument is one line -- no newline in it -- and, taken as a path exactly as
-    given, from the working directory, it is a regular file or a symlink to one: the kind
-    ``--body-file`` reads. Everything else passes: several lines, a sentence that mentions a path, a
-    path with whitespace added around it, an unexpanded ``~``, a path that names nothing, a
-    directory, a device or a FIFO. Under Git Bash an absolute MSYS path (``/c/...``, ``/tmp/...``)
-    passes too: pr-review.sh hands a body over as typed, and the native Python knows no such file.
-    Not read: what the file holds, or the text of a ``--body-file``, which is how a body that really
-    is a file's path is posted."""
-    if "\n" not in body and os.path.isfile(body):
+    given, from the working directory, by the caller's shell (``caller_isfile``), it is a regular
+    file or a symlink to one: the kind ``--body-file`` reads. Everything else passes: several lines,
+    a sentence that mentions a path, a path with whitespace added around it, an unexpanded ``~``, a
+    path that names nothing, a directory, a device or a FIFO. Not read: what the file holds, or the
+    text of a ``--body-file``, which is how a body that really is a file's path is posted."""
+    if "\n" not in body and caller_isfile(body):
         shown = shell_quote(body)
         die(
             f"{command}: the body given, {shown}, is the path of an existing file, and a body argument is",

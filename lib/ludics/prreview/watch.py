@@ -122,6 +122,7 @@ from ludics.prreview import knobs
 from ludics.prreview.budget import pause as budget_pause
 from ludics.prreview.budget import sleep_for_poll
 from ludics.prreview.core import (
+    CALLER_SHELL,
     GhFailed,
     GhOk,
     GhSession,
@@ -274,10 +275,6 @@ def item_about_head(stamp: str, head: str) -> bool:
     if stamp in ("", "-") or not head:
         return True
     return head.startswith(stamp) or stamp.startswith(head)
-
-
-# The forwarding shell's own bash, handed over by pr-review.sh under Git Bash only (py_forward).
-CALLER_SHELL = "LUDICS_CALLER_SHELL"
 
 
 def _live_msys_pids(env: Mapping[str, str], pids: set[str]) -> set[str] | None:

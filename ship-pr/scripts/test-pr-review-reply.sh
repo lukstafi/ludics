@@ -1436,16 +1436,20 @@ test_an_option_shaped_body_is_the_usage() {
 }
 
 # `comment <pr> reply.md`, typed as `body <pr> <file>` is, published the path on PRs #2208 and #2214
-# (#2226). A body argument that is an existing file's path is refused, and posts nothing. The path is
-# relative, as it was there: Git Bash's absolute ones are past the refusal's boundary.
+# (#2226). A body argument that is an existing file's path is refused, and posts nothing,
+# relative or absolute: under Git Bash the absolute one is a file to the shell, not to the Python.
 test_a_file_s_path_as_the_comment_is_refused() {
-  reset_fixture
+  local body
   body_file "The body."
-  CWD_CHECKOUT="$TEST_ROOT"
-  run_cmd_from_cwd cmd_comment example/repo#7 new-body.md
-  assert_eq "$RC" 2 "a comment that is a file's path is refused ($ERR)"
-  assert_contains "$ERR" "pass --body-file new-body.md" "and says how to post what the file holds"
-  assert_eq "$(cat "$REQUEST_LOG")" "" "and posts nothing"
+  for body in new-body.md "$BODY_FILE"; do
+    reset_fixture
+    CWD_CHECKOUT="$TEST_ROOT"
+    run_cmd_from_cwd cmd_comment example/repo#7 "$body"
+    assert_eq "$RC" 2 "a comment that is a file's path is refused: $body ($ERR)"
+    assert_contains "$ERR" "is the path of an existing file" "and says so: $body"
+    assert_contains "$ERR" "pass --body-file" "and how to post what the file holds: $body"
+    assert_eq "$(cat "$REQUEST_LOG")" "" "and posts nothing: $body"
+  done
   # The control: the command the refusal names posts the file's text.
   run_cmd_from_cwd cmd_comment example/repo#7 --body-file new-body.md
   assert_eq "$RC" 0 "the file through --body-file posts ($ERR)"
@@ -1453,13 +1457,17 @@ test_a_file_s_path_as_the_comment_is_refused() {
 }
 
 test_a_file_s_path_as_the_reply_is_refused() {
-  reset_fixture
+  local body
   body_file "The body."
-  CWD_CHECKOUT="$TEST_ROOT"
-  run_cmd_from_cwd cmd_reply example/repo#7 900+901 new-body.md
-  assert_eq "$RC" 2 "a reply that is a file's path is refused ($ERR)"
-  assert_contains "$ERR" "pass --body-file new-body.md" "and says how to post what the file holds"
-  assert_eq "$(cat "$REQUEST_LOG")" "" "and posts nothing, to no thread"
+  for body in new-body.md "$BODY_FILE"; do
+    reset_fixture
+    CWD_CHECKOUT="$TEST_ROOT"
+    run_cmd_from_cwd cmd_reply example/repo#7 900+901 "$body"
+    assert_eq "$RC" 2 "a reply that is a file's path is refused: $body ($ERR)"
+    assert_contains "$ERR" "is the path of an existing file" "and says so: $body"
+    assert_contains "$ERR" "pass --body-file" "and how to post what the file holds: $body"
+    assert_eq "$(cat "$REQUEST_LOG")" "" "and posts nothing, to no thread: $body"
+  done
   # The control: the command the refusal names posts the file's text.
   run_cmd_from_cwd cmd_reply example/repo#7 900 --body-file new-body.md
   assert_eq "$RC" 0 "the file through --body-file posts ($ERR)"

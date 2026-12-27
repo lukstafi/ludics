@@ -53,6 +53,9 @@ if TYPE_CHECKING:
 
 PROG = "pr-review.sh"
 
+# The forwarding shell's own bash, handed over by pr-review.sh under Git Bash only (py_forward).
+CALLER_SHELL = "LUDICS_CALLER_SHELL"
+
 
 def fail(rc: int, *parts: str) -> NoReturn:
     """``fail <rc> <message...>``: end the command with ``rc``, the parts joined by spaces."""

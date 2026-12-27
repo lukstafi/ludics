@@ -25,7 +25,7 @@ from ludics.proc import Completed
 from ludics.prreview import body as body_verb
 from ludics.prreview import comment, reply, resolve, retry, runwatch, space
 from ludics.prreview.clock import FuncClock
-from ludics.prreview.core import Config, GhSession, Json, shell_quote
+from ludics.prreview.core import CALLER_SHELL, Config, GhSession, Json, shell_quote
 from ludics.tests.fake import Answer, FakeTool
 
 LIB = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -181,6 +181,30 @@ class PathAsBody(unittest.TestCase):
                     rc, errs, gh = self.post(run, body)
                     self.assertEqual((rc, errs), (0, ""))
                     self.assertEqual(field(gh.calls[0], "body"), body + reply.MARKER)
+
+    def test_the_caller_s_shell_says_what_is_a_file(self) -> None:
+        """Under Git Bash the shell and the native Python read one path differently. This shell sees
+        the directory at /msys, and nothing at its real path."""
+        shell = os.path.join(self.dir, "caller-bash")
+        with open(shell, "w", encoding="utf-8") as handle:
+            handle.write('#!/bin/sh\ncd "$(dirname "$0")" || exit 9\n'
+                         'case "$4" in /msys/*) set -- "$1" "$2" "$3" "${4#/msys/}" ;; /*) set -- "$1" "$2" "$3" absent ;; esac\n'
+                         'exec sh "$@"\n')
+        os.chmod(shell, 0o755)
+        native = os.path.join(self.dir, "reply.md")
+        for run in (comment.run, reply.run):
+            with self.subTest(run=run.__module__):
+                with mock.patch.dict(os.environ, {CALLER_SHELL: shell}):
+                    rc, errs, gh = self.post(run, "/msys/reply.md")
+                    self.assertEqual((rc, gh.calls), (2, []))
+                    self.assertIn("pass --body-file /msys/reply.md.", errs)
+                    for body in ("/msys/absent.md", native):
+                        rc, errs, gh = self.post(run, body)
+                        self.assertEqual((rc, errs), (0, ""))
+                        self.assertEqual(field(gh.calls[0], "body"), body + reply.MARKER, "as typed")
+                with mock.patch.dict(os.environ, {CALLER_SHELL: os.path.join(self.dir, "gone")}):
+                    rc, _, gh = self.post(run, native)
+                    self.assertEqual((rc, gh.calls), (2, []), "no answer: this Python's own reading")
 
     def test_several_lines_post_whatever_they_name(self) -> None:
         try:
