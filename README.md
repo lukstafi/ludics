@@ -776,7 +776,9 @@ There, exit 3 means that something is far off.
 --recent 3`) does the same for the fleet launcher's rows (#1649): each row's p90 against its job's
 cap, each section's p90, and the most even `FLEET_WORKER_TEST_CUTS` for as many rows. `--cuts` times
 a list you propose, from the same runs. It exits 3 when a row breaks THE CAPS (`skill-scripts.yml`'s
-header), and the weekly workflow above runs it for both files; its header says which jobs count.
+header), and the weekly workflow above runs it for both files; its header says which jobs count. For
+`macos-weekly.yml`, `--stale` also names each suite whose time is far off `MAC_SECONDS` in
+`lib/ludics/owed.py`, by which `ludics.owed` packs the suites a Mac runs (#2239).
 
 The GitHub Actions workflow in `.github/workflows/skill-scripts.yml` runs the shell suites and
 shared Python fixtures on Ubuntu, on every push to `main` and, for the jobs its change reaches, on

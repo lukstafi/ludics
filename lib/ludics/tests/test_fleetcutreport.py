@@ -58,6 +58,11 @@ class Report(unittest.TestCase):
         self.caps: dict[str, int] = {}
         self.cuts: dict[str, str] = {}
         self.calls: list[tuple[str, ...]] = []
+        self.suites: list[str] = []  # the checkout's, each with a step of its own in the workflow
+        self.mac: dict[str, tuple[int, ...]] = {}
+        patched = mock.patch.object(owed, "MAC_SECONDS", self.mac)
+        patched.start()
+        self.addCleanup(patched.stop)
 
     def job(self, run: int, row: int, times: Times, *, beside: int = 10, conclusion: str = "success",
             begun: tuple[str, float] | None = None, total: int = 2, sha: str = "head", macos: bool = False) -> None:
@@ -112,9 +117,13 @@ class Report(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for path in cut.WORKFLOWS.values():
                 (Path(tmp) / path).parent.mkdir(parents=True, exist_ok=True)
-                (Path(tmp) / path).write_text(self.workflow(path, workflow))
+                (Path(tmp) / path).write_text(self.workflow(path, workflow) + "  suites:\n    steps:\n" + "".join(
+                    f"      - name: step of {name}\n        run: scripts/{name}.sh || exit 1\n" for name in self.suites))
             (Path(tmp) / owed.FLEET).parent.mkdir(parents=True)
             (Path(tmp) / owed.FLEET).write_text(launcher)
+            (Path(tmp) / "scripts").mkdir()
+            for name in self.suites:
+                (Path(tmp) / f"scripts/{name}.sh").touch()
             out = io.StringIO()
             with mock.patch.object(cut, "ROOT", Path(tmp)), mock.patch.object(cut.timings, "gh", self.gh), \
                     contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -362,6 +371,39 @@ class Report(unittest.TestCase):
             "The 3 sections with both: recorded 210 s, take 340 s in CI",
             "Runs: 2"]))
 
+    def test_stale_holds_the_other_suites_seconds_against_their_steps(self) -> None:
+        def steps(run: int, **times: int | None) -> None:
+            """A job beside the launcher's, whose steps took so long; None is one that failed."""
+            self.runs[run].append({"id": 90, "name": "bash 3.2 suites, ship-pr (macos)", "conclusion": "success", "steps": [
+                {"name": f"step of test-{name}", "conclusion": "failure" if took is None else "success",
+                 "started_at": clock(0), "completed_at": clock(took or 5)} for name, took in times.items()]})
+
+        self.suites = ["test-parts", "test-moved", "test-new", "test-red", "test-near", "test-idle"]
+        self.mac |= {"scripts/test-parts.sh": (100, 200), "scripts/test-moved.sh": (40,), "scripts/test-red.sh": (300,),
+                     "scripts/test-near.sh": (200,), "scripts/test-gone.sh": (5,)}
+        self.green(1, macos=True)
+        steps(1, parts=310, moved=40, near=200)
+        self.green(2, macos=True)
+        steps(2, parts=310, moved=90, new=7, red=None, near=220)
+        steps(2, parts=290, moved=130)  # of two attempts the slowest counts
+        for args in (("1", "2"), ("2",)):
+            status, out = self.cli("macos-weekly.yml", *args, "--stale", workflow=WORKFLOW.replace(": 10", ": 40"))
+            self.assertEqual((status, out.splitlines()), (3, [
+                "scripts/test-gone.sh: recorded, and no suite that a Mac runs",
+                "scripts/test-idle.sh: no record",
+                "scripts/test-new.sh: no record, takes 7 s in CI",
+                "scripts/test-moved.sh: recorded 40 s, takes 130 s in CI",
+                f"Runs: {' '.join(args)}"]))
+        self.suites = ["test-parts", "test-moved", "test-near"]
+        self.mac.clear()
+        self.mac |= {"scripts/test-parts.sh": (100, 100), "scripts/test-moved.sh": (60,), "scripts/test-near.sh": (150,)}
+        status, out = self.cli("macos-weekly.yml", "2", "--stale", workflow=WORKFLOW.replace(": 10", ": 40"))
+        self.assertEqual((status, out.splitlines()), (3, [
+            "The 3 suites with both: recorded 410 s, take 660 s in CI", "Runs: 2"]))
+        # The Ubuntu workflow times no Mac's suite.
+        self.green(3)
+        self.assertEqual(self.cli("skill-scripts.yml", "3", "--stale"), (0, "Runs: 3\n"))
+
     def test_no_comparison_is_exit_2(self) -> None:
         self.green(1)
         empty = "want one timeout-minutes line in skill-scripts.yml's fleet-worker job, found 0"
@@ -410,3 +452,9 @@ class Checkout(unittest.TestCase):
                 self.assertEqual(len(cut.rows_of(sections, job.cuts)), job.parts)
                 self.assertLessEqual(job.cap, 30)
                 self.assertIsNone(job.job.fullmatch("fleet helpers (ubuntu)"))
+
+    def test_each_suite_a_mac_runs_has_a_step(self) -> None:
+        suites = owed.mac_suites(cut.Tree(str(ROOT)))
+        steps = cut.suite_steps((ROOT / cut.MACOS_WEEKLY).read_text(), suites)
+        self.assertCountEqual(steps, suites)
+        self.assertEqual(len(set(steps.values())), len(suites))

@@ -30,7 +30,7 @@ WHOLE = ('"""', '"""Edited. ')  # a module's docstring is no part, so the module
 def runs(printed: str) -> list[str]:
     """The printed lines, with each suite of a command of several as the line that runs it alone: a
     unit module, a suite of the side-by-side command, a section of the launcher, and the launcher
-    once for all its shards."""
+    once for all its shards. So is a suite printed in parts, which come in any order and command."""
     lines: list[str] = []
     shards: list[str] = []
     for line in printed.replace(" \\\n", " ").splitlines():
@@ -46,7 +46,18 @@ def runs(printed: str) -> list[str]:
             lines += [f"{BASH} {suite}" for suite in words[3:]] or [line]
     if shards != [f"{i}/{len(shards)}" for i in range(len(shards))]:
         raise AssertionError(shards)
-    return lines
+    parts: dict[str, list[str]] = {}
+    whole: list[str] = []
+    for line in lines:
+        part = re.fullmatch(rf"({BASH}) env SHIP_PR_TEST_SHARD=(\d+/\d+)( .+)", line)
+        if part:
+            parts.setdefault(part[1] + part[3], []).append(part[2])
+        else:
+            whole.append(line)
+    for suite, found in parts.items():
+        if sorted(found) != [f"{i}/{len(found)}" for i in range(len(found))]:
+            raise AssertionError(suite, found)
+    return [*whole, *parts]
 
 
 def launch(*selectors: str) -> list[str]:
@@ -384,7 +395,7 @@ class SideBySide(unittest.TestCase):
         self.assertEqual((done.rc, done.stdout.splitlines()),
                          (0, ["--jobs", "7", "[--jobs]", "[7]", *(f"[{name}]" for name in names), "x", "y 0"]))
 
-    def test_several_suites_are_one_command_and_one_is_as_it_was(self) -> None:
+    def test_several_suites_are_one_command_longest_first_and_one_is_as_it_was(self) -> None:
         def select(*paths: str) -> list[str]:
             done = proc.run_tool("scripts/py", ["-m", "ludics.owed", "--paths", *paths], cwd=str(ROOT))
             return [line for line in done.stdout.splitlines() if not line.startswith(("#", owed.UNIT_RUN))]
@@ -392,9 +403,10 @@ class SideBySide(unittest.TestCase):
         cleanup = "ship-pr/scripts/test-post-merge-cleanup.sh"
         self.assertEqual(select("scripts/test-py.sh"), [f"{BASH} scripts/test-py.sh"])
         self.assertEqual(select(cleanup), [f"{BASH} env SHIP_PR_TEST_JOBS=4 {cleanup}"])
-        self.assertEqual(select("scripts/test-py.sh", cleanup, "scripts/test-python-shards.py"), [
-            f"{BASH} {owed.JOBS} \\", "  scripts/test-py.sh \\", "  'python3 scripts/test-python-shards.py' \\",
-            f"  'env SHIP_PR_TEST_JOBS=4 {cleanup}'"])
+        misses = "issue-wave/scripts/test-cache-misses.py"
+        self.assertEqual(select("scripts/test-py.sh", misses, cleanup), [
+            f"{BASH} {owed.JOBS} \\", f"  'env SHIP_PR_TEST_JOBS=4 {cleanup}' \\", f"  'python3 {misses}' \\",
+            "  scripts/test-py.sh"])
 
 
 class SlotSized(unittest.TestCase):
@@ -478,6 +490,63 @@ class SlotSized(unittest.TestCase):
             lines = owed.launcher_sections(Tree(str(ROOT)), {"a", "c"})
         self.assertEqual(lines, [f"# {FLEET} records no time for these, so each has a command of its own: 'a (b)'",
                                  f"{LAUNCH} --exact=c", f'{LAUNCH} "--exact=a (b)"'])
+
+
+class SuitesSlotSized(unittest.TestCase):
+    """The commands of the other suites a Mac runs, by their recorded times (#2239)."""
+
+    def planned(self, printed: list[str], seconds: Mapping[str, int]) -> list[tuple[list[str], int]]:
+        """Each command's lines, and what they take by these times as run-suites.sh runs them: SIDE at once,
+        the next in the order given as one ends."""
+        result: list[tuple[list[str], int]] = []
+        for command in printed:
+            words = shlex.split(command.replace("\\\n", ""))
+            self.assertEqual(words[0], BASH)
+            lines = words[3:] if words[1] == "--jobs" else [" ".join(words[1:])]
+            sides = [0] * owed.SIDE
+            for line in lines:
+                sides[sides.index(min(sides))] += seconds[line]
+            result.append((lines, max(sides)))
+        return result
+
+    def test_the_live_suites_fit_their_slots(self) -> None:
+        """A new suite may have no record yet: owed says so, and so does the weekly report."""
+        suites = owed.mac_suites(Tree(str(ROOT)))
+        seconds = {f"env SHIP_PR_TEST_SHARD={i}/{len(parts)} {suite}" if len(parts) > 1 else suite: part
+                   for suite in suites for parts in [owed.MAC_SECONDS.get(suite, (0,))] for i, part in enumerate(parts)}
+        printed = owed.side_by_side({suite: (suite, True) for suite in suites})
+        planned = self.planned([line for line in printed if not line.startswith("#")], seconds)
+        self.assertCountEqual([line for lines, _ in planned for line in lines], seconds)
+        self.assertGreater(len(planned), 1)
+        for lines, took in planned:
+            self.assertLessEqual(took, owed.BATCH_SECONDS, lines)
+
+    def test_each_suite_in_parts_has_a_case_for_every_part(self) -> None:
+        for suite, parts in owed.MAC_SECONDS.items():
+            if len(parts) > 1:
+                with self.subTest(suite):
+                    # Refused before any case, and the refusal counts them.
+                    done = proc.run_tool("env", ["SHIP_PR_TEST_SHARD=0/999999", suite], cwd=str(ROOT))
+                    counted = re.search(r"SHIP_PR_TEST_SHARD cuts (\d+) cases into 999999 parts", done.stderr)
+                    assert counted, done.stderr
+                    self.assertLessEqual(len(parts), int(counted[1]))
+                    # A chained case moves a cut, and could so empty a part.
+                    self.assertNotRegex((ROOT / suite).read_text(encoding="utf-8"), r"(?m)^\s*chained ")
+
+    def test_long_suites_a_missing_record_and_named_cases(self) -> None:
+        limit = owed.BATCH_SECONDS
+        records = {"a": (limit,), "b": (3, 2), "c": (limit - 3,), "d": (1,), "e": (4, 4)}
+        suites = {"new (1)": ("python3 'new (1)'", True), "a": ("a", True), "b": ("b", True), "c": ("python3 c", True),
+                  "d": ("d", True), "e": ("e case", False)}
+        with patch.dict(owed.MAC_SECONDS, records, clear=True):
+            note, *printed = owed.side_by_side(suites)
+        self.assertEqual(note, "# MAC_SECONDS records no time for these, so each has a command of its own: 'new (1)'")
+        seconds = {"a": limit, "python3 c": limit - 3, "e case": 8, "env SHIP_PR_TEST_SHARD=0/2 b": 3,
+                   "env SHIP_PR_TEST_SHARD=1/2 b": 2, "d": 1, "python3 new (1)": 0}
+        self.assertEqual(self.planned(printed, seconds), [
+            (["a", "python3 c", "env SHIP_PR_TEST_SHARD=0/2 b"], limit),
+            (["e case", "env SHIP_PR_TEST_SHARD=1/2 b", "d"], 8),
+            (["python3 new (1)"], 0)])
 
 
 class ReaderParts(unittest.TestCase):
@@ -726,8 +795,8 @@ class CommittedRange(unittest.TestCase):
     def test_files_outside_the_package(self) -> None:
         for path, want in (
             ("scripts/wake-lab-hosts.example.sh", [
-                f"{BASH} scripts/test-wake-lab-linux.sh",
-                f"{BASH} scripts/test-wake-lab.sh"]),
+                f"{BASH} scripts/test-wake-lab.sh",
+                f"{BASH} scripts/test-wake-lab-linux.sh"]),
             (".github/workflows/macos-weekly.yml", [
                 *(f"scripts/py -m unittest ludics.tests.test_{name}" for name in (
                     "bash5", "fleetcutreport", "localci", "owed", "prreview_base")),

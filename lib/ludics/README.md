@@ -336,10 +336,11 @@ A changed suite also selects each suite that sources it: every `test-pr-review-*
 its line leaves out: add those that test it to the line.
 A `#` line is a note, every other line a command, and a line that ends in a backslash goes on in the
 next. The unit modules are one `run-python-tests.py --modules` command. The suites a Mac runs come
-last, as one `scripts/run-bash32.sh --jobs` command that runs them side by side (#217), after the
-launcher's own commands, each made to fit a slot: a pair of shards of a whole run, or as many selected
-sections as fit by the times in `test-fleet-worker.sh`'s `--jobs` table (#2181). A section missing
-from that table has a command of its own. An edit to comments alone, of a Python file, `scripts/py` or a shell suite,
+last, in `scripts/run-bash32.sh --jobs` commands that run them side by side (#217), after the
+launcher's own commands. Each command is made to fit a slot: a pair of shards of a whole launcher run, as many
+selected sections as fit by the times in `test-fleet-worker.sh`'s `--jobs` table (#2181), or as many
+other suites as fit by `MAC_SECONDS` in `owed.py`, whose comment says how to renew a time and which
+suite is printed in parts (#2239). A section or suite with no record has a command of its own. An edit to comments alone, of a Python file, `scripts/py` or a shell suite,
 owes only the runs that may read the file as text. For `scripts/py` those are the ones that `RUN_ONLY` in `owed.py` does not
 list; add a shell file there once its suites have been read. The notes name uncovered paths for a person to
 assess, where two versions of a module that has parts first differ outside them, and uncommitted

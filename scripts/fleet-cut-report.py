@@ -26,14 +26,17 @@ had that did not end green is read from the workflow and the suite at its own co
 sample is named, and is no comparison: exit 2, unless another row breaks the rule.
 
 --stale prints only what is wrong, for .github/workflows/recorded-times-weekly.yml: the rows that
-break the rule, then, on macos-weekly.yml, what is wrong with the launcher's table, whose seconds are
-a Mac's. What the runs were comes last. Exit 0 means nothing, 3 something, and anything else (2, or 1
-from a crash) that no comparison was made.
+break the rule, then, on macos-weekly.yml, what is wrong with the two tables of a Mac's seconds: the launcher's,
+and MAC_SECONDS in owed.py for the other suites (#2239), of which several parts are added up. Those
+suites are timed by their steps in the newest run that timed a launcher section, a green step alone,
+and of its attempts the slowest. What the runs were comes last. Exit 0 means nothing, 3 something, and
+anything else (2, or 1 from a crash) that no comparison was made.
 
 Boundary. Of a workflow it reads the fleet-worker job's name, matrix part list, timeout-minutes and
 FLEET_WORKER_TEST_CUTS at their checked-in indentation (no general YAML); of the launcher suite its
-SECTIONS and the `"name") seconds=N ;;` arms; of a log the timestamped `--- NAME` and `--- Ns: NAME`
-lines. A green job without such a line, or with a name twice, is refused: gh leaves out a coloured log
+SECTIONS and the `"name") seconds=N ;;` arms; of the checkout's macos-weekly.yml each step's `- name:`
+and the suite it holds as a word, so a step that the run named otherwise times nothing; of a log the
+timestamped `--- NAME` and `--- Ns: NAME` lines. A green job without such a line, or with a name twice, is refused: gh leaves out a coloured log
 that is read without --allow-escape-sequences. So is a job that did not end green and is no row of its
 commit's cuts, as when a pull request's merge commit has others. --recent takes completed runs on main,
 and passes over one that started no launcher job. It writes nothing.
@@ -69,7 +72,7 @@ WORKFLOWS = {Path(path).name: path for path in (SKILL_SCRIPTS, MACOS_WEEKLY)}
 JOB = "fleet-worker"
 CUTS = "FLEET_WORKER_TEST_CUTS"
 UNMEASURED = 60.0  # the launcher table's own `*)` arm
-# The table's seconds are mac-studio's, two parts side by side, and CI's Mac runs one: of fresh records
+# The tables' seconds are mac-studio's, two parts side by side, and CI's Mac runs one: of fresh records
 # single sections were off by up to 2.1 times, and all of them together hardly.
 RECORD_RATIO = 2.5
 RECORD_SECONDS = 30
@@ -134,6 +137,7 @@ class Run:
     at_cap: list[tuple[set[str], float]] = field(default_factory=list)  # the sections a capped job began, and its whole time
     capped: list[str] = field(default_factory=list)
     untimed: list[str] = field(default_factory=list)
+    steps: dict[str, float] = field(default_factory=dict)  # by name, the green steps of every job
 
     @property
     def timed(self) -> bool:
@@ -168,6 +172,10 @@ def read_run(run_id: int, workflow: str, job_name: "re.Pattern[str]") -> Run:
     timed = []
     read_commit = cache(at_commit)
     for job in (job for page in pages for job in page["jobs"]):
+        for step in job.get("steps", ()):
+            if step["conclusion"] == "success":
+                took = stamp(step["completed_at"]) - stamp(step["started_at"])
+                run.steps[step["name"]] = max(took, run.steps.get(step["name"], 0))
         if not (named := job_name.fullmatch(job["name"])):
             continue
         seconds = stamp(job["completed_at"]) - stamp(job["started_at"]) if job["completed_at"] else 0
@@ -271,15 +279,24 @@ def print_rows(rows: list[list[str]], runs: list[Run], charged: dict[str, float]
     return 3 if broken else 2 if unknown else 0
 
 
-def print_stale_records(records: dict[str, int], sections: list[str], run: Run) -> bool:
-    """What is wrong with the launcher's table, by one run's times; whether anything is."""
+def suite_steps(text: str, suites: list[str]) -> dict[str, str]:
+    """The name of the workflow's step that runs each suite."""
+    found: dict[str, str] = {}
+    for step in re.split(r"^      - ", cijobs.code(text), flags=re.M):
+        if named := re.match(r"name: (.+)\n", step):
+            found |= {suite: named[1] for suite in cijobs.words([step]) & set(suites)}
+    return found
+
+
+def print_stale_records(records: dict[str, int], names: list[str], times: dict[str, float], kind: str) -> bool:
+    """What is wrong with a table of the seconds of these sections or suites, by one run's times; whether anything is."""
     found = False
     for name in records:
-        if name not in sections:
-            print(f"{shlex.quote(name)}: recorded, and no section of the suite")
+        if name not in names:
+            print(f"{shlex.quote(name)}: recorded, and no {kind}")
             found = True
-    took = {name: run.done[name] for name in sections if name in run.done}
-    for name in (name for name in sections if name not in records):
+    took = {name: times[name] for name in names if name in times}
+    for name in (name for name in names if name not in records):
         print(f"{shlex.quote(name)}: no record" + (f", takes {took[name]:.0f} s in CI" if name in took else ""))
         found = True
     shared = [name for name in records if name in took]
@@ -290,7 +307,7 @@ def print_stale_records(records: dict[str, int], sections: list[str], run: Run) 
             found = True
     recorded, measured = sum(records[name] for name in shared), sum(took[name] for name in shared)
     if timings.far_off(recorded, measured):
-        print(f"The {len(shared)} sections with both: recorded {recorded} s, take {measured:.0f} s in CI")
+        print(f"The {len(shared)} {kind.split()[0]}s with both: recorded {recorded} s, take {measured:.0f} s in CI")
         found = True
     return found
 
@@ -345,7 +362,12 @@ def report(args: argparse.Namespace) -> int:
             print(f"Cut again, by `scripts/py scripts/fleet-cut-report.py {args.workflow} --recent {len(ids)}`.")
         # The newest run with times alone, as the older weekly ones are of other code.
         newest = read[max(run_id for run_id, run in read.items() if run.done)]
-        stale = path == MACOS_WEEKLY and print_stale_records(records, sections, newest)
+        stale = False
+        if path == MACOS_WEEKLY:
+            stale = print_stale_records(records, sections, newest.done, "section of the suite")
+            suites = owed.mac_suites(tree)
+            took = {name: newest.steps[step] for name, step in suite_steps(tree.read(path) or "", suites).items() if step in newest.steps}
+            stale |= print_stale_records({name: sum(parts) for name, parts in owed.MAC_SECONDS.items()}, suites, took, "suite that a Mac runs")
         print_runs()
         return 3 if stale else status
     print_runs()
