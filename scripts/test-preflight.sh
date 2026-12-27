@@ -379,11 +379,28 @@ if git -C "$T" init -q >/dev/null 2>&1 && git -C "$T" add -A >/dev/null 2>&1 &&
   head_out=$("$PF" --root "$T" syntax 2>&1)
   grep -qF 'head:' <<<"$head_out" && ko "a tree equal to HEAD drew a head verdict -- $head_out" \
     || ok "a tree equal to HEAD draws no head verdict"
-  printf '# x\n' >"$T/scripts/untracked.sh"
+  # The sweeps read tracked files only, so a new file they pass over is named (ludics#2184).
+  printf '*.log\n' >"$T/.git/info/exclude"
+  printf '# x\n' >"$T/scripts/run.log"
   head_out=$("$PF" --root "$T" syntax 2>&1)
-  grep -qF 'head:' <<<"$head_out" && ko "an untracked file drew a head verdict -- $head_out" \
-    || ok "...nor does an untracked file, which the push does not carry either"
-  rm "$T/scripts/untracked.sh"
+  grep -qF 'head:' <<<"$head_out" && ko "an ignored file drew a head verdict -- $head_out" \
+    || ok "...nor does an untracked file that git ignores"
+  printf '# x\n' >"$T/scripts/new one.sh"
+  printf '# x\n' >"$T/scripts/zz.sh"
+  expect "an untracked file that is not ignored warns, naming the first, shell-quoted" \
+    0 'preflight: head: WARN (scripts/new\ one.sh is untracked and not ignored (2 such file(s)' -- "$PF" --root "$T" syntax
+  expect "...and the summary says so, leaving the exit status alone" \
+    0 '1 passed, 0 failed, 0 skipped; warned: head' -- "$PF" --root "$T" syntax
+  expect "...under --as-ci as well" \
+    0 '1 passed, 0 failed, 0 skipped; warned: head' -- "$PF" --as-ci --root "$T" syntax
+  printf '# edited\n' >>"$T/scripts/ok.sh"
+  head_out=$("$PF" --root "$T" syntax 2>&1)
+  [ "$(grep -cF 'preflight: head: WARN (' <<<"$head_out")" = 2 ] &&
+    grep -qx 'preflight: 1 passed, 0 failed, 0 skipped; warned: head' <<<"$head_out" \
+    && ok "...beside an uncommitted edit, each has its line and the summary names head once" \
+    || ko "an untracked file beside an uncommitted edit -- $head_out"
+  git -C "$T" checkout -q -- scripts/ok.sh
+  rm "$T/scripts/new one.sh" "$T/scripts/zz.sh"
   printf '# edited\n' >>"$T/scripts/ok.sh"
   expect "an uncommitted edit to a tracked file warns, naming it" \
     0 'head: WARN (scripts/ok.sh differs from HEAD' -- "$PF" --root "$T" syntax
@@ -652,6 +669,50 @@ out=$(cat "$TMP/late.out")
 [ "$rc" -eq 130 ] && has_line 'preflight: 2 passed, 0 failed, 0 skipped' "$out" \
   && ok "a signal as the summary prints is exit 130 as well" \
   || ko "a TERM at the summary: exit $rc -- $out"
+
+# --- the script rewritten in place during a run (ludics#2184) -----------------------------------
+#
+# midrun NAME [plain]: a run of a copy of preflight.sh whose first step rewrites that copy, once,
+# through its inode. The rewrite puts a comment of exactly the length that moves `passed=0` to the
+# offset where a shell with no brace group comes back after its steps, so that shell prints the
+# results again; `plain` strips the group, and is the control. test-check-parse-guards.sh rewrites
+# the script under --help; this is a run with steps.
+midrun() {
+  local copy="$TMP/$1/scripts/preflight.sh" shift_by
+  tree "$1"
+  chmod -x "$T/scripts/ok.sh"
+  if [ "${2:-}" = plain ]; then sed -e '/^{$/d' -e '$d' "$PF" >"$copy"; else cat "$PF" >"$copy"; fi
+  shift_by=$(sed -n '/^passed=0$/,/^if \[ -n "\$skipped_names" \]; then$/p' "$copy" | sed '$d' | wc -c)
+  { head -n 1 "$copy"; printf '#%*s\n' "$((shift_by - 2))" ''; tail -n +2 "$copy"; } >"$T/rewritten"
+  printf '#!/usr/bin/env bash\n[ ! -e rewritten ] || { cat rewritten >scripts/preflight.sh && rm rewritten; }\n' \
+    >"$T/scripts/check-jq-shapes.sh"
+  chmod +x "$copy" "$T/scripts/check-jq-shapes.sh"
+  midrun_out=$("$copy" --root "$T" jq-shapes modes 2>&1)
+  midrun_rc=$?
+  midrun_sets=$(grep -c '^preflight: 1 passed, 1 failed, 0 skipped$' <<<"$midrun_out")
+}
+midrun midrun_group
+[ ! -e "$T/rewritten" ] && [ "$midrun_rc" -eq 1 ] && [ "$midrun_sets" -eq 1 ] \
+  && ok "rewritten in place during a run, the script prints one set of results and exits as they say" \
+  || ko "a rewrite during a run: exit $midrun_rc, $midrun_sets set(s) of results -- $midrun_out"
+midrun midrun_plain plain
+[ ! -e "$T/rewritten" ] && [ "$midrun_sets" -gt 1 ] \
+  && ok "...while without the group the same rewrite prints them again" \
+  || ko "negative control: without the group, exit $midrun_rc, $midrun_sets set(s) -- $midrun_out"
+# Under --jobs 2 the third step starts after the rewrite, which leaves a script that fails.
+tree midrun_jobs
+mkdir -p "$TMP/midrun_jobs_bin"
+cp "$PF" "$HERE/run-suites.sh" "$TMP/midrun_jobs_bin/"
+printf '#!/usr/bin/env bash\nfor i in {1..100}; do [ ! -e begun ] || break; sleep 0.1; done\necho "exit 9" >"%s"\n: >edited\n' \
+  "$TMP/midrun_jobs_bin/preflight.sh" >"$T/scripts/check-jq-shapes.sh"
+printf '#!/usr/bin/env bash\n: >begun\nfor i in {1..100}; do [ ! -e edited ] || exit 0; sleep 0.1; done\nexit 1\n' \
+  >"$T/scripts/check-scratch-dirs.sh"
+chmod +x "$T"/scripts/check-*.sh
+expect "...and a --jobs step that starts after the rewrite still runs the script the run began with" \
+  0 '3 passed, 0 failed, 0 skipped' -- "$TMP/midrun_jobs_bin/preflight.sh" --root "$T" --jobs 2 jq-shapes scratch-dirs modes
+[ "$(cat "$TMP/midrun_jobs_bin/preflight.sh")" = 'exit 9' ] \
+  && ok "...which that run had rewritten" || ko "the --jobs run did not rewrite its script, so the case above proves nothing"
+
 for bad in 0 2x 08 '' 1000; do
   expect "--jobs $(printf '%q' "$bad") is refused" 2 '--jobs takes a whole number from 1 to 999' -- "$PF" --root "$T" --jobs "$bad" syntax
 done
