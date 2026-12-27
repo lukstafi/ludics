@@ -11,9 +11,10 @@ import shlex
 import shutil
 import subprocess
 from pathlib import Path
+from typing import IO
 
 from ludics import grammar
-from ludics.prreview import mergebuild
+from ludics.prreview import mergebuild, runevidence
 from ludics.tests.mergebuild_harness import REMOTE_URLS, Repo, git
 
 _GH_FAIL = """#!/bin/sh
@@ -27,7 +28,7 @@ class DryRun(Repo):
     """``merge-build`` (#751): the build alone, for two revisions in a checkout."""
 
     def dry(self, *args: str, repo: str = "", cwd: str | None = None,
-            extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+            extra_env: dict[str, str] | None = None, out: IO[str] | None = None) -> subprocess.CompletedProcess[str]:
         bindir = os.path.join(self.dir, "bin")
         os.makedirs(bindir, exist_ok=True)
         gh = os.path.join(bindir, "gh")
@@ -42,7 +43,8 @@ class DryRun(Repo):
         if extra_env:
             env.update(extra_env)
         return subprocess.run([os.path.join(root, "ship-pr", "scripts", "pr-review.sh"), "merge-build", *args],
-                              capture_output=True, text=True, env=env, cwd=cwd or self.clone, check=False)
+                              stdout=out or subprocess.PIPE, stderr=subprocess.STDOUT if out else subprocess.PIPE,
+                              text=True, env=env, cwd=cwd or self.clone, check=False)
 
     def gh_calls(self) -> str:
         path = os.path.join(self.dir, "bin", "gh-calls")
@@ -258,6 +260,51 @@ class DryRun(Repo):
                 self.assertEqual(ran.read_text().split(), said)
                 self.assertEqual("guard failed" in done.stderr, said == ["guard"] and rc == 1)
                 self.assertEqual("no recheck — no recheck line" in done.stdout, len(lines) == 1)
+
+    def test_recheck_only_ends_with_the_line_a_pr_owes(self) -> None:
+        """#2275: whatever the verdict, after every other line; the full dry run's end is as it was."""
+        head, tip = self.sides("keep", "seam() { :; }")
+        self.fetched()
+        run = os.path.join(self.dir, "run-1")
+        os.mkdir(run)
+        log = os.path.join(run, "log")
+        lead = f"merge-build --recheck-only: head {head}, base {tip} (origin/main), exit "
+        pair = ("--base", "origin/main", "--head", head)
+        for what, lines, rc in (("passed", "recheck true", 0), ("failed", "recheck echo no; exit 1", 1),
+                                ("nothing to run", "", 0), ("unread config", "nonsense", 2)):
+            with self.subTest(what=what):
+                args = ("--recheck-only", *pair, "--config", self.config(f"command true\ninput *.sh\n{lines}\n"))
+                done = self.dry(*args, extra_env={"BG_RUN_DIR": run})
+                self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
+                # The variable alone is another run's: this output is not in its log.
+                self.assertEqual(done.stdout.splitlines()[-1], f"{lead}{rc}, {runevidence.NO_DIRECTORY}")
+                with open(log, "w", encoding="utf-8") as out:
+                    done = self.dry(*args, extra_env={"BG_RUN_DIR": run}, out=out)
+                self.assertEqual(done.returncode, rc)
+                said = self.read(log).splitlines()
+                self.assertEqual(said[-1], f"{lead}{rc}, run directory {run}")
+                self.assertEqual(sum(line.startswith("pr-review.sh: ") for line in said) > 0, rc != 0, said)
+                Path(run, "rc").write_text(f"{rc}\n")
+                Path(run, "cpid").write_text("1\n")
+                self.assertEqual(runevidence.evidence(run), (f"{said[-1]}; {runevidence.ALONE}", True))
+        # Two checks in one run, the first failed: the second's line is given as that check's alone. A batch after
+        # them leaves nothing to give.
+        with open(log, "w", encoding="utf-8") as out:
+            for lines in ("recheck exit 1", "recheck true"):
+                self.dry("--recheck-only", *pair, "--config", self.config(f"command true\ninput *.sh\n{lines}\n"),
+                         extra_env={"BG_RUN_DIR": run}, out=out)
+        Path(run, "rc").write_text("0\n")
+        self.assertEqual(self.read(log).count(lead), 2)
+        self.assertEqual(runevidence.evidence(run), (f"{lead}0, run directory {run}; {runevidence.ALONE}", True))
+        with open(log, "a", encoding="utf-8") as out:
+            out.write(f"EXECUTION SLOT box: slot 1 of 1 held for: true\nEXECUTION SLOT box: tree at start: /x at {head}, clean\n")
+        line, whole = runevidence.evidence(run)
+        self.assertTrue(line.startswith("MISSING command, commit, tree at start and box: "), line)
+        self.assertFalse(whole)
+        done = self.dry(*pair, "--config", self.config("command true\ninput *.sh\n"))
+        self.assertNotIn("merge-build --recheck-only: head", done.stdout + done.stderr)
+        done = self.dry("--recheck-only", "--base", "nosuch", "--head", head, "--config", self.config("command true\n"))
+        self.assertEqual((done.returncode, done.stdout), (2, ""), "nothing was resolved, so nothing was checked")
 
     def test_recheck_only_builds_whatever_the_trigger_and_comments_say(self) -> None:
         """Each pair is ``no build`` to the full dry run, whose trigger or ``comments`` line leaves it

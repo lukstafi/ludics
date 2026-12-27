@@ -92,6 +92,11 @@ a ``guard-input``. It needs no ``recheck`` line, and with none it takes no slot:
 recheck``, then the guard's verdict is the exit. A guard that is not due is not run, since the head's
 own CI judged that side. It reads the base as it is now: a base that moves later is merge's to judge.
 
+Its last line (ludics#2275) states the check for a PR: the head, the base, the exit status and the run
+directory, or that there is none (runevidence.py's THE CLOSING LINE). It follows every other line, a
+refusal's on stderr included, once both revisions are resolved; an argument, a clone or a revision
+refused before that gets none, and neither does a run a signal ends.
+
 ``--slot-wait <seconds>``, else ``SHIP_PR_MERGE_SLOT_WAIT``, sets the build's free-slot wait as on
 merge (mergebuild.py's THE SLOT WAIT); a dry run has no ``--wait``, so its default is ``SLOT_WAIT``.
 """
@@ -103,7 +108,7 @@ from dataclasses import replace
 from typing import NoReturn
 
 from ludics import cli, proc
-from ludics.prreview.core import GhSession, die, fail
+from ludics.prreview.core import PROG, GhSession, die, fail, shell_quote
 from ludics.prreview.drift import Drift
 from ludics.prreview.gate import load_gate_config
 from ludics.prreview.knobs import SLOT_WAIT_MAX, merge_slot_wait, positive_seconds
@@ -124,6 +129,7 @@ from ludics.prreview.mergebuild import (
     select_steps,
     slot_override,
 )
+from ludics.prreview.runevidence import MergedTree, own_directory
 
 USAGE = "usage: merge-build [--plan-only | --recheck-only] --base <rev> --head <rev> [--config <file>] [-C <dir>] [--slot-wait <seconds>]"
 
@@ -229,6 +235,27 @@ def _take(rest: list[str], flag: str) -> tuple[str, list[str]]:
 
 
 def run(session: GhSession, args: list[str]) -> int:
+    """``_run``, and after a ``--recheck-only`` that resolved its revisions, its last line."""
+    checked: list[tuple[str, str, str]] = []
+
+    def close(rc: int) -> None:
+        for head, base, named in checked:
+            cli.say(MergedTree(head, base, shell_quote(named), rc, own_directory(os.environ)).line())
+
+    try:
+        rc = _run(session, args, checked)
+    except cli.Exit as end:
+        if checked and end.message:
+            cli.diagnose(end.message + "\n" if end.raw else f"{PROG}: {end.message}\n")
+            end = cli.Exit(end.rc)
+        close(end.rc)
+        raise end
+    close(rc)
+    return rc
+
+
+def _run(session: GhSession, args: list[str], checked: list[tuple[str, str, str]]) -> int:
+    """The dry run; ``checked`` takes a ``--recheck-only``'s head, base and ``--base`` as given."""
     base_arg = head_arg = config_file = checkout = None
     slot_wait: int | None = None
     plan_only = recheck_only = False
@@ -320,6 +347,8 @@ def run(session: GhSession, args: list[str]) -> int:
             unanswered(f"resolve {flag} {shlex.quote(rev)}", root, done)
         shas.append(sha)
     base, head = shas
+    if recheck_only:
+        checked.append((head, base, base_arg))
     found = run_git(["merge-base", base, head], root)
     if found.rc == 1:
         die(f"merge-build: {base[:8]} and {head[:8]} have no merge base in {root}.")

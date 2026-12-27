@@ -1488,6 +1488,7 @@ def brief_tree(root: str) -> None:
     row_after_beta(root, row="| `issue-wave` | Waves. |")
     write(os.path.join(root, "issue-wave", "references", "notes.md"), "# Notes\n\n## Blocking on a run\n")
     write(os.path.join(root, "issue-wave", "scripts", "bg-run.sh"), "")
+    write(os.path.join(root, "ship-pr", "scripts", "pr-review.sh"), "")
     write(os.path.join(root, "scripts", "run-against-base.sh"), "")
     write(os.path.join(root, "scripts", "run-bash32.sh"), "")
     write(os.path.join(root, "lib", "ludics", "README.md"), "# lib\n\n## Which suites drive each module\n")
@@ -1704,6 +1705,7 @@ class BriefTemplateTest(Case):
             ("shared/checkpoint.md", "Before every `CONFIRM_REQUEST`"),
             ("shared/checkpoint.md", "merge-build --recheck-only"),
             ("shared/checkpoint.md", "only on its exit 0"),
+            ("shared/checkpoint.md", "run-evidence <run dir>"),
         ):
             with self.subTest(part=part, phrase=phrase):
                 review_tree()

@@ -121,6 +121,7 @@ class Selections(unittest.TestCase):
             return [f"scripts/py -m unittest ludics.tests.test_{name}" for name in names]
 
         for path, want in (
+            ("lib/ludics/prreview/runevidence.py", [reviews[1], reviews[3], *units("prreview_runevidence", "prreview_mergedry")]),
             ("lib/ludics/prreview/gate.py", [*reviews, *launch("prs ("), shards]),
             ("lib/ludics/prreview/ere.py", [*reviews, *launch("prs ("), shards]),
             ("lib/ludics/prreview/images.py", [*reviews, *launch("prs ("), shards, contract]),

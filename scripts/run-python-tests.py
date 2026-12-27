@@ -238,6 +238,7 @@ MODULE_TIMINGS: dict[str, float] = {
     "ludics.tests.test_prreview_pushlog": 0.0,
     "ludics.tests.test_prreview_readers": 0.2,
     "ludics.tests.test_prreview_rerun": 0.2,
+    "ludics.tests.test_prreview_runevidence": 1.4,
     "ludics.tests.test_prreview_runners": 0.4,
     "ludics.tests.test_prreview_scan": 2.6,
     "ludics.tests.test_prreview_scratchspace": 0.1,

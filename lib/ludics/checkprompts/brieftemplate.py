@@ -150,6 +150,10 @@ REQUIRED: tuple[tuple[str, str, str], ...] = (
      "Before every `CONFIRM_REQUEST`, here and in the items below, fetch @@MAIN@@ and run the `merge-build --recheck-only`"
      " of *Requests* on the head you will name, and send the request only on its exit 0.",
      "#2030 pins the merged-tree check before a confirm"),
+    (f"{TEMPLATES}/{SHARED_DIR}/checkpoint.md",
+     "before the request, put on the PR what `~/.claude/skills/ship-pr/scripts/pr-review.sh run-evidence <run dir>...`"
+     " prints for that check and for each run the PR cites, and supply every fact it names as `MISSING`.",
+     "#2275 pins the evidence lines before a confirm"),
     (PROJECT_PART,
      "So before merging, run via `scripts/run-bash32.sh` (which prepends `/bin` to `PATH` and verifies `env bash --version` is 3.2), slot-wrapped, every suite your change reaches:",
      "#1385 pins the macOS Bash 3.2 helper prescription in the project brief"),
