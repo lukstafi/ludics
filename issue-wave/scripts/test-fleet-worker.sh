@@ -11256,7 +11256,8 @@ cp "$HERE/fleet-worker.sh" "$HERE/bg-run.sh" "$HERE/windows-driver.ps1" "$mir/is
 cp "$HERE/../../scripts/py" "$HERE/../../scripts/check-silent-setup.sh" "$mir/scripts/"
 copy_package "$mir/lib" || ko "could not copy the package into the mirror (setup)"
 plant='need_lease; jq -n '\''{request_id:"leak-other", wave:"w", worker:"w", transport:"subagent", issue:"o/r#1384", purpose:"second-host leak control", agent_host:"testbox", execution_host:"other", repository:"o/r", requested_revision:"origin/main", kind:"correctness"}'\'' > "$TMP/leak-other.json"; setup_step "could not reserve second-host leak control (setup)" env FLEET_BOXES="testbox other" "$FW" execution reserve "$TMP/leak-other.json"; jq -n '\''{request_id:"leak-third", wave:"w", worker:"w", transport:"subagent", issue:"o/r#1384", purpose:"third-host leak control", agent_host:"testbox", execution_host:"thirdbox", repository:"o/r", requested_revision:"origin/main", kind:"correctness"}'\'' > "$TMP/leak-third.json"; setup_step "could not reserve third-host leak control (setup)" env FLEET_BOXES="testbox other thirdbox" "$FW" execution reserve "$TMP/leak-third.json"'
-PLANT="$plant" awk '{ print } $0 == "section \"load\" && {" { print ENVIRON["PLANT"] }' "$HERE/test-fleet-worker.sh" \
+# "load" weighs most in the copy, whatever its recorded seconds, so its part is the first below.
+PLANT="$plant" awk '{ sub(/"load"\) seconds=[0-9]+/, "\"load\") seconds=99"); print } $0 == "section \"load\" && {" { print ENVIRON["PLANT"] }' "$HERE/test-fleet-worker.sh" \
   > "$mir/issue-wave/scripts/test-fleet-worker.sh"
 if grep -qxF -- "$plant" "$mir/issue-wave/scripts/test-fleet-worker.sh"; then
   env -u TEST_FLEET_WORKER_WATCH PATH="$SUITE_PATH" TMPDIR="$lc/tmp" FLEET_WORKER_TEST_SECTION_TIMEOUT=off \
