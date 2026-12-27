@@ -882,6 +882,17 @@ class NudgeRead(unittest.TestCase):
                 if want == "expected":
                     self.assertIn(f"the no-findings verdict at {iso(200)} is no approval, since {REV} reviewed"
                                   f" head aaaaaaa at {iso(150)}", got.detail)
+        # Nor does the verdict hide a review of its own second from an older 👍.
+        for said, eyes, want in ((200, None, "idle"), (150, None, "idle"), (120, None, "approved"),
+                                 (150, 50, "reviewing")):
+            with self.subTest("under an older 👍", said=said, eyes=eyes):
+                verdict = comment(2, iso(said), (
+                    f"Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** `{HEAD[:10]}`"))
+                raised = [] if eyes is None else [reaction("eyes", iso(eyes))]
+                got = run_state(feeds(reactions=[reaction("+1", iso(400)), *raised], comments=[verdict],
+                                      reviews=[review(5, HEAD, iso(150)[:-1] + ".5Z")], head_at=iso(500),
+                                      created=iso(9000)))
+                self.assertEqual(got.tok, want, got.detail)
 
     def test_an_earlier_head_s_thumb_over_an_older_eyes_leaves_the_run_failed(self) -> None:
         """ludics#2174: the 👀 bounds the run, and an earlier head's 👍 after it is no word of the
@@ -957,10 +968,16 @@ class NudgeRead(unittest.TestCase):
                                           comments=[summary, comment(2, iso(at), body)],
                                           head_at=iso(500), pushed_at=pushed, created=iso(9000)))
                     self.assertEqual(got.tok, want, got.detail)
-        for edited, want in ((600, "failed"), (300, "expected")):
-            with self.subTest(edited=edited):
-                word = {**comment(2, iso(700), clean + other), "updated_at": iso(edited)}
-                got = run_state(feeds(reactions=[reaction("eyes", iso(900))], comments=[failed, word],
+        # One edited since the arrival is a word since then, also where only the comment beside it, which
+        # is left out, was created after the 👀. Alone there, it did not end the reading before either.
+        before = comment(3, iso(700), clean + other)
+        for made, edited, beside, want in (
+            (700, 600, [], "failed"), (700, 300, [], "expected"), (1000, 300, [], "failed"),
+            (1000, 600, [before], "failed"), (1000, 300, [before], "expected"),
+        ):
+            with self.subTest(made=made, edited=edited, beside=len(beside)):
+                word = {**comment(2, iso(made), clean + other), "updated_at": iso(edited)}
+                got = run_state(feeds(reactions=[reaction("eyes", iso(900))], comments=[failed, word, *beside],
                                       head_at=iso(500), created=iso(9000)))
                 self.assertEqual(got.tok, want, got.detail)
 

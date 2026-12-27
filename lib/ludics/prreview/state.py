@@ -815,6 +815,9 @@ def status_state(ctx: Ctx, pr: str) -> State:
             kind, ev_at, running_unread, row_sha = _evidence(comments, reviews, rev, head.sha)
             given = _row_gives_thumb(comments, rev, head.sha)
             recorded = _unresolved_recorded(comments, rev, head.sha)
+            # A verdict in the second of a review of the head is read as the newer of the two, and is
+            # not known to be (ludics#2232): it does not hand the head to a 👍 from before both.
+            tied = kind == "verdict" and to_second(_review_of_head_at(reviews, rev, head.sha)) == ev_at
         except JqError:
             return unknown(mstate, "the current-head review evidence did not parse")
         if running_unread != 0:
@@ -842,6 +845,8 @@ def status_state(ctx: Ctx, pr: str) -> State:
                 # The record names the head and its findings, the 👍 no commit (ludics#2193). A clean
                 # rerun on the head rewrites the record seconds before its 👍, so this 👍 is not one's.
                 stale_note = f"the 👍 at {plus_at} is no approval, since {recorded}"
+            elif tied and ev_at > plus_at:
+                stale_note = f"the 👍 at {plus_at} is no approval, since {rev} reviewed head {_short(head.sha)} at {ev_at}"
             elif not given:
                 stale_note = _not_an_approval(ctx, head, plus_at)
         else:
@@ -883,9 +888,7 @@ def status_state(ctx: Ctx, pr: str) -> State:
     try:
         said = [c for c in comments if login_is(c, rev) and not _is_summary(c)]
         com_at = jstr(alt(jmax([idx(c, "created_at") for c in said]), ""))
-        commented = [(
-            jstr(alt(idx(c, "created_at"), "")), jstr(alt(idx(c, "updated_at"), idx(c, "created_at"))), _stamps(c),
-        ) for c in said]
+        commented = [(jstr(alt(idx(c, "updated_at"), idx(c, "created_at"))), _stamps(c)) for c in said]
     except JqError:
         return unknown(mstate, "the comments feed did not parse")
 
@@ -1064,13 +1067,16 @@ def status_state(ctx: Ctx, pr: str) -> State:
                 # An earlier head's 👍 is no word inside this head's run (ludics#2174); one that may
                 # be this head's ends the reading below, whatever the 👀. Nor is a review of another
                 # commit from before this head arrived (ludics#2193), or a comment whose every stamp
-                # names one, not edited since (ludics#2232); one with no stamp may be about this head.
+                # names one (ludics#2232); a comment with no stamp may be about this head. An edit since
+                # then keeps a comment counted, and ``com_at`` still dates the comments: leaving one out
+                # can let the run read failed, and nothing here can end a reading ``com_at`` would not.
                 floor = _request_floor(ctx, head)
-                spoke = newest(*(
+                kept = newest(*(
+                    at for at, shas in commented
+                    if not shas or any(map(head_sha.startswith, shas)) or not _before_arrival(at, floor)
+                ))
+                spoke = newest(min(com_at, kept), *(
                     at for at, sha in reviewed if sha == head_sha or not _before_arrival(at, floor)
-                ), *(
-                    at for at, edited, shas in commented
-                    if not shas or any(map(head_sha.startswith, shas)) or not _before_arrival(edited, floor)
                 ))
                 if not (not spoke or spoke < eyes_at):
                     ended = ""

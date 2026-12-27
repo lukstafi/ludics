@@ -68,6 +68,8 @@ class Fixtures(unittest.TestCase):
             (key("failed", eyes="1000", word="other verdict 300"), "expected"),
             (key("none", review="head 150", word="verdict 200"), "idle"),
             (key("none", review="head 150", word="verdict 120"), "approved"),
+            (key("none", "400", "head 150", word="verdict 150"), "idle"),
+            (key("none", "400", "head 150", word="verdict 120"), "approved"),
         ):
             with self.subTest(combination):
                 self.assertIn(combination[4], grid.WORDS)
