@@ -252,8 +252,8 @@ quoted for the box's shell), stdin closed; nothing here names a project's runner
 leg's, unchanged -- a 125 or a signal's 128+n survives the trip -- and the last line on stdout is
 ``execution-leg: exit: <status>``, the sentinel ``conclude --from-bg-run`` reads. This verb prints
 that line itself, once the far side has ended, and only when the far side reported the status under
-this invocation's own random token (``execution-leg <token>: exit: <status>``, then THE RUN'S FACTS where
-the runner ended: its status, the commit and ``clean`` or ``UNREAD``; consumed, never passed through): a runner's output -- a nested leg's sentinel, say -- cannot stand in for it, even
+this invocation's own random token (``execution-leg <token>: exit: <status>``, consumed, never
+passed through): a runner's output -- a nested leg's sentinel, say -- cannot stand in for it, even
 when the connection drops after printing it. A runner's own plain sentinel lines pass through as
 output.
 
@@ -516,9 +516,6 @@ reads the stub, prints its pid and ends. The boundary: what is copied before the
 control patch, the --file) is inert, and swept (THE SWEEP); a far side that answers and then hangs
 before its pid line is bounded by the wait, one that hangs after it is not.
 
-THE RUN'S FACTS (ludics#2275, ``runfacts.py``). A leg that is a run directory's own command also leaves there the
-runner's words and, once its box has reported, the runner's status, the commit and the worktree's state.
-
 THE RECEIPT (ludics#1530). A leg that ends unreachable with no body released -- ssh's 255 or the
 wait before the pid line (stage ``ack``), an anchor that did not answer the release (``release``),
 a copy that failed (``control-copy``, ``file-copy``) -- writes ``unsent`` into the bg-run.sh
@@ -615,7 +612,6 @@ from ludics.fleetworker.farside import clear_git_repo_vars
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.preflight import knob
 from ludics.fleetworker.registry import bound_commit, holder_facts, ref_name_ok, standing_on_host
-from ludics.fleetworker.runfacts import leg_ended, leg_started, own_run_dir as own_run_dir, place_run_file as place_run_file
 from ludics.fleetworker.sshlog import SshLog, alone, not_reached
 from ludics.fleetworker.transport import UNREACHABLE, Done, fleet_name, far_argv, is_local, prelude, put_file, substitution
 from ludics.shellquote import shell_quote
@@ -1573,7 +1569,7 @@ nnest="$1"; shift; nest=()
 while [ "$nnest" -gt 0 ]; do nest+=("$1"); shift; nnest=$((nnest - 1)); done
 patch=""; [ -z "$pname" ] || patch="$STATE/leg-control/$pname"
 lfile=""; [ -z "$fname" ] || lfile="$STATE/leg-files/$fname"
-ref="refs/fleet-leg/$$"; ran=""; results=""; planned=""; run_state=""; run_record=""; receipt_link=""; gated=""
+ref="refs/fleet-leg/$$"; results=""; planned=""; run_state=""; run_record=""; receipt_link=""; gated=""
 say() { printf 'EXECUTION LEG %s: %s\n' "$BOX" "$*" >&2; }
 # What the leg's line says of a worktree that dirt let pass: `clean`, or `UNREAD (<why>)` where git's
 # read is not silent. Git exits 0 with a warning, which dirt drops, when it cannot open a directory,
@@ -1648,7 +1644,7 @@ cleanup() {
   return 0
 }
 refuse() { printf 'EXECUTION LEG REFUSED %s: %s\n' "$BOX" "$*" >&2; cleanup; exit 1; }
-finish() { cleanup; printf 'execution-leg %s: exit: %s%s\n' "$token" "$1" "$ran"; exit "$1"; }
+finish() { cleanup; printf 'execution-leg %s: exit: %s\n' "$token" "$1"; exit "$1"; }
 [ -x "$fw" ] || refuse "no executable fleet-worker.sh at $fw (the skills checkout on $BOX; run fleet-worker.sh refresh $BOX)"
 cdir=$(common "$co"); [ -n "$cdir" ] || refuse "--checkout $co is not a git checkout on $BOX$(not_home "$co")"
 # One leg at a time in a worktree, from the status check through the control's revert: a second
@@ -1877,8 +1873,7 @@ if [ -n "$pin_plan" ] && [ "${wrap[2]}" = slot ] && case " ${nest[*]} " in *" --
 fi
 # Said by the gate once the record still stands (THE GATE): a leg its gate refuses names no observed_sha.
 # Read here, past the slot plan, the last thing to touch the worktree before the gate.
-tree=$(tree_state "$wt")
-observed="EXECUTION LEG $BOX: $made $wt at $sha ($rev, $how) for request $request, worktree $tree; observed_sha=$head"
+observed="EXECUTION LEG $BOX: $made $wt at $sha ($rev, $how) for request $request, worktree $(tree_state "$wt"); observed_sha=$head"
 printf '%s\n' "$observed" >"$gated.say" || refuse "cannot write a scratch file on $BOX"
 results=$(mktemp "${TMPDIR:-/tmp}/fleet-leg.XXXXXX") || refuse "cannot create a scratch file on $BOX"
 if [ -n "$pin_report$pin_fail$pin_owed" ]; then
@@ -2089,7 +2084,6 @@ if ! grep -qx main-started "$results"; then
   printf 'EXECUTION LEG REFUSED %s: the runner never started: its nested execution slot exit %s (above)\n' "$BOX" "$main" >&2
   cleanup; exit "$main"
 fi
-ran=" $main $head ${tree%% *}"  # THE RUN'S FACTS
 say "runner exit $main at $head"
 { [ "$main" -eq 0 ] && [ -n "$patch" ]; } || finish "$main"
 moved=$(fact moved)
@@ -2311,6 +2305,38 @@ def publish_run_file(env: Mapping[str, str], name: str, text: str, what: str) ->
         place_run_file(run_dir, name, text)
     except OSError as exc:
         cli.note("execution leg", f"warning: cannot record {what} in {shlex.quote(run_dir)}: {exc}")
+
+
+def own_run_dir(env: Mapping[str, str]) -> str:
+    """The bg-run.sh directory this process is the command of (its ``cpid``), or empty."""
+    run_dir = env.get("BG_RUN_DIR", "")
+    if not run_dir or not os.path.isabs(run_dir):
+        return ""
+    try:
+        with open(os.path.join(run_dir, "cpid"), encoding="utf-8", errors="replace") as f:
+            cpid = f.readline().rstrip("\n")
+    except OSError:
+        return ""
+    return run_dir if cpid == str(os.getpid()) else ""
+
+
+def place_run_file(run_dir: str, name: str, text: str) -> bool:
+    """Write ``text`` as ``run_dir``'s ``name``, complete before it is visible; False, changing
+    nothing, when something is already at that path. The filesystem's refusal is raised."""
+    temporary = os.path.join(run_dir, f".{name}.{os.getpid()}")
+    try:
+        with open(temporary, "x", encoding="utf-8") as f:
+            f.write(text)
+        try:
+            os.link(temporary, os.path.join(run_dir, name))
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
 
 
 # ``unread``: a leg's 4 is a box or an anchor that did not answer (WHAT THE STATUS MEANS); a read that failed is
@@ -2565,7 +2591,6 @@ def leg_command(cfg: Config, args: list[str], *, hold: bool = False) -> int:
     min_free_gib(cfg)  # a usage error before the reservation is read; run_leg passes it on
     ack_wait_s(cfg)  # so is this one
     mark_run_request(cfg.env, request)  # THE RUN'S REQUEST, before anything can refuse the leg
-    leg_started(cfg.env, runner, shipped)  # THE RUN'S FACTS
 
     # Each registration has its own id. The first release can still be in
     # flight when a quick admission refusal sends us back to the anchor.
@@ -2765,8 +2790,7 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
                   stop_wait=graces.seconds(graces.LEG, cfg.env),
                   gate=Gate(lambda spawn: execution.release_leg(cfg, request, host, ack_wait, spawn=spawn, deadline=budget, attempt=attempt),
                             unsent, ended if attempt else None),
-                  ack_wait=ack_wait, can_yield=can_yield,
-                  ran=lambda code, commit, tree: leg_ended(cfg.env, host, code, commit, tree))
+                  ack_wait=ack_wait, can_yield=can_yield)
 
 
 def hold_in_worktree(cfg: Config, request: str, rev: str, checkout: str, worktree: str, deadline: int | None,
@@ -2869,8 +2893,7 @@ def ack_stub(token: str) -> str:
 
 def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
            stop: Callable[[str], tuple[list[str], str]] | None = None, stop_wait: float | None = None,
-           gate: Gate | None = None, ack_wait: float = ACK_WAIT, can_yield: bool = False,
-           ran: Callable[[int, str, str], None] | None = None) -> int | Held:
+           gate: Gate | None = None, ack_wait: float = ACK_WAIT, can_yield: bool = False) -> int | Held:
     """A complete pre-run yield can return Held (THE WINDOW AT THE BOX).
     Run the far side with its stdout passed through, watching for its status line under
     ``token``: the runner's status when it came (printed last, as the plain sentinel), else the far
@@ -2879,23 +2902,21 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
     gate: agreed); ``script``, the body, after. With ``stop``, which builds the far stop's argv and
     script for a pid, a SIGTERM, SIGINT or SIGHUP while it streams ends the far side too, waiting up
     to ``stop_wait`` seconds for the far stop (THE GRACES' LEG; by default the default input's), and
-    raises LegStopped (THE STOP). ``ran`` is told what the status line says of the runner (THE RUN'S FACTS)."""
+    raises LegStopped (THE STOP)."""
     # The status line ends the far side's output; after a runner whose output ended with no newline
     # it ends that line, whose text is kept and ended. The pid line is read at a line's end, so a
     # banner the far login printed with no newline before it does not hide it.
-    reported = re.compile(rb"execution-leg " + re.escape(token.encode()) +
-                          rb": exit: ([0-9]{1,3})(?: ([0-9]{1,3}) ([0-9a-f]{40}|[0-9a-f]{64}) (clean|UNREAD)| [0-9A-Za-z ]*)?\r?\n?\Z")  # cut short, it still has the status
+    reported = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": exit: ([0-9]{1,3})\r?\n?\Z")
     far = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": far: ([0-9]+)\r?\n\Z")
     yielded = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": held: ([0-9a-f]{40}|[0-9a-f]{64})\r?\n\Z")
     held: Held | None = None
     ambiguous = False
     sentinel: int | None = None
-    runner: tuple[int, str, str] | None = None
     far_pid: str | None = None
     out = sys.stdout.buffer
 
     def line_out(line: bytes) -> None:
-        nonlocal sentinel, runner, far_pid, held, ambiguous
+        nonlocal sentinel, far_pid, held, ambiguous
         if held is not None:
             ambiguous = True
         if can_yield and released and (match := yielded.fullmatch(line)):
@@ -2909,7 +2930,6 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
         found = reported.search(line)
         if found:
             sentinel = int(found.group(1))
-            runner = (int(found[2]), found[3].decode(), found[4].decode()) if found[2] else None
             if found.start() > 0:
                 out.write(line[: found.start()] + b"\n")
         else:
@@ -3146,8 +3166,6 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
     if sentinel is not None:
         out.write(b"execution-leg: exit: %d\n" % sentinel)
         out.flush()
-        if ran is not None and runner is not None:
-            ran(*runner)
         if released and gate is not None and gate.ended is not None:
             gate.ended()
         return sentinel

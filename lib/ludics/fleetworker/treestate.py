@@ -127,15 +127,11 @@ def quoted(path: str) -> str:
 def words(state: Tree | Unread) -> str:
     if isinstance(state, Unread):
         return f"UNREAD ({one_line(state.why)}), which says nothing about whether it is clean"
-    return f"at {state.head}, {kept(state)}"
-
-
-def kept(state: Tree) -> str:
     if not state.paths:
-        return "clean"
+        return f"at {state.head}, clean"
     named = ", ".join(quoted(path) for path in state.paths[:NAMED])
     more = ", ..." if len(state.paths) > NAMED else ""
-    return f"not clean: {len(state.paths)} uncommitted path(s): {named}{more}"
+    return f"at {state.head}, not clean: {len(state.paths)} uncommitted path(s): {named}{more}"
 
 
 class TreeLines:
@@ -144,7 +140,6 @@ class TreeLines:
     def __init__(self, label: str, checkout: str) -> None:
         self.label, self.checkout = label, checkout
         self.cwd = ""  # empty: no end line is owed
-        self.facts: dict[str, str] = {}  # the start line's, for runfacts.py: ``commit`` and ``tree``, or ``untold``
 
     def say(self, text: str, before: str = "") -> None:
         # Straight to the descriptor: a write that fails (a log's full volume) must leave nothing in
@@ -159,17 +154,14 @@ class TreeLines:
         try:
             cwd = os.getcwd()
         except OSError as exc:
-            self.facts["untold"] = f"the batch's working directory cannot be read ({exc.strerror})"
-            self.say(f"tree not recorded: {self.facts['untold']}")
+            self.say(f"tree not recorded: the batch's working directory cannot be read ({exc.strerror})")
             return
         state = read(self.checkout, cwd)
         if isinstance(state, Elsewhere):
-            self.facts["untold"] = (f"the batch runs in {quoted(state.where)}, not in the work tree of"
-                                    f" --own-checkout {quoted(self.checkout)}")
-            self.say(f"tree not recorded: {self.facts['untold']}")
+            self.say(f"tree not recorded: the batch runs in {quoted(state.where)}, not in the work tree of"
+                     f" --own-checkout {quoted(self.checkout)}")
             return
         self.cwd = cwd
-        self.facts = {"untold": words(state)} if isinstance(state, Unread) else {"commit": state.head, "tree": kept(state)}
         self.say(f"tree at start: {quoted(self.checkout)} {words(state)}")
 
     def ended(self, stopped: str = "") -> None:

@@ -75,7 +75,7 @@ class Live(unittest.TestCase):
             ("issue-wave/scripts/test-windows-driver.ps1", {"windows-driver"} | READ),
             ("issue-wave/templates/shared/landing.md", {"fleet-worker"} | READ),
             ("README.md", {"fleet-worker"} | READ),
-            ("ship-pr/scripts/pr-review.sh", PR_REVIEW | {"fleet-worker"} | READ),  # run-evidence on a real leg's log
+            ("ship-pr/scripts/pr-review.sh", PR_REVIEW | READ),
             ("ship-pr/scripts/pr-review-api-contract.sh", {"pr-review-2", "pr-review-hostile"} | READ),
             (".github/workflows/macos-weekly.yml", {"pr-review-2", "pr-review-hostile", "fleet-worker"} | READ),
             ("ship-pr/scripts/run-pr-review-hostile.sh", {"pr-review-hostile"} | READ),

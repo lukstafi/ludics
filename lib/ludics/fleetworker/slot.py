@@ -152,9 +152,6 @@ brief:
 - THE TREE LINES (ludics#2028, ``treestate.py``): ``slot --own-checkout <dir>`` also writes the
   commit and the state of that checkout to the batch's log, as its command starts and once it has
   ended, so the log alone shows whether a green ran on a clean tree. They report and never refuse.
-- THE RUN'S FACTS (ludics#2275, ``runfacts.py``): a batch that is a bg-run.sh run's own command and took a slot
-  leaves its command and THE TREE LINES' start in the run directory, for ``pr-review.sh run-evidence``; a script's
-  batch only that it is there.
 - THE BATCH LOG (ludics#181, ``batchlog.py``): a batch that took a slot leaves one line in the box's
   ``batches.jsonl`` once its command has ended: command, start, end, status, and how long it waited.
   One refused after a wait leaves a line too, with no end (ludics#2105).
@@ -439,7 +436,7 @@ from ludics.fleetworker.config import (
     in_roster,
     short_hostname,
 )
-from ludics.fleetworker import batchlog, cotenants, graces, group, holders, idleleg, runfacts, slotrecord, treestate
+from ludics.fleetworker import batchlog, cotenants, graces, group, holders, idleleg, slotrecord, treestate
 # HOLDER_READ is re-exported for the tests; ``read_holder`` is called by its name here, so a test
 # patching ``slot.read_holder`` reaches the drain.
 from ludics.fleetworker.slotrecord import HOLDER_READ as HOLDER_READ, Holder, read_holder, record_holder
@@ -1007,8 +1004,6 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
         recorder.prepare()
     if tree is not None:
         tree.started()
-    if prefix == SLOT_PREFIX and not nested:
-        runfacts.slot_started(os.environ, box, command, {} if tree is None else tree.facts)
     # Last before the spawn, so the launch source is the tree the command starts on; a record that
     # cannot be written refuses the hold with nothing started (the guard ends with this wrapper).
     output = record.launch(command) if record is not None else None
@@ -2560,7 +2555,6 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
     # THE BATCH LOG: its wait counts from here, past this batch's own admission read.
     logged = batchlog.BatchLine(directory, box, command, "cpu" if cpu else "gpu", parsed.request, own)
     batch.append(logged)
-    runfacts.other_batch(os.environ)  # THE RUN'S FACTS
     if own and (line := own_measurement(records, box, own)) is not None:
         # THE OWN MEASUREMENT, at admission: refused at once, the window wait or not.
         release_waiter(cfg, waiter)

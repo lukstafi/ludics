@@ -286,16 +286,21 @@ class DryRun(Repo):
                 self.assertEqual(sum(line.startswith("pr-review.sh: ") for line in said) > 0, rc != 0, said)
                 Path(run, "rc").write_text(f"{rc}\n")
                 Path(run, "cpid").write_text("1\n")
-                self.assertEqual(runevidence.evidence(run), (said[-1], True))
-        # A slot the check takes is told that it is the check's, where the log is the check's own.
-        told = os.path.join(self.dir, "told")
-        args = ("--recheck-only", *pair, "--config",
-                self.config(f'command true\ninput *.sh\nrecheck echo "${{BG_RUN_BATCH-none}}" > {shlex.quote(told)}\n'))
-        self.dry(*args, extra_env={"BG_RUN_DIR": run})
-        self.assertNotEqual(self.read(told), f"{run}\n")
+                self.assertEqual(runevidence.evidence(run), (f"{said[-1]}; {runevidence.ALONE}", True))
+        # Two checks in one run, the first failed: the second's line is given as that check's alone. A batch after
+        # them leaves nothing to give.
         with open(log, "w", encoding="utf-8") as out:
-            self.dry(*args, extra_env={"BG_RUN_DIR": run}, out=out)
-        self.assertEqual(self.read(told), f"{run}\n")
+            for lines in ("recheck exit 1", "recheck true"):
+                self.dry("--recheck-only", *pair, "--config", self.config(f"command true\ninput *.sh\n{lines}\n"),
+                         extra_env={"BG_RUN_DIR": run}, out=out)
+        Path(run, "rc").write_text("0\n")
+        self.assertEqual(self.read(log).count(lead), 2)
+        self.assertEqual(runevidence.evidence(run), (f"{lead}0, run directory {run}; {runevidence.ALONE}", True))
+        with open(log, "a", encoding="utf-8") as out:
+            out.write(f"EXECUTION SLOT box: slot 1 of 1 held for: true\nEXECUTION SLOT box: tree at start: /x at {head}, clean\n")
+        line, whole = runevidence.evidence(run)
+        self.assertTrue(line.startswith("MISSING command, commit, tree at start and box: "), line)
+        self.assertFalse(whole)
         done = self.dry(*pair, "--config", self.config("command true\ninput *.sh\n"))
         self.assertNotIn("merge-build --recheck-only: head", done.stdout + done.stderr)
         done = self.dry("--recheck-only", "--base", "nosuch", "--head", head, "--config", self.config("command true\n"))
