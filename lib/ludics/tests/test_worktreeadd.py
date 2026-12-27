@@ -17,9 +17,10 @@ LINE = "fatal: failed to read .git/worktrees/half/commondir: "
 
 
 class Case(unittest.TestCase):
-    """The cases, for each form; ``add`` runs it with no pause between tries."""
+    """The cases, for each form; ``add`` runs it with no pause between tries, ``path`` read from the
+    checkout when it starts with ``..``, else in this test's directory."""
 
-    def add(self, name: str, new_branch: str = "", rev: str = "HEAD") -> proc.Completed:
+    def add(self, path: str, new_branch: str = "", rev: str = "HEAD") -> proc.Completed:
         raise NotImplementedError
 
     def setUp(self) -> None:
@@ -35,7 +36,7 @@ class Case(unittest.TestCase):
                               check=True, capture_output=True, text=True).stdout.strip()
 
     def path(self, name: str) -> str:
-        return os.path.join(self.top, name)
+        return name if name.startswith("..") else os.path.join(self.top, name)
 
     def hook(self, text: str) -> None:
         path = os.path.join(self.repo, ".git", "hooks", "post-checkout")
@@ -66,7 +67,23 @@ class Case(unittest.TestCase):
             done = self.add("wt", "new")
             self.assertEqual((done.rc, len(adds())), (128, 1), done)
         self.assertIn(LINE, done.stderr)
+        self.assertRegex(done.stderr, r"\n[^\n]*refs/heads/new[^\n]*\n\Z")  # update-ref's own words, last
+        self.assertEqual(self.git("rev-parse", "new"), later)
         self.assertFalse(os.path.exists(self.path("wt")))
+
+    def test_a_branch_made_symbolic_since_the_failed_add_stays_as_does_the_one_it_names(self) -> None:
+        with half_made_worktree(self.repo, after=f"git -C '{self.repo}' symbolic-ref refs/heads/new refs/heads/main") as adds:
+            done = self.add("wt", "new")
+            self.assertEqual((done.rc, len(adds())), (128, 1), done)
+        self.assertEqual(self.git("rev-parse", "refs/heads/main"), self.head)
+        self.assertEqual(self.git("symbolic-ref", "refs/heads/new"), "refs/heads/main")
+        self.assertIn(LINE, done.stderr)
+        self.assertIn("\nrefs/heads/new is a symbolic ref by now", done.stderr)
+
+    def test_a_branch_made_symbolic_as_it_is_deleted_does_not_take_the_one_it_names(self) -> None:
+        with half_made_worktree(self.repo, before_delete=f"git -C '{self.repo}' symbolic-ref refs/heads/new refs/heads/main"):
+            self.add("wt", "new")
+        self.assertEqual(self.git("rev-parse", "refs/heads/main"), self.head)
 
     def test_a_branch_that_was_there_is_refused_in_gits_words(self) -> None:
         self.git("branch", "old")
@@ -91,10 +108,13 @@ class Case(unittest.TestCase):
 
     def test_an_add_that_made_its_worktree_is_not_made_again(self) -> None:
         self.hook(f"echo '{LINE}Success' >&2; exit 1")
-        with half_made_worktree(self.repo, 0) as adds:
-            done = self.add("wt")
-            self.assertEqual((done.rc, len(adds())), (1, 1), done)
-        self.assertIn(LINE, done.stderr)
+        for path, branch in (("wt", ""), ("../relative", "new")):
+            with self.subTest(path), half_made_worktree(self.repo, 0) as adds:
+                done = self.add(path, branch)
+                self.assertEqual((done.rc, len(adds())), (1, 1), done)
+                self.assertIn(LINE, done.stderr)
+        self.assertEqual(self.git("rev-parse", "new"), self.head)
+        self.assertEqual(self.git("branch", "--show-current", where=os.path.join(self.top, "relative")), "new")
 
     def test_any_other_failure_is_refused_at_once_in_gits_words(self) -> None:
         with half_made_worktree(self.repo, 0) as adds:
@@ -113,9 +133,9 @@ class Case(unittest.TestCase):
 
 
 class InPython(Case):
-    def add(self, name: str, new_branch: str = "", rev: str = "HEAD") -> proc.Completed:
+    def add(self, path: str, new_branch: str = "", rev: str = "HEAD") -> proc.Completed:
         with mock.patch.object(worktreeadd, "PAUSE", 0):
-            return worktreeadd.worktree_add(self.repo, self.path(name), rev, new_branch=new_branch)
+            return worktreeadd.worktree_add(self.repo, self.path(path), rev, new_branch=new_branch)
 
     def test_a_relative_path_is_read_from_the_checkout_and_a_branch_can_be_checked_out(self) -> None:
         self.git("branch", "there")
@@ -124,9 +144,9 @@ class InPython(Case):
 
 
 class InShell(Case):
-    def add(self, name: str, new_branch: str = "", rev: str = "HEAD") -> proc.Completed:
+    def add(self, path: str, new_branch: str = "", rev: str = "HEAD") -> proc.Completed:
         script = "set -uo pipefail\nsleep() { :; }\n" + worktreeadd.WORKTREE_ADD + 'worktree_add "$@"\n'
-        done = subprocess.run([BASH, "-c", script, "x", self.repo, self.path(name), rev, *([new_branch] if new_branch else [])],
+        done = subprocess.run([BASH, "-c", script, "x", self.repo, self.path(path), rev, *([new_branch] if new_branch else [])],
                               capture_output=True, text=True, check=False)
         self.assertEqual(done.stdout, "")
         return proc.Completed(done.returncode, done.stdout, done.stderr)

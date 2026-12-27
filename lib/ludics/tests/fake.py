@@ -251,8 +251,12 @@ def git_warning_once(nth: int = 1) -> Generator[Callable[[], int]]:
 # there for the first ADDS adds, so that the failure is git's own.
 _HALF_MADE = """\
 #!/bin/sh
-case " $* " in *" worktree add "*) ;; *) exec %(real)s "$@" ;; esac
 half=%(half)s
+case " $* " in
+  *" worktree add "*) ;;
+  *" update-ref "*) %(before_delete)s; exec %(real)s "$@" ;;
+  *) exec %(real)s "$@" ;;
+esac
 printf '%%s\\n' "$*" >>"$0.adds"
 rm -rf "$half"
 if [ "$(grep -c '' "$0.adds")" -le %(adds)d ]; then
@@ -267,17 +271,18 @@ exit "$rc"
 
 
 @contextlib.contextmanager
-def half_made_worktree(repo: str, adds: int = 1, *, also: str = ":", after: str = ":") -> Generator[Callable[[], list[str]]]:
+def half_made_worktree(repo: str, adds: int = 1, *, also: str = ":", after: str = ":",
+                       before_delete: str = ":") -> Generator[Callable[[], list[str]]]:
     """The real git first on PATH, its first ``adds`` calls of ``worktree add`` meeting another add's empty
     commondir in ``repo`` (ludics#2187). ``also`` is shell run once that is made, and ``after`` once git has
-    ended, with ``$half`` its directory. Yields the words of each ``worktree add`` so far."""
+    ended, with ``$half`` its directory; ``before_delete`` is run before each ``update-ref``. Yields the words of each ``worktree add`` so far."""
     real = shutil.which("git")
     assert real is not None
     half = os.path.join(repo, ".git", "worktrees", "half")
     with FakeTool("git") as git:
         path = Path(git.dir, "git")
         path.write_text(_HALF_MADE % {"real": shlex.quote(os.path.abspath(real)), "half": shlex.quote(half), "adds": adds,
-                                      "also": also, "after": after}, encoding="utf-8")
+                                      "also": also, "after": after, "before_delete": before_delete}, encoding="utf-8")
         made = Path(f"{path}.adds")
         try:
             yield lambda: made.read_text(encoding="utf-8").splitlines() if made.exists() else []

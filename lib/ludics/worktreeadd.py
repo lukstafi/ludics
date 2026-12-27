@@ -19,11 +19,14 @@ once, with git's words:
 - where a new branch was asked for, there is none of that name, or it is at the commit asked for. git
   makes the branch, refusing a name that is taken, before it reads the other worktrees, and leaves it
   when it dies there: so it is this ``add``'s, and it is deleted (if it is still at that commit, one
-  step of ``update-ref``) for the next try to make again. One that has moved is another's by now.
-  Checking it out instead would take whatever commit it was moved to meanwhile.
+  step of ``update-ref``) for the next try to make again. Checking it out instead would take whatever
+  commit it was moved to meanwhile. One that has moved, or is a symbolic ref, is another's by now: it
+  stays, and the reason is added to git's words. A name made symbolic just before that step loses
+  itself alone (``--no-deref``), never the branch it names.
 Not covered: the same read by another git command (``worktree list``, ``branch -d``).
 """
 
+import dataclasses
 import os
 import re
 import subprocess
@@ -76,16 +79,27 @@ def worktree_add(checkout: str, path: str, rev: str, *, new_branch: str = "", de
         return not os.path.exists(file)
 
     ref = f"refs/heads/{new_branch}"
+
+    def kept() -> str:
+        """Deletes the branch the failed try made: why it is still there, or "" when it is not."""
+        if git("symbolic-ref", "--quiet", ref).rc == 0:
+            return f"{ref} is a symbolic ref by now, which is not deleted"
+        if not tip(ref):
+            return ""
+        at = tip(rev)  # never empty below: update-ref would take that for any commit
+        if not at:
+            return f"{ref} is not deleted: {rev} names no commit by now"
+        gone = git("update-ref", "--no-deref", "-d", ref, at)
+        return "" if gone.rc == 0 else gone.stderr.strip() or f"{ref} was not deleted: update-ref exited {gone.rc}"
+
     how = ["-b", new_branch] if new_branch else ["--detach"] if detach else []
     for left in reversed(range(TRIES)):
         done = git(*config, "worktree", "add", "--quiet", *how, "--", path, rev)
         if (done.rc == 0 or left == 0 or os.path.lexists(os.path.join(checkout, path, ".git"))
                 or not half_written(done.stderr)):
             return done
-        if new_branch and tip(ref):
-            at = tip(rev)  # never empty below: update-ref would take that for any commit
-            if not at or git("update-ref", "-d", ref, at).rc != 0:
-                return done
+        if new_branch and (why := kept()):
+            return dataclasses.replace(done, stderr=f"{done.stderr.rstrip()}\n{why}\n")
         time.sleep(PAUSE)
     raise AssertionError("unreachable: the last try returns")
 
@@ -102,21 +116,33 @@ half_written() {
   file=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/$file || return 1
   { [ -f "$file" ] && cat -- "$file" >/dev/null 2>&1; } || [ ! -e "$file" ]
 }
+# branch_kept <checkout> <branch> <commit>: deletes the branch a failed try made; prints why it is still there.
+branch_kept() {
+  local ref="refs/heads/$2" at
+  if git -C "$1" symbolic-ref --quiet "$ref" >/dev/null 2>&1; then
+    echo "$ref is a symbolic ref by now, which is not deleted"
+  elif git -C "$1" show-ref --verify --quiet "$ref"; then
+    if at=$(git -C "$1" rev-parse --verify --quiet "$3^{commit}"); then
+      at=$(git -C "$1" update-ref --no-deref -d "$ref" "$at" 2>&1) || echo "${at:-$ref was not deleted}"
+    else
+      echo "$ref is not deleted: $3 names no commit by now"
+    fi
+  fi
+}
 worktree_add() {
-  local co="$1" wt="$2" rev="$3" new="${4:-}" at="" said="" rc=0 left=""" + str(TRIES) + r"""
+  local co="$1" wt="$2" rev="$3" new="${4:-}" made="$2" why="" said="" rc=0 left=""" + str(TRIES) + r"""
   if [ -n "$new" ]; then
     set -- -b "$new" -- "$wt" "$rev"
   else
     set -- --detach -- "$wt" "$rev"
   fi
+  case $made in /*) ;; *) made=$co/$made ;; esac # as git reads it, after -C
   while :; do
     rc=0; left=$((left - 1))
     said=$(LANGUAGE=C git -C "$co" worktree add --quiet "$@" </dev/null 2>&1) || rc=$?
-    [ "$rc" != 0 ] && [ "$left" -gt 0 ] && [ ! -e "$wt/.git" ] && half_written "$co" "$said" || break
-    if [ -n "$new" ] && git -C "$co" show-ref --verify --quiet "refs/heads/$new"; then
-      at=$(git -C "$co" rev-parse --verify --quiet "$rev^{commit}") &&
-        git -C "$co" update-ref -d "refs/heads/$new" "$at" 2>/dev/null || break
-    fi
+    [ "$rc" != 0 ] && [ "$left" -gt 0 ] && [ ! -e "$made/.git" ] && half_written "$co" "$said" || break
+    [ -z "$new" ] || why=$(branch_kept "$co" "$new" "$rev")
+    [ -z "$why" ] || { said="$said"$'\n'"$why"; break; }
     sleep """ + str(PAUSE) + r"""
   done
   [ -z "$said" ] || printf '%s\n' "$said" >&2
