@@ -183,8 +183,8 @@
 # SIDE BY SIDE: the run with no mutant is still made first and alone. The report is that of a batch
 # without --jobs, and its table has one column more, `against`: the commit of the row's run, with `and
 # uncommitted edits` when it was a snapshot of an edited working tree. A run's output is shown whole
-# once it has ended, under its `batch: [<k>/<n>]` header, in the order in which the runs end. THE CAP
-# grows by one time of the run with no mutant for each run beside it, since they share the box. Each
+# once the batch sees that it has ended, under its `batch: [<k>/<n>]` header, so not in the order of the
+# file. THE CAP grows by one time of the run with no mutant for each run beside it, since they share the box. Each
 # mutant may hold as much as MEMORY says, so <n> is lowered, and the batch says so, until that many
 # limits fit the box's physical memory; with no limit (0), --jobs above 1 is refused. BOUNDARY: the
 # memory is all that the box has, not what is free, nor a container's share. The CPUs are not counted,
@@ -1387,10 +1387,13 @@ if [ -n "$MUTANTS_FILE" ]; then
     k=$((k + 1))
   done
   # --jobs: the runs write straight to their logs, with no fifo, since nothing of them is shown live. A
-  # process that escaped a run holds a file open, not a capture: that run's own helper refuses it.
+  # log that cannot be made is refused here, or the run that never started would count as a mutant's
+  # failure; what the suite writes is captured in the run itself, whose helper refuses a capture that
+  # failed, or that an escaped process holds.
   while [ "$k" -le "$nm" ] || [ "${#inner_pids[@]}" -gt 0 ]; do
     while [ "$k" -le "$nm" ] && [ "${#inner_pids[@]}" -lt "$JOBS" ]; do
       run_of "$k" "$@"
+      : >"$SCRATCH/mutant.$k" || die "cannot write mutant [$k]'s output; the batch has no report"
       pending=
       trap 'pending=130' INT
       trap 'pending=143' TERM HUP

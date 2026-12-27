@@ -175,7 +175,8 @@ for arg in "$@"; do
     exit 1
     ;;
   *)
-    case "$arg" in '') matched= ;; *) printf '%s\n' "${SECTIONS[@]}" | grep -qF -- "$arg" && matched=1 || matched= ;; esac
+    matched=
+    for name in "${SECTIONS[@]}"; do case "$name" in *"${arg:-(empty)}"*) matched=1 ;; esac; done
     [ -n "$matched" ] || {
       printf 'FAIL: no section matches: %q (--list prints the names)\n' "$arg" >&2
       exit 1
@@ -216,7 +217,9 @@ suite_foot() {
 # no helper in a process group of its own, and none at all when it is sent to the suite alone (#2183).
 # Each gets TERM, on which a helper stops its suite and removes its tree, then KILL past the 45 s that
 # the cases give a helper for that. BOUNDARY: the descendants of this shell, as ps shows them then; a
-# process whose parent has exited is seen no more, and is for the case that makes one to end.
+# process whose parent has exited is seen no more: the case that makes one ends it, and a helper in the
+# suite's own group whose $(...) died of a signal to that group had the signal too. Bash 3.2 comes here
+# only once such a $(...) has ended, and its helper with it.
 stop_started() {
   local pids pid left i
   trap '' INT TERM HUP
@@ -3192,6 +3195,16 @@ run_rab --jobs 2 test-toy.sh
 jobs_refused "without --mutants" 'it takes --mutants <file>'
 run_rab --jobs 2 --mutants "$BM" test-toy.sh -- one
 jobs_refused "with a stray --" "run-against-base.sh --jobs 2 test-toy.sh --mutants $BM one"
+# The run with no mutant leaves a directory where the first mutant's log goes, so that it cannot be made.
+printf '%s\n' '[[mutant]]' 'name = "minus"' 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "$1 + $2"' 'new = "$1 - $2"' >"$TMP/m.toml"
+# shellcheck disable=SC2016 # expanded by the inner sh
+run_rab --jobs 2 --command --mutants "$TMP/m.toml" -- sh -c 'for d in "$1"/run-against-base.*; do [ ! -e "$d/helper" ] || mkdir "$d/mutant.1"; done' - "$HTMP"
+if [ "$rc" -eq 125 ] && grep -qF "cannot write mutant [1]'s output; the batch has no report" <<<"$out"; then
+  ok "a run whose log cannot be made is no killed mutant: the batch is refused"
+else
+  ko "a mutant's log that cannot be made: rc=$rc -- $out"
+fi
+worktrees_clean "after a log that cannot be made"
 # A signal reaches every run now going.
 for jsig in TERM INT; do
   rm -rf "$TMP/jobs-pids"
@@ -3527,8 +3540,9 @@ if [ "$rc" -eq 0 ] && [ "$(grep -c '^--- ' <<<"$out")" -eq 1 ] && grep -q '^--- 
 else
   ko "one section: rc=$rc -- $out"
 fi
-for bad in "no such section" ''; do
-  run_suite "base refs" "$bad"
+# Two of the names go through --list, since a suite that took one for every section would run itself on end.
+for bad in "no such section" '' $'base refs\nunknown'; do
+  if [ "$bad" = "no such section" ]; then run_suite "base refs" "$bad"; else run_suite --list "$bad"; fi
   if [ "$rc" -eq 1 ] && grep -qF "no section matches: $(printf '%q' "$bad")" <<<"$out" && ! grep -qE '^(---|PASS)' <<<"$out"; then
     ok "a name that matches nothing is refused before anything runs: $(printf '%q' "$bad")"
   else
@@ -3543,10 +3557,13 @@ else
   ko "this suite under a BASH_ENV file that prints: rc=$rc -- $out"
 fi
 # A TERM to the suite alone, while a helper runs a toy suite that ignores TERM. The copy is this suite's
-# setup and that one run: as signal_case starts its helper, and as run_rab does.
+# setup and that one run: as signal_case starts its helper, and as run_rab does. Bash 3.2 would wait for
+# the second to end by itself, which this one never does.
 mkdir "$TMP/stop" "$TMP/stop-tmp"
 ln -s "$RAB" "$TMP/stop/run-against-base.sh"
-for form in 'a process group of its own' 'the foreground'; do
+forms=('a process group of its own')
+[ "${BASH_VERSINFO[0]}" -le 3 ] || forms+=('the foreground')
+for form in "${forms[@]}"; do
   {
     sed '/^# ---- the control: /,$d' "$HERE/test-run-against-base.sh"
     if [ "$form" = 'the foreground' ]; then
