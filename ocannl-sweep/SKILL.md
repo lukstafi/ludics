@@ -453,12 +453,12 @@ least three consecutive sweeps. The line shapes are:
 - `... unit at 100% bypass ...: <unit> (...)`
 - `... UNVERIFIED bypassed claim ...: <claim> (...)`
 
-A streak is news at every sweep it persists, not only the one where it appears, because it is
-coverage that silently stopped. Consecutive reports at one commit count as one sweep, so the last
-part's lines stand for a split one; its skip streaks grow only if one part completed all five backends
-(or required boxes). A report whose `.tsv` has no `commit` row (before 2026-12-27) counts alone: when an
-`UNVERIFIED` streak spans one, count the commits its `*-bypass-rates.txt` name in their first lines,
-and leave it below three.
+A streak is news at every sweep it persists, because it is coverage that silently stopped.
+Consecutive reports at one commit count as one sweep. A run checks only the kinds of report it wrote:
+in a split sweep, the last part with a skip report decides the skip streaks, the last with bypass rates
+the others. Skip streaks grow only if one part completed all five backends (or required boxes). A report
+whose `.tsv` has no `commit` row (before 2026-12-27) counts alone: when an `UNVERIFIED` streak spans one,
+count the commits its `*-bypass-rates.txt` name in their first lines, and leave it below three.
 Keep ONE standing issue per streak, which the CI-red triage routine reads:
 
 1. For each `STREAK:` line, search open ahrefs/ocannl issues for its claim or unit text:
@@ -520,9 +520,9 @@ each, give:
 - its last covering row in the history (when, commit, outcome), by the same test, `pass` or not, from
   the box that runs it NOW, normalizing only the historical renames of the same box (`local` →
   `m4-max`, `rog` → `rog-nv`): it says how long the backend has gone without;
-- the command that would cover it as a part of its own at `<ref>` once its box is back, with
-  `--only <box>:<unit>`. Run it yourself only when the box came back while you were still at work, or
-  when you are asked to; step 1's retry budget still holds.
+- the command that would cover it as a part of its own at `<ref>` once its box is back, with the name
+  `known:` gives it (a bare `hip` needs both its boxes). Run it yourself only when the box came back
+  while you were still at work, or when you are asked to; step 1's retry budget still holds.
 
 For cuda, hip or multidev_cc also report the step-1 outcome for its box: woken and swept; machine
 reachable but the configured guest or native Linux endpoint unreachable when the unit probed it; or
