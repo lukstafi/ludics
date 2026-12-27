@@ -248,12 +248,12 @@ def git_warning_once(nth: int = 1) -> Generator[Callable[[], int]]:
 
 
 # A repository's <common>/worktrees/half as another `git worktree add` leaves it before it writes its commondir,
-# there for the first ADDS adds, so that the failure is git's own.
+# there for the first ADDS calls of the command OF, so that the failure is git's own.
 _HALF_MADE = """\
 #!/bin/sh
 half=%(half)s
 case " $* " in
-  *" worktree add "*) ;;
+  *" %(of)s "*) ;;
   *" update-ref "*) %(before_delete)s; exec %(real)s "$@" ;;
   *) exec %(real)s "$@" ;;
 esac
@@ -271,17 +271,17 @@ exit "$rc"
 
 
 @contextlib.contextmanager
-def half_made_worktree(repo: str, adds: int = 1, *, also: str = ":", after: str = ":",
+def half_made_worktree(repo: str, adds: int = 1, *, of: str = "worktree add", also: str = ":", after: str = ":",
                        before_delete: str = ":") -> Generator[Callable[[], list[str]]]:
-    """The real git first on PATH, its first ``adds`` calls of ``worktree add`` meeting another add's empty
+    """The real git first on PATH, its first ``adds`` calls of ``of`` meeting another add's empty
     commondir in ``repo`` (ludics#2187). ``also`` is shell run once that is made, and ``after`` once git has
-    ended, with ``$half`` its directory; ``before_delete`` is run before each ``update-ref``. Yields the words of each ``worktree add`` so far."""
+    ended, with ``$half`` its directory; ``before_delete`` is run before each ``update-ref``. Yields the words of each ``of`` so far."""
     real = shutil.which("git")
     assert real is not None
     half = os.path.join(repo, ".git", "worktrees", "half")
     with FakeTool("git") as git:
         path = Path(git.dir, "git")
-        path.write_text(_HALF_MADE % {"real": shlex.quote(os.path.abspath(real)), "half": shlex.quote(half), "adds": adds,
+        path.write_text(_HALF_MADE % {"real": shlex.quote(os.path.abspath(real)), "half": shlex.quote(half), "adds": adds, "of": of,
                                       "also": also, "after": after, "before_delete": before_delete}, encoding="utf-8")
         made = Path(f"{path}.adds")
         try:

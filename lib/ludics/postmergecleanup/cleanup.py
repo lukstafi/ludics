@@ -32,7 +32,7 @@ from ludics.postmergecleanup.shellquote import bash_q as q
 from ludics.postmergecleanup.system import git, substitution
 from ludics.postmergecleanup.transaction import RefTransaction
 from ludics.proc import Completed
-from ludics.worktreeadd import worktree_add
+from ludics.worktreeadd import worktree_add, worktree_list
 
 
 CALLER_TMPDIR = "LUDICS_CALLER_TMPDIR"
@@ -113,14 +113,15 @@ def whole_status(checkout: str, *args: str, env: Mapping[str, str] | None = None
     return None if done.rc != 0 or done.err.strip() else done.out
 
 
-def reserve(checkout: str, path: str, rev: str, *, detach: bool) -> str:
-    """A temporary worktree at ``path``: why git could not make it, or "" with a hook's words passed on.
-    Git is started by ``system.git``, which leaves one running when the helper is stopped."""
-    def run(args: Sequence[str], env: Mapping[str, str]) -> Completed:
-        done = git(*args, out="capture", err="capture", env=env)
-        return Completed(done.rc, done.out, done.err)
+def _run(args: Sequence[str], env: Mapping[str, str]) -> Completed:
+    """worktreeadd's git, started by ``system.git``, which leaves one running when the helper is stopped."""
+    done = git(*args, out="capture", err="capture", env=env)
+    return Completed(done.rc, done.out, done.err)
 
-    done = worktree_add(checkout, path, rev, detach=detach, run=run)
+
+def reserve(checkout: str, path: str, rev: str, *, detach: bool) -> str:
+    """A temporary worktree at ``path``: why git could not make it, or "" with a hook's words passed on."""
+    done = worktree_add(checkout, path, rev, detach=detach, run=_run)
     if done.rc != 0:
         return done.stderr.strip() or f"git exited {done.rc}"
     sys.stderr.write(done.stderr)
@@ -1266,15 +1267,16 @@ class Cleanup:
         if snapshot is None:
             fail("could not allocate the worktree list snapshot")
         try:
-            done = git("-C", self.main, "worktree", "list", "--porcelain", "-z", out="capture")
+            done = worktree_list(self.main, "--porcelain", "-z", run=_run)
         finally:
             removed = system.unlink(snapshot)
+        cli.diagnose(done.stderr)
         if done.rc != 0:
             fail("could not inspect registered worktrees")
         if not removed:
             fail("could not remove the worktree list snapshot")
         current = ""
-        for entry in system.nul_records(done.out):
+        for entry in system.nul_records(done.stdout):
             if entry.startswith("worktree "):
                 current = entry[len("worktree ") :]
             elif entry.startswith("locked") and current == self.session:

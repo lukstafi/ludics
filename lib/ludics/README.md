@@ -58,8 +58,9 @@ lib/ludics/agecheck.py           age-check.sh, launchd's daily look at the age o
                                  which opens, updates or closes one issue (#2055)
 lib/ludics/planclaim.py          issue-planning/scripts/plan.sh: hold one project's plan by a ref on its origin,
                                  publish it, give it up, and check the served copy (#2112)
-lib/ludics/worktreeadd.py        `git worktree add` tried again over another add's half-made worktree, for Python
-                                 (worktree_add) and for a far side's shell (WORKTREE_ADD) (#2187)
+lib/ludics/worktreeadd.py        `git worktree add`, `worktree list` and `fetch` tried again over another add's half-made
+                                 worktree, for Python (worktree_add, worktree_list) and for a far side's shell
+                                 (WORKTREE_ADD, FETCH_ORIGIN) (#2187, #2241)
 lib/ludics/mutants.py            run-against-base.sh --mutants: the spec, a mutant in the run's tree,
                                  the report and its PR-body table (run as a script, from a copy)
 lib/ludics/shellquote.py         shell_quote, bash's `printf %q`, for the guards, the driver and pr-review.sh (core.shell_quote)

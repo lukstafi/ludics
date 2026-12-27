@@ -449,6 +449,20 @@ class Reservations(unittest.TestCase):
             self.assertTrue(refused.exception.message.startswith(
                 f"{refusal}: fatal: failed to read .git/worktrees/half/commondir: "), refused.exception.message)
 
+    def test_the_listing_is_made_again(self) -> None:
+        with mock.patch.object(worktreeadd, "PAUSE", 0), half_made_worktree(self.cleanup.main, of="worktree list") as calls:
+            self.cleanup.scan_branch_owner("refs/heads/none")
+            self.assertEqual(len(calls()), 2)
+
+    def test_a_listing_that_fails_otherwise_is_refused_at_once_in_gits_words(self) -> None:
+        said = io.StringIO()
+        with (half_made_worktree(self.cleanup.main, 99, of="worktree list", also="echo 'fatal: another' >&2; exit 128") as calls,
+              contextlib.redirect_stderr(said)):
+            with self.assertRaises(cli.Exit) as refused:
+                self.cleanup.scan_branch_owner("refs/heads/none")
+            self.assertEqual(len(calls()), 1)
+        self.assertEqual((refused.exception.message, said.getvalue()), ("could not inspect registered worktrees", "fatal: another\n"))
+
 
 class FinishingCommand(unittest.TestCase):
     def command(self, url: str) -> str:
