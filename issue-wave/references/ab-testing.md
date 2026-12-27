@@ -30,8 +30,8 @@ What keeps it a comparison:
 - **A worker keeps its model.** Switching mid-task would leave neither arm's reading of the task.
 
 `wave prep` checks the assignment and prints a NOTE for a worker that is off its issue's arm: a
-profile of another kind, or of the arm's kind with another model or effort, or with its effort
-unnamed, gemini excepted (`waveprep.py`, THE ISSUE-NUMBER SPLIT). For an approved reassignment,
+profile of another kind, or of the arm's kind with another model or effort, or with either
+unnamed, gemini's effort excepted (`waveprep.py`, THE ISSUE-NUMBER SPLIT). For an approved reassignment,
 pass `--reassignment-reason <reason>` to prep or give the CLI entry in `queue.json` a
 `reassignment_reason`. It marks the row as `reassignment_reason=<reason>` and suppresses the NOTE.
 The field also appears in `status --json`. The driver carries the approval from the prep manifest across stale
