@@ -10,6 +10,7 @@ import json
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -45,7 +46,7 @@ from ludics.fleetworker.slot import (
 )
 from ludics.fleetworker.transport import UNREACHABLE, Done
 from ludics.tests import fake
-from ludics.tests.test_fleetworker_leg import stopped_caller_ends_its_reader
+from ludics.tests.test_fleetworker_leg import running_pid, stopped_caller_ends_its_reader
 
 
 class PipelineWarning(unittest.TestCase):
@@ -2130,6 +2131,114 @@ class RegistryUnread(unittest.TestCase):
 
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+
+# As polkit's agent does, the inhibitor opens the terminal itself, whatever its standard streams are, and
+# changes its mode before it asks. Without a terminal it is refused, or with STUB_GRANT runs its command.
+TTY_INHIBITOR = """#!/bin/sh
+echo $$ > "$STUB_PID"
+if (: </dev/tty) 2>/dev/null; then
+  stty -echo </dev/tty
+  echo "asked on the caller's terminal"; exit 1
+fi
+[ -n "${STUB_GRANT:-}" ] || { echo "Access denied (stub)"; exit 1; }
+while [ "$1" != -- ]; do shift; done; shift
+exec "$@"
+"""
+
+# Takes its stdin as the controlling terminal and runs a command in the terminal's foreground group
+# ("fg") or in a background one ("bg"), as an agent tool's pty does. A command the kernel stopped is
+# reported and ended rather than waited for.
+ON_TERMINAL = """
+import fcntl, os, signal, subprocess, sys, termios
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+signal.signal(signal.SIGTTOU, signal.SIG_DFL)
+child = subprocess.Popen(sys.argv[2:], process_group=0 if sys.argv[1] == "bg" else None)
+print("pid", child.pid, flush=True)
+_, status = os.waitpid(child.pid, os.WUNTRACED)
+if os.WIFSTOPPED(status):
+    print("STOPPED by", signal.Signals(os.WSTOPSIG(status)).name, file=sys.stderr, flush=True)
+    child.kill()
+    sys.exit(99)
+sys.exit(os.waitstatus_to_exitcode(status) & 255)
+"""
+
+
+class GuardUnderATerminal(unittest.TestCase):
+    """THE GUARD's helper under a caller with a controlling terminal (ludics#2140)."""
+
+    def setUp(self) -> None:
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="ludics-guard-tty."))
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.helper = os.path.join(self.dir, "helper.pid")
+        self.inhibitor = os.path.join(self.dir, "inhibitor")
+        with open(self.inhibitor, "w", encoding="utf-8") as stub:
+            stub.write(TTY_INHIBITOR)
+        os.chmod(self.inhibitor, 0o755)
+
+    def start(self, group: str, *command: str, grant: bool = False) -> subprocess.Popen[str]:
+        """`execution slot -- <command>` on a pseudo-terminal, against a registry and slots of its own."""
+        master, terminal = os.openpty()
+        self.addCleanup(os.close, master)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("FLEET_")}
+        env |= {"FLEET_ANCHOR": "local", "FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox",
+                "ISSUE_WAVE_STATE": os.path.join(self.dir, "state"), "FLEET_SLOT_STATE": os.path.join(self.dir, "slots"),
+                "FLEET_SYSTEMD_INHIBIT": self.inhibitor, "STUB_PID": self.helper, "STUB_GRANT": "1" if grant else ""}
+        shim = os.path.join(CHECKOUT, "issue-wave", "scripts", "fleet-worker.sh")
+        try:
+            run = subprocess.Popen(
+                [os.path.join(CHECKOUT, "scripts", "py"), "-c", ON_TERMINAL, group, shim, "execution", "slot", "--deadline", "60",
+                 "--", *command],
+                stdin=terminal, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
+        finally:
+            os.close(terminal)
+        self.addCleanup(run.communicate)
+        self.addCleanup(run.kill)
+        return run
+
+    def helper_pid(self) -> int:
+        with open(self.helper, encoding="utf-8") as recorded:
+            return int(recorded.read())
+
+    def assert_released(self) -> None:
+        pid, until = self.helper_pid(), time.monotonic() + 10
+        while running_pid(pid):
+            if time.monotonic() > until:
+                os.kill(pid, signal.SIGKILL)
+                self.fail("the guard's helper outlived its slot, which keeps a box awake")
+            time.sleep(0.05)
+
+    def test_a_refused_inhibitor_never_reaches_the_terminal_and_the_command_runs(self) -> None:
+        for group in ("fg", "bg"):
+            with self.subTest(group=group):
+                out, err = self.start(group, "echo", "ran").communicate(timeout=60)
+                self.assertIn("WARNING: running WITHOUT a sleep inhibitor", err)
+                self.assertIn("refused: Access denied (stub)", err)
+                self.assertEqual(out.splitlines()[1:], ["ran"])
+
+    def test_the_guard_is_released_when_the_command_ends(self) -> None:
+        run = self.start("bg", "sh", "-c", 'kill -0 "$(cat "$STUB_PID")" && echo guarded; exit 3', grant=True)
+        out, err = run.communicate(timeout=60)
+        self.assertIn("sleep:idle block inhibitor held for:", err)
+        self.assertEqual((out.splitlines()[1:], run.returncode), (["guarded"], 3))
+        self.assert_released()
+
+    def test_the_guard_is_released_when_the_slot_or_its_whole_group_is_killed(self) -> None:
+        # The helper is in neither the killed process nor the killed group: the lifetime pipe ends it.
+        for kill in (os.kill, os.killpg):
+            with self.subTest(kill=kill.__name__):
+                run = self.start("bg", "sleep", "30", grant=True)
+                assert run.stdout is not None
+                slot_pid = int(run.stdout.readline().removeprefix("pid "))
+                # Only once the guardian knows the command's group does it end that group: the slot
+                # writes the deadline's end into its holder record after telling it.
+                record, until = os.path.join(self.dir, "slots", "testbox", "slot.1"), time.monotonic() + 30
+                while (holder := read_holder(record)) is None or holder.pid != slot_pid or holder.expires is None:
+                    self.assertLess(time.monotonic(), until, "the command never started")
+                    time.sleep(0.05)
+                self.assertTrue(running_pid(self.helper_pid()))
+                kill(slot_pid, signal.SIGKILL)
+                self.assert_released()
 
 
 class ShortLane(unittest.TestCase):
