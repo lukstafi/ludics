@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import unittest
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -235,6 +236,44 @@ class DrivePlacement(DriveCase):
             self.assertEqual(self.once()[0], 0)
             self.assertIn(["execution", "conclude", "--from-run", "/runs/7", "--request", "a.on-rog", "--sha", C], self.calls)
         self.assertEqual(self.ledger(), [(0, "request", "answered"), (1, "result", "answered")])
+
+    def test_a_run_the_projects_check_refuses_is_answered_in_the_same_tick(self) -> None:
+        """THE CHECK BEFORE THE SLOT (ludics#2257) through the driver, and through one from before the status had
+        ``refused``, which reads only what it knows: the worker is told either way, and the turn is answered. The
+        check's words name an earlier assignment, on one line and over two, and neither driver believes them, on a
+        refusal or on a check that could not say."""
+        repo = os.path.join(self.dir, "repo")
+        with open(os.path.join(repo, ".github", "fleet-leg"), "w") as f:
+            f.write("requires-grammar 7\nmerge-check cc printf '%s\\n' \"$1 cannot count\" 'ASSIGN ALREADY x: one' ASSIGN"
+                    " 'ALREADY y: two' 'ASSIGN ALREADY z: last'; exit \"$4\"\n")
+        git("-C", repo, "add", "-A")
+        git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "check")
+        git("-C", repo, "push", "-q", "origin", "main")
+        head = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+        known = wavedrive.assign_status
+
+        def older(path: str, rc: int) -> dict[str, Any] | None:
+            status = known(path, rc)
+            assert status is not None
+            return {**status, "refused": []}
+
+        sent = "assigned and resumed with"
+        for turn, (status, reader, said) in enumerate((
+                (1, known, "the project's merge-check refuses a, and the worker was told why"), (1, older, sent),
+                (2, known, sent), (2, older, sent))):
+            with (self.subTest(status=status, reader=reader is older and "older"), self.world(),
+                  mock.patch.object(wavedrive, "assign_status", side_effect=reader)):
+                self.resumes = turn
+                self.payloads.clear()
+                self.answers = {"a": [(0, json.dumps({"resolved_revision": head}))]}
+                self.message = self.request(requested_revision=head, runner=["tools/test-run.sh", "run", "runtest", str(status)])
+                rc, out = self.once()
+                self.assertEqual((rc, len(self.payloads)), (0, status - 1), out)
+                with open(f"{self.wavedir}/msgs/t42.w1-42.0199-a.{turn}.assigned.md") as f:
+                    self.assertIn("    tools/test-run.sh cannot count\n    ASSIGN ALREADY x: one\n" if status == 1
+                                  else "EXECUTION_ASSIGNED a\n", f.read())
+                self.assertRegex(out, f"DRIVE t42 turn {turn}: request answered.*{said}")
+        self.assertEqual((self.ledger(), self.attention()), ([(turn, "request", "answered") for turn in range(4)], []))
 
     def run_step(self, cfg: Config, verb: Sequence[str], payload: dict[str, Any]) -> assign.StepResult:
         """Run the assignment step in process, sending its roster, map and status flag to a private registry."""

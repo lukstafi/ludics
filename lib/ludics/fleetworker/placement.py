@@ -17,7 +17,7 @@ none: a box it names that the wave does not place for the need, or that is off t
 candidate. The order is where assign starts: recorded run times rearrange it (assign.py, THE RANKING).
 
 The same regular-blob rules at the same commit apply to ``.github/fleet-leg`` (ludics#1856).
-Only its disk settings are used, read with leg.PIN's grammar. Absence means no placement
+Its disk settings and its merge-checks (mergecheck.py) are used, read with leg.PIN's grammar. Absence means no placement
 disk check. The grammar is checked even when no order file exists.
 """
 
@@ -46,6 +46,7 @@ class Order:
     problem: str = ""
     source: str = ""
     disk: leg.DiskPolicy = leg.DiskPolicy()
+    checks: dict[str, str] = field(default_factory=lambda: {})  # need -> its merge-check command
 
 
 def parse_order(text: str, source: str) -> Order:
@@ -86,7 +87,8 @@ def project_order(checkout: str, main: str) -> Order:
     text, source, problem = project_file(checkout, main, sha, PLACEMENT_FILE)
     order = Order(problem=problem, source=source) if problem else parse_order(text, source)
     config, _, problem = project_file(checkout, main, sha, ".github/fleet-leg")
-    return replace(order, disk=leg.DiskPolicy(problem=problem) if problem else leg.disk_policy(config) if config else leg.DiskPolicy())
+    return replace(order, disk=leg.DiskPolicy(problem=problem) if problem else leg.disk_policy(config) if config else leg.DiskPolicy(),
+                   checks={} if problem else leg.merge_checks(config))
 
 
 def project_file(checkout: str, main: str, sha: str, name: str) -> tuple[str, str, str]:

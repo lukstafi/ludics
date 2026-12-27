@@ -62,7 +62,8 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
   ``inputs`` on a measurement only (``registry.inputs_problem``'s list of path patterns, kept beside
   the request: registry.py's THE MEASUREMENT'S INPUTS), ``settings_only`` on a measurement only (a
   boolean, ``false`` as absent, and nothing without inputs to release), ``deadline`` on a measurement only (a whole
-  number of seconds, at most a week: THE MEASUREMENT'S DEADLINE), ``log`` (a string, ``-`` when absent), ``needs`` (THE PLACEMENT, below: one plain word, on a
+  number of seconds, at most a week: THE MEASUREMENT'S DEADLINE), ``merge_evidence`` (a boolean, ``true``
+  when absent: THE CHECK BEFORE THE SLOT), ``log`` (a string, ``-`` when absent), ``needs`` (THE PLACEMENT, below: one plain word, on a
   correctness ``runner`` block only; with it ``execution_host`` may be left out, and then ``clone``
   and ``checkout`` must be too), and, with ``runner``,
   ``clone`` (the leg's ``--checkout``) and ``leg_options`` (see THE RUNNER); beside a ``command``,
@@ -403,6 +404,23 @@ call that assigned nothing queues nothing (the caller's retry is the wait), and 
 other way, held, ALREADY or unknown leaves the whole call as it is without the flag. A queued window keeps
 no place: its mark lapses (registry.py's PENDING_TTL) unless the worker's next request renews it.
 
+THE CHECK BEFORE THE SLOT (ludics#2257). A project may declare, for a need, a check that says whether a run
+could count for a merge (mergecheck.py). Each block of the call with that need that the registry does not
+already hold, and that does not say ``"merge_evidence": false``, is put to it at its requested revision (a
+``head-of:`` branch's head now), after everything else that can hold the call and before any wake or
+reservation; again when a wake makes admission run again. The outcomes:
+  - it could count, or the check could not say (``ASSIGN NOTE``): the block is asked as before;
+  - it could not: ``ASSIGN REFUSED``, and nothing of the call is asked. The message is then
+    ``EXECUTION_REFUSED <id>...`` with the check's own words, for the worker, handed over as an assignment is
+    (stdout, ``--message``, ``--unstick``), and the call exits 0: the turn is answered. THE STATUS's
+    ``refused`` names the blocks. The message says that nothing of the turn is reserved, so where that is not
+    known (``--request`` left a block out, a halt stopped one, or the registry has a record of one, a
+    ``reserved`` one included) nothing is sent, and the refusal is action required (exit 5).
+The boundary: a call without ``--wave`` has no project file to read, and says so in an ``ASSIGN NOTE``; one
+whose file cannot be read is not checked; a runner string a shell could change (runtimes.py's
+``literal_argv``) is not put to the check, with a note; and a branch that moves between the check and its
+reservation is not checked again. A project that declares no check for the need is asked, and told, nothing.
+
 THE BOARD / RECOVERY BOUNDARY. For a selected block with an explicit checkout, a successful
 run/window, or ASSIGN ALREADY from the registry, unions the pair (execution_host, checkout) into
 the unique row whose worker matches the base, as one of its structured placements (boardstore's THE
@@ -421,13 +439,14 @@ Blocks without checkout and nonzero dispatch outcomes add nothing. Checkout is e
 never inferred from command text; this records a requested checkout, not proof a leg made it.
 
 stdout is the message, the assignments only, and a closing line asking for one ``EXECUTION_RESULT``
-line per assignment; for a native worker it is what the coordinator sends with SendMessage.
+line per assignment (or THE CHECK BEFORE THE SLOT's refusal, alone); for a native worker it is what the coordinator sends with SendMessage.
 ``--message`` and ``--status`` are under THE OUTPUT RULE (outputs.py), read against the base, the
-requests (redirected into ``-`` included) and the ``--wave`` file. ``--message <file>`` writes the same text to the file, and only when something was assigned, so a
-retry that assigns nothing never overwrites the earlier message. ``--unstick <box> <name>`` (a CLI
+requests (redirected into ``-`` included) and the ``--wave`` file. ``--message <file>`` writes the same text to the file, and only when there is
+a message, so a retry that assigns nothing never overwrites the earlier one. ``--unstick <box> <name>`` (a CLI
 worker; it requires ``--message``) then runs ``fleet-worker.sh unstick <box> <name> --message <file>``
-once, only when something was assigned and the lease was not lost; a failed unstick leaves the
-records dispatched and is said with the command that resends the file (exit 4): never assign again.
+once, only when there is a message and the lease was not lost; a failed unstick leaves the records
+dispatched (after a refusal there are none) and is said with the command that resends the file (exit 4):
+never assign again. A refusal that was delivered answers the turn: nothing of it waits for a retry.
 
 THE CLI WORKER'S RESUME (ludics#1696). A base whose ``transport`` is ``cli`` names a detached CLI
 worker, which no message reaches but an ``unstick``, so such a call without ``--unstick`` is usage
@@ -467,6 +486,8 @@ of this call and no line of its stderr, where the steps' relayed lines sit besid
               its first such answer. ``facts`` is one line naming the measurement
 
   queued      THE QUEUE's request ids, absent otherwise: the message told the worker to send them again
+  refused     THE CHECK BEFORE THE SLOT's request ids, absent otherwise: the message is their refusal, and
+              nothing was assigned
 
 A running driver can be older than this file (ludics#2032): it ignores a field it does not know, and still
 checks the ones above, so a new fact gets a new field and none of these changes its meaning or its values.
@@ -488,7 +509,8 @@ exit status of the gated calls, never their words. The file is replaced whole (a
 renamed over it); one that cannot be written is a ``ASSIGN STATUS NOTE`` line, and the exit is
 unchanged.
 
-Exit: 0 every selected request ASSIGNED or ALREADY (and the unstick, if asked, landed); 1 one or
+Exit: 0 every selected request ASSIGNED or ALREADY, or the whole call answered by THE CHECK BEFORE THE
+SLOT's refusal (and the unstick, if asked, landed); 1 one or
 more REFUSED, ASLEEP or BOARD NOTE failures that can be retried (a block no box took among them),
 none UNKNOWN; 2 usage, nothing asked;
 4 one or more UNKNOWN, a registry that could not be read first, or an unstick that did not land;
@@ -515,7 +537,7 @@ from datetime import datetime
 from typing import Any, assert_never, cast
 
 from ludics import cli, proc
-from ludics.fleetworker import batchlog, cotenants, execution, inputs, leg, placement, revision as revisions, runtimes, slot, sshlog
+from ludics.fleetworker import batchlog, cotenants, execution, inputs, leg, mergecheck, placement, revision as revisions, runtimes, slot, sshlog
 from ludics.fleetworker.board import record_placement
 from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_cpu_on_tokens, box_gpu_tokens, in_roster
 from ludics.fleetworker.handoff import REQUEST_CLOSE as CLOSE, REQUEST_OPEN as OPEN  # THE HANDOFF GRAMMAR's request block
@@ -543,7 +565,7 @@ BASE_WORDS = ("purpose", "note")  # the coordinator's words, in no request: the 
 BASE_FIELDS = frozenset((*BASE_REQUIRED, "issue", *BASE_WORDS, *BASE_TRIAGE, *BASE_OWNER))
 BLOCK_REQUIRED = ("request_id", "execution_host", "kind", "requested_revision", "purpose")
 BLOCK_FIELDS = frozenset((*BLOCK_REQUIRED, "checkout", "command", "runner", "clone", "leg_options", "log", "inputs", "needs",
-                          "deadline", "settings_only"))
+                          "deadline", "settings_only", "merge_evidence"))
 MEASUREMENT_DEADLINE = 3600  # THE MEASUREMENT'S DEADLINE's default: the hour a bare --wait-window gives an unbounded one
 OBJECT_ID = re.compile(r"[0-9a-f]{40}")
 HEAD_OF = "head-of:"
@@ -889,6 +911,8 @@ def block_problem(block: Any) -> str | None:
             return "settings_only is a measurement's (its inputs are released when it concludes): a correctness block holds none"
         if not isinstance(fields["settings_only"], bool):
             return "settings_only must be true or false"
+    if not isinstance(fields.get("merge_evidence", True), bool):
+        return "merge_evidence must be true or false"
     if "deadline" in fields:
         if fields["kind"] != "measurement":
             return "deadline is a measurement's, its window's budget: a correctness batch is bounded by its own --deadline"
@@ -1386,6 +1410,7 @@ class Status:
     alternates: bool = False
     windows: list[dict[str, Any]] = field(default_factory=lambda: list[dict[str, Any]]())
     queued: list[str] = field(default_factory=lambda: list[str]())
+    refused: list[str] = field(default_factory=lambda: list[str]())
 
     def lost(self, where: str) -> None:
         self.lease_lost = self.lease_lost or where
@@ -1396,7 +1421,8 @@ def write_status(path: str, rc: int, status: Status) -> None:
     text = json.dumps({"exit": rc, "unstick": status.unstick, "tally": status.tally, "lease_lost": status.lease_lost,
                        "asleep": status.asleep, **({"alternates": True} if status.alternates else {}),
                        **({"windows": status.windows} if status.windows else {}),
-                       **({"queued": status.queued} if status.queued else {})},
+                       **({"queued": status.queued} if status.queued else {}),
+                       **({"refused": status.refused} if status.refused else {})},
                       ensure_ascii=False) + "\n"
     staged = ""
     try:
@@ -1473,6 +1499,42 @@ def input_check(block: dict[str, Any], facts: Facts | None,
     if isinstance(result, inputs.Uncompared):
         return inputs.Uncompared(f"measured {measured}, {execution.shown(facts.main)} {tip}: {result.why}")
     return result
+
+
+def merge_check(cfg: Config, block: dict[str, Any], repository: str, facts: Facts | None,
+                left: Callable[[], float]) -> mergecheck.Refused | mergecheck.Unsaid | None:
+    """THE CHECK BEFORE THE SLOT (the header) of one block: None where it could count, or nothing is asked."""
+    if "needs" not in block or not block.get("merge_evidence", True):
+        return None
+    if facts is None:
+        return mergecheck.Unsaid("no --wave, so the project's file is not read")
+    if (command := facts.order.checks.get(block["needs"])) is None:
+        return None
+    if (argv := runtimes.literal_argv(block)) is None:
+        return mergecheck.Unsaid("a shell could change its runner's words: give runner as an array")
+    sha: str | tuple[str, int] = block["requested_revision"]
+    try:
+        if branch := revisions.head_of(block):
+            sha = revisions.branch_head(repository, branch, min(left(), execution.gh_timeout(cfg)))
+    except TimeoutError as exc:
+        return mergecheck.Unsaid(str(exc))
+    return mergecheck.ask(facts.checkout, sha, command, argv, left) if isinstance(sha, str) else mergecheck.Unsaid(one_line(sha[0]))
+
+
+def quoted(text: str) -> str:
+    """A check's words for a line of stderr. ``wave drive`` looks for ``ASSIGN ALREADY <id>:`` anywhere in that stream,
+    and one already running is not changed by a fix here, so no ``ASSIGN`` of the check's own is left as it was."""
+    return text.replace("ASSIGN ", "\\u0041SSIGN ")
+
+
+def refusal_text(refusals: list[tuple[dict[str, Any], list[str]]]) -> str:
+    """The worker's message of THE CHECK BEFORE THE SLOT. The check's lines are indented, so none reads as a marker."""
+    texts = ["\n".join((f"EXECUTION_REFUSED {block['request_id']}: the project's own check says this run could not count for a"
+                        f" merge (merge-check {block['needs']} in .github/fleet-leg, at {block['requested_revision']}):",
+                        *(f"    {line}" for line in said))) for block, said in refusals]
+    return "\n\n".join((*texts, "Nothing is reserved, for any request of this turn. Send every one of its blocks again, with a runner"
+                                 " the check accepts. To run one as it is, knowing that it is no merge evidence, add"
+                                 ' "merge_evidence": false to its block.'))
 
 
 def wave_branches(directory: str) -> set[str] | str:
@@ -2100,6 +2162,39 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
             aside(f"ASSIGN UNKNOWN: the registry on {cfg.anchor} could not be read; nothing asked")
         return records
 
+    def hand_over(message: str, standing: str) -> int:
+        """The message printed, written to ``--message`` and sent by ``--unstick``: 0, or 4 where that did not land.
+        ``standing`` is what the call left in the registry, for the line on a failed unstick."""
+        cli.say(message)
+        sys.stdout.flush()
+        if parsed.message:
+            try:
+                with open(parsed.message, "w", encoding="utf-8") as f:
+                    f.write(message + "\n")
+            except OSError as exc:
+                status.unstick = "not-asked" if parsed.unstick is None else "message-unwritten"
+                err(f"ASSIGN UNKNOWN: the message could not be written to {execution.shown(parsed.message)}"
+                    f" ({exc.strerror}); it is the text above")
+                return 4
+        if parsed.unstick is not None and status.lease_lost:
+            status.unstick = "lease-lost"
+            err(f"ASSIGN UNSTICK SKIPPED: the lease was lost ({status.lease_lost}); the assignments above are"
+                f" dispatched and kept in {execution.shown(parsed.message)} for the lease's holder")
+        elif parsed.unstick is not None:
+            box, name = parsed.unstick
+            # A failed relay can leave the worker resumed with no observed result.
+            status.unstick = "failed"
+            sent = tell(cfg, box, name, parsed.message)
+            status.unstick, status.tally = ("landed" if sent.rc == 0 else "failed"), said_lines(sent.out)
+            if sent.rc == LEASE_LOST_STATUS:
+                status.lost(f"the unstick of {box}/{name}")
+            if sent.rc != 0:
+                err(f"ASSIGN UNSTICK FAILED {box}/{name}: {standing}; once the worker's state is"
+                    f" known, resend with: fleet-worker.sh unstick {shlex.quote(box)} {shlex.quote(name)} --message"
+                    f" {execution.shown(parsed.message)} -- never assign again")
+                return 4
+        return 0
+
     records = read_records()
     if records is None:
         return finish(4)
@@ -2281,14 +2376,40 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                 refused.append(f"{shown_id}: {why}")
         return refused
 
-    def held_call(listed: list[dict[str, Any]]) -> list[str]:
-        """What holds the whole call for the coordinator, judged before anything is asked or woken."""
-        pending = measurements(listed)
-        return misnamed(listed) + unplaceable(listed) + in_clone(listed) + too_long(listed, pending) + check_inputs(pending)
+    def uncounted(listed: list[dict[str, Any]]) -> list[tuple[dict[str, Any], list[str]]]:
+        """THE CHECK BEFORE THE SLOT over the blocks this call would ask: each refused one, said, with the check's words."""
+        refused: list[tuple[dict[str, Any], list[str]]] = []
+        left = mergecheck.Budget().left
+        for block in asking:
+            if not would_ask(listed, block, base_fields):
+                continue
+            shown_id = one_line(execution.shown(block["request_id"]))
+            match merge_check(cfg, block, base_fields["repository"], facts, left):
+                case mergecheck.Unsaid(why=why):
+                    err(f"ASSIGN NOTE {shown_id}: whether it could count for a merge is not known ({quoted(why)}); asked as before")
+                case mergecheck.Refused(said=said):
+                    err(f"ASSIGN REFUSED {shown_id}: the project's merge-check refuses it: {quoted(' '.join(said))[:400]}; nothing asked")
+                    refused.append((block, said))
+                case None:
+                    pass
+        return refused
 
-    held_back = held_call(records)
-    if held_back:
-        return finish(ASSIGN_ACTION_REQUIRED, ACTION_REQUIRED_LINE + "; ".join(stopped + held_back))
+    def held_call(listed: list[dict[str, Any]]) -> int | None:
+        """What holds the whole call, judged before anything is asked or woken: its exit, or None."""
+        pending = measurements(listed)
+        held = misnamed(listed) + unplaceable(listed) + in_clone(listed) + too_long(listed, pending) + check_inputs(pending)
+        if not held and (refused := uncounted(listed)):
+            # The message speaks for the whole turn, so the call must cover it, and the registry hold none of it.
+            if not stopped and selected == blocks and not any(
+                    answering(listed, i) or execution.record_of(listed, i) for i in ids):
+                status.refused = [block["request_id"] for block, _ in refused]
+                return finish(hand_over(refusal_text(refused), "nothing is reserved"))
+            held = [f"{one_line(execution.shown(block['request_id']))}: the project's merge-check refuses it: {quoted(' '.join(said))[:400]}"
+                    " (its worker is not told: this call does not answer the whole turn)" for block, said in refused]
+        return finish(ASSIGN_ACTION_REQUIRED, ACTION_REQUIRED_LINE + "; ".join(stopped + held)) if held else None
+
+    if (ended := held_call(records)) is not None:
+        return ended
     disk = facts.order.disk if facts else leg.DiskPolicy()
     site = leg.min_free_gib(cfg) if disk.writes else ""
     for block in asking:
@@ -2341,9 +2462,8 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
             # THE PLACEMENT after a wake: the listing changed under the first checks, so they run again, and this
             # call places nothing (each named block keeps its box; a box-less one waits for the next call).
             refreshed = True
-            held_back = held_call(records)
-            if held_back:
-                return finish(ASSIGN_ACTION_REQUIRED, ACTION_REQUIRED_LINE + "; ".join(stopped + held_back))
+            if (ended := held_call(records)) is not None:
+                return ended
             # The second probe's observation stands, but only its "up" clears a host the first probe found
             # asleep: an unprobed one is not known to answer; and a host whose wake failed is held all the same.
             for box in woke:
@@ -2371,35 +2491,8 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                 turn.texts.append(f"EXECUTION_QUEUED {' '.join(status.queued)}: no slot or window is free for {'them' if len(status.queued) > 1 else 'it'}"
                                   " yet, and nothing is reserved. Once those results are answered, send"
                                   f" {'these blocks' if len(status.queued) > 1 else 'this block'} again, unchanged, as a new request.")
-            message = "\n\n".join(turn.texts)
-            cli.say(message)
-            sys.stdout.flush()
-            if parsed.message:
-                try:
-                    with open(parsed.message, "w", encoding="utf-8") as f:
-                        f.write(message + "\n")
-                except OSError as exc:
-                    status.unstick = "not-asked" if parsed.unstick is None else "message-unwritten"
-                    err(f"ASSIGN UNKNOWN: the message could not be written to {execution.shown(parsed.message)}"
-                        f" ({exc.strerror}); it is the text above")
-                    return finish(4)
-            if parsed.unstick is not None and status.lease_lost:
-                status.unstick = "lease-lost"
-                err(f"ASSIGN UNSTICK SKIPPED: the lease was lost ({status.lease_lost}); the assignments above are"
-                    f" dispatched and kept in {execution.shown(parsed.message)} for the lease's holder")
-            elif parsed.unstick is not None:
-                box, name = parsed.unstick
-                # A failed relay can leave the worker resumed with no observed result.
-                status.unstick = "failed"
-                sent = tell(cfg, box, name, parsed.message)
-                status.unstick, status.tally = ("landed" if sent.rc == 0 else "failed"), said_lines(sent.out)
-                if sent.rc == LEASE_LOST_STATUS:
-                    status.lost(f"the unstick of {box}/{name}")
-                if sent.rc != 0:
-                    err(f"ASSIGN UNSTICK FAILED {box}/{name}: the assignments are dispatched; once the worker's state is"
-                        f" known, resend with: fleet-worker.sh unstick {shlex.quote(box)} {shlex.quote(name)} --message"
-                        f" {execution.shown(parsed.message)} -- never assign again")
-                    return finish(4)
+            if rc := hand_over("\n\n".join(turn.texts), "the assignments are dispatched"):
+                return finish(rc)
         elif parsed.unstick is not None:
             err("ASSIGN UNSTICK SKIPPED: nothing was assigned")
         summary = ACTION_REQUIRED_LINE + "; ".join(turn.action_required) if (
