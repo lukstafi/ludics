@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[3]
 PR_REVIEW = {"pr-review", "pr-review-2", "pr-review-merge", "pr-review-hostile", "pr-review-crlf"}
 FLEET = {"fleet-worker", "fleet-helpers"}
 UNITS = {"python", "python-unit"}
-READ = {"python-unit"}  # what a Markdown file that a unit module reads runs: pyright reads none
+READ = {"python-unit"}  # of the package jobs, what a file runs that pyright does not read
 REST = {"cleanup", "wake-lab", "windows-driver"}
 EVERY = PR_REVIEW | FLEET | UNITS | REST
 
@@ -62,7 +62,7 @@ class Live(unittest.TestCase):
             # The issue's own case (#879), and #1131's.
             ("lib/ludics/postmergecleanup/transaction.py", {"cleanup"} | UNITS),
             ("lib/ludics/postmergecleanup/cleanup.py", {"cleanup"} | UNITS),
-            ("ship-pr/scripts/test-post-merge-cleanup.sh", {"cleanup"} | UNITS),
+            ("ship-pr/scripts/test-post-merge-cleanup.sh", {"cleanup"} | READ),
             ("lib/ludics/prreview/gate.py", PR_REVIEW | {"fleet-worker"} | UNITS),  # prs imports it, by mergebuild.py
             ("lib/ludics/prreview/images.py", PR_REVIEW | {"fleet-worker"} | UNITS),
             ("lib/ludics/prreview/checkruns.py", PR_REVIEW | FLEET | UNITS),  # every fleet verb, at start-up
@@ -72,26 +72,27 @@ class Live(unittest.TestCase):
             ("lib/ludics/fs.py", PR_REVIEW - {"pr-review-2"} | FLEET | UNITS),
             ("lib/ludics/owed.py", UNITS),
             ("lib/ludics/tests/wave_harness.py", UNITS),
-            ("issue-wave/scripts/test-windows-driver.ps1", {"windows-driver"} | UNITS),
+            ("issue-wave/scripts/test-windows-driver.ps1", {"windows-driver"} | READ),
             ("issue-wave/templates/shared/landing.md", {"fleet-worker"} | READ),
             ("README.md", {"fleet-worker"} | READ),
-            ("ship-pr/scripts/pr-review.sh", PR_REVIEW | UNITS),
-            ("ship-pr/scripts/pr-review-api-contract.sh", {"pr-review-2", "pr-review-hostile"} | UNITS),
-            (".github/workflows/macos-weekly.yml", {"pr-review-2", "pr-review-hostile", "fleet-worker"} | UNITS),
-            ("ship-pr/scripts/run-pr-review-hostile.sh", {"pr-review-hostile"} | UNITS),
-            ("ship-pr/scripts/post-merge-cleanup.sh", {"cleanup"} | UNITS),
-            ("issue-wave/scripts/bg-run.sh", FLEET | UNITS),
-            ("scripts/install-linux.sh", {"wake-lab"} | UNITS),
-            ("scripts/run-bash32.sh", UNITS),
-            (".github/workflows/suite-map-weekly.yml", UNITS),
-            ("scripts/py", EVERY - {"wake-lab", "windows-driver"}),
-            ("scripts/run-python-tests.py", UNITS),
-            ("scripts/check-scratch-dirs.sh", UNITS),  # its suite runs in the lint job, which none skips
-            ("scripts/check-silent-setup.sh", {"fleet-worker"} | UNITS),
-            ("scripts/check-mac-addresses.sh", UNITS),
-            ("scripts/wake-lab.sh", {"wake-lab", "fleet-helpers"} | UNITS),
-            ("scripts/wake-lab-wsl.sh", {"wake-lab"} | UNITS),
-            ("scripts/wake-lab-idle.sh", {"wake-lab"} | UNITS),
+            ("ship-pr/scripts/pr-review.sh", PR_REVIEW | READ),
+            ("ship-pr/scripts/pr-review-api-contract.sh", {"pr-review-2", "pr-review-hostile"} | READ),
+            (".github/workflows/macos-weekly.yml", {"pr-review-2", "pr-review-hostile", "fleet-worker"} | READ),
+            ("ship-pr/scripts/run-pr-review-hostile.sh", {"pr-review-hostile"} | READ),
+            ("ship-pr/scripts/post-merge-cleanup.sh", {"cleanup"} | READ),
+            ("issue-wave/scripts/bg-run.sh", FLEET | READ),
+            ("scripts/install-linux.sh", {"wake-lab"} | READ),
+            ("scripts/run-bash32.sh", READ),
+            (".github/workflows/suite-map-weekly.yml", READ),
+            ("scripts/py", EVERY - {"python", "wake-lab", "windows-driver"}),
+            ("scripts/run-python-tests.py", READ),
+            ("pyrightconfig.json", UNITS),
+            ("scripts/check-scratch-dirs.sh", READ),  # its suite runs in the lint job, which none skips
+            ("scripts/check-silent-setup.sh", {"fleet-worker"} | READ),
+            ("scripts/check-mac-addresses.sh", READ),
+            ("scripts/wake-lab.sh", {"wake-lab", "fleet-helpers"} | READ),
+            ("scripts/wake-lab-wsl.sh", {"wake-lab"} | READ),
+            ("scripts/wake-lab-idle.sh", {"wake-lab"} | READ),
             (".github/wave-brief.md", READ),
             # Markdown that a unit module compares with code (#2110), and Markdown that none does.
             ("issue-planning/SKILL.md", READ),

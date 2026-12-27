@@ -321,7 +321,7 @@ over a rebase or added commits alike, as the wave brief's *Which green counts* s
 (`issue-wave/templates/shared/landing.md`; the review checkpoint applies the same rule). So either
 edit also voids the green of every other run the PR owes that reads the edited file.
 Add `--carry SHA`, the commit of an earlier green, to have `owed` say so of each owed run and print
-the commands of the void ones alone.
+the commands of the void ones alone. It judges commits, so commit first: it refuses uncommitted changes.
 
 From the checkout root, `scripts/py -m ludics.owed --base origin/main` prints the union for
 the committed diff from the merge base to HEAD. Add `--head REF` to inspect another tip against
@@ -336,8 +336,9 @@ next. The unit modules are one `run-python-tests.py --modules` command. The suit
 last, as one `scripts/run-bash32.sh --jobs` command that runs them side by side (#217), after the
 launcher's own commands, each made to fit a slot: a pair of shards of a whole run, or as many selected
 sections as fit by the times in `test-fleet-worker.sh`'s `--jobs` table (#2181). A section missing
-from that table has a command of its own. An edit to Python comments alone
-owes only the runs that may read the file as text. The notes name uncovered paths for a person to
+from that table has a command of its own. An edit to comments alone, of a Python file, `scripts/py` or a shell suite,
+owes only the runs that may read the file as text. For `scripts/py` those are the ones that `RUN_ONLY` in `owed.py` does not
+list; add a shell file there once its suites have been read. The notes name uncovered paths for a person to
 assess, where two versions of a module that has parts first differ outside them, and uncommitted
 changes, which are not read. See `owed.py` for the exact boundaries.
 `scripts/py -m ludics.bash5 <pr>` joins that list with the jobs that ran it at the PR's head and prints
@@ -349,7 +350,8 @@ CI reads the same map: `cijobs.py` names the jobs of `skill-scripts.yml` a pull 
 functions they call, and names each line that misses a job (#2036). It runs weekly, in
 `.github/workflows/suite-map-weekly.yml`; what it does not see is in its header.
 It also prints each suite and launcher section that a line leaves out though it reaches the module
-(#2103), and its exit status does not count those.
+(#2103), and its exit status does not count those. After an ordinary edit, a new test say, trace that
+suite alone, by its path: `run OUT --only <suite>`, then `judge OUT --only <suite>`. A unit module takes seconds.
 So give a module the suites of every job that runs its code, not only of its own command:
 `merge` loads the fleet configuration, and `prs` reads a merge build's lock. Give it each launcher
 section that reaches it, but for what the suite's setup reaches in nearly every one:
@@ -526,6 +528,11 @@ scripts/py
     scripts/test-preflight.sh
     scripts/test-python-shards.py
     scripts/test-run-against-base.sh
+    lib/ludics/tests/test_fleetworker_workers.py
+    lib/ludics/tests/test_suitetrace.py
+
+pyrightconfig.json
+    lib/ludics/tests/test_owed.py
 
 README.md
     issue-wave/scripts/test-fleet-worker.sh "the real checkout"
@@ -756,6 +763,7 @@ cli.py proc.py
     lib/ludics/tests/test_prreview_watch.py
     lib/ludics/tests/test_prreview_writers.py
     lib/ludics/tests/test_suitetrace.py
+    lib/ludics/tests/test_worktreeadd.py
 
 fs.py
     ship-pr/scripts/test-pr-review-base-verdict.sh
@@ -799,7 +807,7 @@ planclaim.py
     lib/ludics/tests/test_planclaim.py
 
 worktreeadd.py
-    issue-wave/scripts/test-fleet-worker.sh "launch / attach" "execution leg" tip-run sibling-scan "wave kit"
+    issue-wave/scripts/test-fleet-worker.sh "launch / attach" "execution leg" tip-run sibling-scan "wave kit" "base gate" "codex workers" "execution assign" "conclude --standing-handback" "failure verdicts" "gemini workers" halt "preflight (tmux server" unstick usage
     issue-wave/scripts/test-cache-misses.py
     ship-pr/scripts/test-post-merge-cleanup.sh
     lib/ludics/tests/test_worktreeadd.py
@@ -1710,6 +1718,7 @@ fleetworker/assign.py fleetworker/placement.py
     lib/ludics/tests/test_fleetworker_assign.py
     lib/ludics/tests/test_fleetworker_board.py
     lib/ludics/tests/test_fleetworker_runtimes.py
+    lib/ludics/tests/test_fleetworker_transport.py
     lib/ludics/tests/test_fleetworker_wave_drive.py
     lib/ludics/tests/test_fleetworker_wave_queue.py
     lib/ludics/tests/test_fleetworker_wave_review.py

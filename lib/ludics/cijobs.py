@@ -21,9 +21,10 @@ UNDECIDED, which skips nothing at all, whatever else the diff holds:
   of the lines ``ludics.owed`` selects for the change, parts included, and the package jobs;
 - a file the suite map names outside its modules (``FILES`` in checkprompts/suitemap.py): the jobs
   that run a suite of its line, and the package jobs, whose unit modules may read any of them. A
-  Markdown file that a unit module reads is one (#2110), and that one, like a Markdown template, runs
-  the unit shards without the type check, which reads no Markdown;
+  Markdown file that a unit module reads is one (#2110);
 - any other Markdown file: none (the ``prompts`` job, never skipped, reads those).
+Of the package jobs, ``python`` runs pyright and nothing else, so a path in one of these lines runs it only
+when ``owed.INPUTS`` says that pyright reads the path: a file below lib/ that is no Markdown, say, and no script.
 An empty diff is undecided too. A deleted or renamed-away module or suite is on no list, so it is
 undecided. The map is its author's reading of the call paths, and a job skipped on a line that is
 too short goes red only on main, where every job runs. test_cijobs.py holds one floor under it: a
@@ -33,8 +34,7 @@ there spells in literal arguments from the checkout's root runs the package jobs
 other way is not seen.
 
 What a job runs is read from the workflow's own text, not from a table here: the suite paths on the
-job's lines that are not comments, and for owed.HOSTILE_RUNNER every suite it repeats. PACKAGE_JOBS
-run for every decided path that is no Markdown file. Refused (exit 2): a job that reads the
+job's lines that are not comments, and for owed.HOSTILE_RUNNER every suite it repeats. Refused (exit 2): a job that reads the
 classification in any other form, a skippable job that names no suite and is no package job, and an
 unreadable map, workflow or suite. The step then fails and writes no output, so every job runs, and the
 red ``changes`` check says why.
@@ -54,7 +54,7 @@ from ludics.prreview.core import shell_quote
 
 USAGE = "usage: scripts/py -m ludics.cijobs (--base REF [--head REF] | --paths PATH ...) [--output FILE]"
 PACKAGE_JOBS = frozenset(("python", "python-unit"))
-MARKDOWN_JOBS = PACKAGE_JOBS - {"python"}
+PYRIGHT_JOB = "python"
 EVERY = (SKILL_SCRIPTS, owed.PREFLIGHT)
 JOB = re.compile(r"  ([A-Za-z0-9_-]+):")
 NEEDS = re.compile(r"    needs:.*\bchanges\b")
@@ -133,6 +133,10 @@ def read_jobs(tree: Tree) -> Jobs:
     return Jobs(suites, texts)
 
 
+def package_jobs(path: str) -> frozenset[str]:
+    return PACKAGE_JOBS if owed.reads(owed.PYRIGHT, "", path) else PACKAGE_JOBS - {PYRIGHT_JOB}
+
+
 def reached(change: owed.Change, diff: list[owed.Change], tree: Tree, mapping: sm.SuiteMap,
             jobs: Jobs) -> frozenset[str] | None:
     """The skippable jobs this path reaches, or None when that is undecided."""
@@ -142,10 +146,10 @@ def reached(change: owed.Change, diff: list[owed.Change], tree: Tree, mapping: s
     if path in EVERY:
         return None
     if path.startswith(owed.UNITS) and path.endswith(".py"):
-        return PACKAGE_JOBS
+        return package_jobs(path)
     if path in known:
         name = path.rsplit("/", 1)[-1]
-        return PACKAGE_JOBS | jobs.running({path} | {s for s, text in jobs.texts.items() if name in text})
+        return package_jobs(path) | jobs.running({path} | {s for s, text in jobs.texts.items() if name in text})
     keys: list[str] = []
     if path.startswith(sm.TEMPLATES) and sm.TEMPLATES in mapping:
         keys = [sm.TEMPLATES]
@@ -154,8 +158,7 @@ def reached(change: owed.Change, diff: list[owed.Change], tree: Tree, mapping: s
     elif module != path and module in mapping:
         keys = owed.module_keys(change, module, mapping, diff)
     if keys:
-        package = MARKDOWN_JOBS if path.endswith(".md") else PACKAGE_JOBS
-        return package | jobs.running({run[0] for key in keys for run in mapping[key]})
+        return package_jobs(path) | jobs.running({run[0] for key in keys for run in mapping[key]})
     return frozenset() if path.endswith(".md") else None
 
 
