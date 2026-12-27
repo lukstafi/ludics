@@ -2458,10 +2458,21 @@ esac"""
         self.assertRegex(err, r"ASSIGN NOTE b: .*\(the 1 s for this call's checks ran out\)")
 
     def test_a_call_the_message_would_not_answer_whole_goes_to_the_coordinator(self) -> None:
-        done = {"request_id": "b", "state": "running", "request": {**BASE, **owed("b"), "worker": WORKER}, "checkout": owed("b")["checkout"]}
-        rc, out, err = self.place(self.ran("@x/slow"), owed("b"), records=[done])
-        self.assertEqual((rc, out, self.calls, self.unsticks), (ASSIGN_ACTION_REQUIRED, "", [], []), err)
-        self.assertRegex(err.splitlines()[-1], "^ASSIGN ACTION REQUIRED a: the project's merge-check refuses it: .*check: use runtest")
+        """Its message says that nothing of the turn is reserved: a sibling already dispatched, the refused request
+        itself still ``reserved``, or a block that --request leaves out, makes that untrue or unknown."""
+        def held(request: dict[str, Any], state: str) -> dict[str, Any]:
+            return {"request_id": request["request_id"], "state": state, "request": {**BASE, **request, "worker": WORKER},
+                    "checkout": request["checkout"]}
+
+        run, sibling = self.ran("@x/slow"), owed("b")
+        cases: dict[str, tuple[list[dict[str, Any]], list[str]]] = {
+            "a dispatched sibling": ([held(sibling, "running")], []), "its own reservation": ([held(run, "reserved")], []),
+            "a block left out": ([], ["--request", "a"])}
+        for case, (records, extra) in cases.items():
+            with self.subTest(case=case):
+                rc, out, err = self.place(run, sibling, records=records, extra=extra)
+                self.assertEqual((rc, out, self.calls, self.unsticks), (ASSIGN_ACTION_REQUIRED, "", [], []), err)
+                self.assertRegex(err.splitlines()[-1], "^ASSIGN ACTION REQUIRED a: the project's merge-check refuses it: .*check: use runtest")
 
     def test_a_request_the_registry_holds_is_not_checked(self) -> None:
         held = {"request_id": "a", "state": "running", "request": {**BASE, **self.ran("@x/slow"), "worker": WORKER}, "checkout": owed()["checkout"]}

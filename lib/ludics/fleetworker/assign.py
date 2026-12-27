@@ -413,9 +413,9 @@ reservation; again when a wake makes admission run again. The outcomes:
   - it could not: ``ASSIGN REFUSED``, and nothing of the call is asked. The message is then
     ``EXECUTION_REFUSED <id>...`` with the check's own words, for the worker, handed over as an assignment is
     (stdout, ``--message``, ``--unstick``), and the call exits 0: the turn is answered. THE STATUS's
-    ``refused`` names the blocks. Where a halt stopped another block of the call, or the registry holds or
-    refuses one, that message would not be the whole answer: nothing is sent, and the refusal is action
-    required (exit 5).
+    ``refused`` names the blocks. The message says that nothing of the turn is reserved, so where that is not
+    known (``--request`` left a block out, a halt stopped one, or the registry has a record of one, a
+    ``reserved`` one included) nothing is sent, and the refusal is action required (exit 5).
 The boundary: a call without ``--wave`` has no project file to read, and says so in an ``ASSIGN NOTE``; one
 whose file cannot be read is not checked; a runner string a shell could change (runtimes.py's
 ``literal_argv``) is not put to the check, with a note; and a branch that moves between the check and its
@@ -2392,11 +2392,13 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
         pending = measurements(listed)
         held = misnamed(listed) + unplaceable(listed) + in_clone(listed) + too_long(listed, pending) + check_inputs(pending)
         if not held and (refused := uncounted(listed)):
-            if not stopped and all(would_ask(listed, block, base_fields) for block in selected):
+            # The message speaks for the whole turn, so the call must cover it, and the registry hold none of it.
+            if not stopped and selected == blocks and not any(
+                    answering(listed, i) or execution.record_of(listed, i) for i in ids):
                 status.refused = [block["request_id"] for block, _ in refused]
                 return finish(hand_over(refusal_text(refused), "nothing is reserved"))
             held = [f"{one_line(execution.shown(block['request_id']))}: the project's merge-check refuses it: {' '.join(said)[:400]}"
-                    f" (its worker is not told: this call also has blocks a halt or the registry answers)" for block, said in refused]
+                    " (its worker is not told: this call does not answer the whole turn)" for block, said in refused]
         return finish(ASSIGN_ACTION_REQUIRED, ACTION_REQUIRED_LINE + "; ".join(stopped + held)) if held else None
 
     if (ended := held_call(records)) is not None:
