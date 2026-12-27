@@ -1,7 +1,7 @@
 """Find the suite-map lines that miss a CI job, by running the suites and recording what runs (#2036).
 
-    scripts/py -m ludics.suitetrace run OUT [--row I/N] [--jobs K]
-    scripts/py -m ludics.suitetrace judge OUT
+    scripts/py -m ludics.suitetrace run OUT [--row I/N | --only SUITE] [--jobs K]
+    scripts/py -m ludics.suitetrace judge OUT [--only SUITE]
 
 cijobs.py skips a job of skill-scripts.yml on a pull request when no line of the suite map
 (lib/ludics/README.md) sends the changed module there, so a line that is too short hides a broken
@@ -67,6 +67,16 @@ THE READS. ``owed --carry`` lets a green stand by ``owed.INPUTS`` and ``owed.SEC
 line names each file a run read that would not void its green: the table has no entry for it, and no line of
 the map sends the file to the run. It changes no exit status either.
 
+ONE RUN. SUITE is a suite's path, for all its runs, or one run as the report spells it, in one argument: the path
+and the whole name of a section, in shell words. Any other name is refused (exit 2). ``judge OUT --only SUITE`` asks for those traces
+alone and prints what they show without the rest: the missing jobs, the files that are no input, and the
+LEFT OUT lines but for what depends on how many runs reach a name. Of a unit module those are the lines whose
+module it imports, and of a section on its own none. A MAYBE LEFT OUT line has the other lines of the map
+that the run reaches and that leave it out. The exit status is of those traces. So for a unit module you changed, say:
+
+    scripts/py -m ludics.suitetrace run OUT --only lib/ludics/tests/test_cijobs.py
+    scripts/py -m ludics.suitetrace judge OUT --only lib/ludics/tests/test_cijobs.py
+
 THE VERDICT. ``judge`` exits 0 only when every suite was traced, each ended 0, and no line misses a
 job; 1 when a line does; 2 when a trace is missing, unreadable, of a suite that failed, or of a commit
 whose files outside Markdown are not this checkout's, since what a suite would have run is unknown. ``run`` exits 1 when a suite failed. Before each suite it runs PROBE in the
@@ -87,6 +97,7 @@ import ast
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -106,7 +117,7 @@ from ludics.checkprompts.bytes_view import lat, u
 from ludics.checkprompts.tree import Report, Tree
 from ludics.shellquote import shell_quote
 
-USAGE = "usage: scripts/py -m ludics.suitetrace (run OUT [--row I/N] [--jobs K] | judge OUT)"
+USAGE = "usage: scripts/py -m ludics.suitetrace (run OUT [--row I/N | --only SUITE] [--jobs K] | judge OUT [--only SUITE])"
 KNOB = re.compile(r"(?:.*_)?TEST_.*")  # as SHIP_PR_TEST_CASES, TEST_FLEET_WORKER_WATCH
 CUTS = "FLEET_WORKER_TEST_CUTS"  # the launcher's own cut list, which selects a section by its exact name
 SHARE = re.compile(r"Shared setup is what at least ([1-9][0-9]*)/([1-9][0-9]*) of a suite's sections reach\.")
@@ -221,6 +232,18 @@ def items(tree: Tree, jobs: cijobs.Jobs) -> list[Item]:
             cli.exit_with(2, f"cannot read the sections of {shown(suite)}: {names}")
         found += [Item(suite, name, i, tuple(names)) for i, name in enumerate(names)] if names else [Item(suite)]
     return found
+
+
+def named(found: list[Item], name: str) -> list[Item]:
+    """ONE RUN's choice."""
+    try:
+        words = [lat(word) for word in shlex.split(name)]
+    except ValueError:
+        words = []
+    chosen = [item for item in found if words in ([item.suite], [item.suite, item.section])]
+    if not chosen:
+        cli.exit_with(2, f"no traced run is named {shell_quote(name)} (suitetrace.py, ONE RUN)")
+    return chosen
 
 
 def environment() -> dict[str, str]:
@@ -588,14 +611,17 @@ def not_inputs(traces: list[Trace], tree: Tree, mapping: sm.SuiteMap) -> dict[st
     return found
 
 
-def judge(out: Path, tree: Tree) -> int:
+def judge(out: Path, tree: Tree, only: str | None = None) -> int:
     mapping = sm.read_suite_map(Report(actions=False), tree)
     if mapping is None:
         cli.exit_with(2, "invalid suite map, nothing judged")
     share, few = shared_setup(tree), int(said(tree, FEW, "listed of the unit modules")[1])
     jobs = cijobs.read_jobs(tree)
     sources = Sources(tree)
-    read = [(item, read_trace(item, out, set(sources.of))) for item in items(tree, jobs)]
+    asked = items(tree, jobs) if only is None else named(items(tree, jobs), only)
+    # Of a unit module or a section on its own, how many of the others reach a name is unknown.
+    alone = only is not None and (asked[0].unit or len(asked) < max(1, len(asked[0].names)))
+    read = [(item, read_trace(item, out, set(sources.of))) for item in asked]
     traces = [one for _, one in read if isinstance(one, Trace)]
     runs = [(one.item, reach(one, sources)) for one in traces]
     missed = gaps(runs, sources, mapping, jobs)
@@ -603,8 +629,9 @@ def judge(out: Path, tree: Tree) -> int:
     short = Counter(UNIT_MODULES if item.unit else item.suite for item, one in read
                     if (item.section or item.unit) and (isinstance(one, str) or one.rc))
     whole = [run for run in runs if (UNIT_MODULES if run[0].unit else run[0].suite) not in short]
-    left = left_out(whole, sources, mapping, share, few,
-                    {item.suite: owed.imported(tree.read(item.suite) or "") for item, _ in whole if item.unit})
+    imports = {item.suite: owed.imported(tree.read(item.suite) or "") for item, _ in whole if item.unit}
+    left = left_out(whole, sources, mapping, Fraction(0) if alone else share, 0 if alone else few, imports)
+    maybe = left_out(whole, sources, mapping, Fraction(2), len(whole), imports).keys() - left.keys() if alone else set[str]()
     unlisted = not_inputs(traces, tree, mapping)
     unknown = [f"{item.shown}: {one}" for item, one in read if isinstance(one, str)]
     unknown += [f"{one.item.shown}: it exited {one.rc}, so its trace may be short" for one in traces if one.rc]
@@ -620,6 +647,8 @@ def judge(out: Path, tree: Tree) -> int:
         cli.say(f"NOT REPORTED {suite if suite == UNIT_MODULES else shown(suite)}: {count} {what} not traced to a pass, so which runs the map leaves out is unknown")
     for key, gap in sorted(left.items()):
         cli.say(f"LEFT OUT {key}: {', '.join(sorted(gap.titles))} (reached by {some(gap.names)})")
+    if maybe:
+        cli.say(f"MAYBE LEFT OUT, by how many other runs reach the same: {', '.join(sorted(maybe))}")
     for path, titles in sorted(unlisted.items()):
         cli.say(f"NOT AN INPUT {shown(path)}: read by {', '.join(sorted(titles))}")
     cli.say(f"{len(unlisted)} files read that owed.INPUTS gives no entry")
@@ -633,13 +662,17 @@ def run(args: list[str]) -> int:
     match args:
         case ["judge", out]:
             return judge(Path(out), tree)
+        case ["judge", out, "--only", only]:
+            return judge(Path(out), tree, only)
         case ["run", out, *options] if len(options) % 2 == 0:
             given = dict(zip(options[::2], options[1::2], strict=True))
-            row = re.fullmatch(r"([0-9]+)/([1-9][0-9]*)", given.pop("--row", "0/1"))
+            only = given.pop("--only", None)
+            row = re.fullmatch(r"([0-9]+)/([1-9][0-9]*)", "0/1" if only is not None else given.pop("--row", "0/1"))
             count = given.pop("--jobs", "1")
             if given or row is None or int(row[1]) >= int(row[2]) or not re.fullmatch("[1-9][0-9]*", count):
                 cli.exit_with(2, USAGE)
-            chosen = items(tree, cijobs.read_jobs(tree))[int(row[1])::int(row[2])]
+            found = items(tree, cijobs.read_jobs(tree))
+            chosen = found[int(row[1])::int(row[2])] if only is None else named(found, only)
             return run_items(chosen, Path(out).absolute(), int(count))
         case _:
             cli.exit_with(2, USAGE)
