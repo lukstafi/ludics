@@ -453,8 +453,18 @@ def target(mutant: Mutant) -> str:
     return ", ".join(code(edit.file) for edit in mutant.edits)
 
 
+def word(arg: str) -> str:
+    """One word of a command as bash reads it back, on one line: ``$'...'`` where a character, a line
+    break say, would not print, so that no two words look alike."""
+    if arg.isprintable():
+        return shlex.quote(arg)
+    named = {"\n": r"\n", "\r": r"\r", "\t": r"\t", "\\": r"\\", "'": r"\'"}
+    octets = ("".join(rf"\x{byte:02x}" for byte in os.fsencode(c)) for c in arg)
+    return f"$'{''.join(named.get(c, c if c.isprintable() else octet) for c, octet in zip(arg, octets, strict=True))}'"
+
+
 def arguments(args: list[str]) -> str:
-    return code(" ".join(shlex.join(args).splitlines())) if args else "none"
+    return code(" ".join(map(word, args))) if args else "none"
 
 
 def table(mutants: list[Mutant], verdicts: list[Verdict], heading: str, against: str = "") -> list[str]:

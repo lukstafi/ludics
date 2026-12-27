@@ -295,6 +295,8 @@ set -uo pipefail
 # be overwritten by `git worktree add`, losing whatever was staged in it.
 # shellcheck disable=SC2046 # one variable name per word
 unset $(git rev-parse --local-env-vars)
+# A caller's BASH_ENV may have set it, and an option is one only as it is spelled (#2238).
+shopt -u nocasematch
 # THE CALLER'S ENVIRONMENT (header). Bash keeps an inherited variable exported when a script assigns it, so
 # the caller's variables are noted here, as `<name>=<value>`, before the first name of the helper's own is
 # assigned. The list's own name comes first, read as the list is made; with no value it is a bare name, which
@@ -387,7 +389,12 @@ case "$1" in
   ;;
 esac
 # The options that are the helper's after a suite path too, so that no suite gets one as its first word.
-OWN_OPTIONS="--base --also --mutate --revert --timeout --tally --mutants --check-mutants --red"
+OWN_OPTIONS=(--base --also --mutate --revert --timeout --tally --mutants --check-mutants --red)
+own_option() { # <word>
+  local option
+  for option in "${OWN_OPTIONS[@]}"; do [ "$option" != "$1" ] || return 0; done
+  return 1
+}
 base=
 TIMEOUT=${RUN_AGAINST_BASE_TIMEOUT:-}
 TIMEOUT_GIVEN=$TIMEOUT
@@ -844,8 +851,7 @@ else
       *) cmd_run=("./$suite_arg") ;;
       esac
     fi
-    case " $OWN_OPTIONS " in
-    *" ${1-} "*)
+    if own_option "${1-}"; then
       # Dropping `--` would let the helper consume the suite's own leading option; use --command
       # to pass it verbatim (with $TOP/scripts/py so lib/ commands work from any subdirectory).
       fixed=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" ${@+"$@"})
@@ -854,16 +860,14 @@ else
         die "in the suite form, there is no \`--\` before a suite's arguments (\`--\` belongs in \`--command [options] -- <program> [args...]\`), and $(printf '%q' "$1") is a helper option name -- use --command to pass it to $(printf '%q' "$rel") verbatim (or place helper options directly after the suite path): $(shell_join "${fixed[@]}") (or with the literal \`--\` preserved: $(shell_join "${verbatim[@]}"))"
       fi
       die "in the suite form, there is no \`--\` before a suite's arguments (\`--\` belongs in \`--command [options] -- <program> [args...]\`), and $(printf '%q' "$1") is a helper option name -- use --command to pass it to $(printf '%q' "$rel") verbatim (or place helper options directly after the suite path): $(shell_join "${fixed[@]}")"
-      ;;
-    *)
+    else
       fixed=("$SELF" ${LEAD[@]+"${LEAD[@]}"} "$suite_arg" ${OPTS[@]+"${OPTS[@]}"} ${@+"$@"})
       if [ -z "$module" ]; then
         verbatim=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" "${orig_args[@]}")
         die "in the suite form, there is no \`--\` before a suite's arguments (\`--\` belongs in \`--command [options] -- <program> [args...]\`; the first non-option word ends the helper's options, so \`--\` would go straight to $(printf '%q' "$rel")); drop the \`--\`: $(shell_join "${fixed[@]}") (or to pass a literal \`--\` to $(printf '%q' "$rel") verbatim: $(shell_join "${verbatim[@]}"))"
       fi
       die "in the suite form, there is no \`--\` before a suite's arguments (\`--\` belongs in \`--command [options] -- <program> [args...]\`; the first non-option word ends the helper's options, so \`--\` would go straight to $(printf '%q' "$rel")); drop the \`--\`: $(shell_join "${fixed[@]}")"
-      ;;
-    esac
+    fi
   fi
 fi
 # A batch's heading names the checkout's commit in full, and whether everything in it was committed as
@@ -1328,7 +1332,7 @@ batch_python() {
 }
 # NOT_FIRST: the words that a mutant's `args` may not start with, as the command line's cannot.
 NOT_FIRST=
-[ -n "$CMD_MODE" ] || NOT_FIRST="-- $OWN_OPTIONS"
+[ -n "$CMD_MODE" ] || NOT_FIRST="-- ${OWN_OPTIONS[*]}"
 # The mutant batch: one run of this helper per mutant, each with its own worktree and cleanup,
 # from the one commit resolved above, with the --revert commits as resolved above too (a moving
 # ref or a later commit reaches none of them; the carried files are each run's, see the header). Its output is shown live and kept for the report; the report is the header's BOUNDARY

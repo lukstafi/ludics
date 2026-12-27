@@ -3006,6 +3006,21 @@ fi
 arg_mutant "a" 'args = ["one"]' >"$TMP/m.toml"
 run_rab test-toy.sh --check-mutants "$TMP/m.toml"
 if [ "$rc" -eq 0 ] && grep -qF ', 1 in all; nothing ran' <<<"$out"; then ok "...and it accepts a good list"; else ko "--check-mutants with args: rc=$rc -- $out"; fi
+# An option is one only as it is spelled, whatever a startup file sets, and only when it is the whole word.
+echo 'shopt -s nocasematch' >"$TMP/nocase.sh"
+arg_mutant "a" 'args = ["--TIMEOUT", "0"]' >"$TMP/m.toml"
+BASH_ENV="$TMP/nocase.sh" run_rab test-parts.sh --also test-parts.sh --mutants "$TMP/m.toml"
+if [ "$rc" -eq 0 ] && [ "$(grep -cxF 'ARGC=2 ARGS=[--TIMEOUT 0]' <<<"$out")" -eq 2 ] && grep -qxF 'run-against-base: timeout: 60s' <<<"$out"; then
+  ok "under a caller's nocasematch a word that only looks like an option is the suite's, and the cap stays"
+else
+  ko "args under nocasematch: rc=$rc -- $out"
+fi
+run_rab test-toy.sh -- '--base --also'
+if [ "$rc" -eq 125 ] && grep -qF 'drop the `--`: ' <<<"$out" && ! grep -qF 'is a helper option name' <<<"$out"; then
+  ok "...and one word that holds two options is no option in the hint for a stray --"
+else
+  ko "a stray -- before '--base --also': rc=$rc -- $out"
+fi
 # The line about the whole suite, for a batch of either form (the other two are above).
 printf '%s\n' 'lib.sh s/+/-/' >"$BM"
 arg_mutant "a" >"$TMP/m.toml"

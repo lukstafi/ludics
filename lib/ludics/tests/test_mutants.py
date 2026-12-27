@@ -483,18 +483,33 @@ class Report(Case):
     def test_the_arguments_are_a_column_once_a_mutant_has_its_own(self) -> None:
         edit = Edit("f", "x", "y")
         plan = [Mutant("a", ["t"], [edit], args=["-k", "a b|c", "d\ne"]), Mutant("b", ["t"], [edit], args=[])]
-        (self.dir / "mutant.0.2").write_text("")
-        self.report(plan, (1, "FAIL: t\n"), (0, ""))
-        lines, _ = mutants.report(self.dir, RED, set(), "At X", [1, 0], "c0ffee")
+        plan.append(Mutant("c", ["t"], [edit], args=["-k", "a b|c", "d e"]))
+        for k in 2, 3:
+            (self.dir / f"mutant.0.{k}").write_text("")
+        self.report(plan, (1, "FAIL: t\n"), (0, ""), (0, ""))
+        lines, _ = mutants.report(self.dir, RED, set(), "At X", [1, 0, 0], "c0ffee")
         self.assertEqual(
             [line for line in lines if line.startswith("|")],
             [
                 "| # | mutant | in | must fail | verdict | red line | arguments | against |",
                 "|---|---|---|---|---|---|---|---|",
-                r"| 1 | a | `f` | `t` | killed, exit 1, 1 red | `FAIL: t` | `-k 'a b\|c' 'd e'` | c0ffee |",
+                r"| 1 | a | `f` | `t` | killed, exit 1, 1 red | `FAIL: t` | `-k 'a b\|c' $'d\ne'` | c0ffee |",
                 "| 2 | b | `f` | `t` | SURVIVED, exit 0 |  | none | c0ffee |",
+                r"| 3 | c | `f` | `t` | SURVIVED, exit 0 |  | `-k 'a b\|c' 'd e'` | c0ffee |",
             ],
         )
+
+    def test_bash_reads_each_word_of_the_column_back_as_it_was(self) -> None:
+        args = ["", "a b", "a\nb", r"a\nb", "it's\n\\ \"$x\" `y`", "\t\r\x0b\x1b[0m1", "\x85\u2028\u2029x", "\udcff1", "$'a'"]
+        shown = [mutants.word(arg) for arg in args]
+        self.assertEqual([line for line in shown if not line.isprintable()], [])
+        ran = subprocess.run(
+            ["bash", "-c", f"printf '%s\\0' {' '.join(shown)}"],
+            capture_output=True,
+            check=True,
+            env={**os.environ, "LC_ALL": "C"},
+        )
+        self.assertEqual(ran.stdout, b"".join(os.fsencode(arg) + b"\0" for arg in args))
 
     def test_as_many_runs_as_fit_the_memory_and_none_where_one_does_not(self) -> None:
         for jobs, memory, fit in (4, 32768, 4), (5, 32768, 4), (4, 32767, 3), (4, 8192, 1), (4, 8191, 0), (1, 8191, 0):
