@@ -646,7 +646,8 @@ the foot is reached, so the caller survives with the definitions it came for. Th
 non-test scripts in `ALSO_GUARDED` (`fleet-worker.sh`, `bg-run.sh`, `wake-lab.sh`, `wait-for.sh`)
 take the shape too, because they run for hours from the checkout a deploy updates (ludics-lite#437),
 and so do `run-against-base.sh`, which runs a suite for as long as the suite takes, and
-`preflight.sh`, which runs for minutes in the worktree being edited (ludics#2184).
+`preflight.sh`, which runs for minutes in the worktree being edited (ludics#2184), and
+`run-suites.sh`, which runs its steps under `--jobs`. `plan.sh` and `peer-plan.sh` are held to it as well.
 What corrupts such a run is a writer that rewrites the file in place, through its inode (`cp` over
 it, a `>` redirection, `rsync --inplace`); a git fast-forward does not, since checkout replaces the
 file and a running shell keeps reading the old inode. `test-check-parse-guards.sh` rewrites each

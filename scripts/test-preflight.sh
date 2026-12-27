@@ -597,6 +597,16 @@ jtree() {
     chmod +x "$T/scripts/${pair% *}.sh"
   done
 }
+# Under Bash 3.2 on macOS a start under job control can print this one line: the child's setpgid lost to its
+# parent's, which had already put it in that same group (#780). Nothing else is dropped.
+without_setpgid_race() {
+  sed '/^\/.*\/[a-z-]*\.sh: child setpgid (\([0-9][0-9]*\) to \1): Operation not permitted$/d'
+}
+raced='/x y/run-suites.sh: child setpgid (71 to 71): Operation not permitted'
+others="${raced/71 to/7 to}"$'\n'"${raced/setpgid/tcsetpgrp}"$'\n'"$raced, and more"
+[ "$(without_setpgid_race <<<"$raced"$'\n'"$others")" = "$others" ] \
+  && ok "the setpgid line of a lost race is dropped, and no line like it" \
+  || ko "the setpgid filter left: $(without_setpgid_race <<<"$raced"$'\n'"$others")"
 jtree jobs_pair
 jq_shim jq-1.7.1
 jobs_steps=(modes syntax jq-shapes scratch-dirs jq-version)
@@ -611,7 +621,7 @@ has_line 'err-check-jq-shapes' "$side" && [ "$(sed -n 's/^ran-.* in //p' <<<"$si
 # The flags are left in place, so the serial run's pair passes too; its TMPDIR is this suite's.
 serial=$(PATH="$TMP/jqshim:$PATH" "$PF" --root "$T" "${jobs_steps[@]}" 2>&1)
 serial_rc=$?
-[ "$serial_rc" -eq "$side_rc" ] && [ "$(sed 's/ in .*//' <<<"$serial")" = "$(sed 's/ in .*//' <<<"$side")" ] \
+[ "$serial_rc" -eq "$side_rc" ] && [ "$(sed 's/ in .*//' <<<"$serial")" = "$(without_setpgid_race <<<"$side" | sed 's/ in .*//')" ] \
   && ok "...and its output is the serial run's, in the serial order" \
   || ko "--jobs 5 and the serial run differ: exit $side_rc and $serial_rc -- $side -- $serial"
 # PATH without the tool: the two verdicts a step hands back under --jobs beside a pass and a failure.
@@ -630,7 +640,7 @@ tree jobs_int
 printf '#!/usr/bin/env bash\ntrap "exit 0" INT\nkill -INT $$\necho "INT is ignored"\nexit 1\n' >"$T/scripts/check-jq-shapes.sh"
 chmod +x "$T/scripts/check-jq-shapes.sh"
 serial=$("$PF" --root "$T" jq-shapes 2>&1)
-side=$("$PF" --root "$T" --jobs 2 jq-shapes 2>&1)
+side=$("$PF" --root "$T" --jobs 2 jq-shapes 2>&1 | without_setpgid_race)
 [ "$side" = "$serial" ] && ok "a step under --jobs can trap INT as it can in the serial run" \
   || ko "INT under --jobs: $side -- serially: $serial"
 tree jobs_scope

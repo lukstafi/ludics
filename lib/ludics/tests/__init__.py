@@ -26,6 +26,12 @@ The box's polling state does not reach a case either (#2117): ``SHIP_PR_STATE_DI
 module was started: a shard, ``-m unittest``, by path, ``run-against-base.sh``. Boundary: a child
 started with neither name (``env -i``) still resolves the box's own.
 
+Nor do the unit tests fill the box's cache of compiled modules, which live waves read
+(``ludics.bytecode``): its finder is taken out here. Boundary: ``ludics`` puts the finder in as Python imports it, before this
+file, so where it takes the checkout for the served one, ``ludics.tests`` itself is still kept, a name
+no entry point loads. So is what a module run by path imports before this package, and what a child
+that does not import this package loads.
+
 Cases probing any of these set it themselves; other environment is untouched.
 
 Importing this package arms a watchdog: once ``LUDICS_TEST_WATCHDOG`` seconds (default 600) have
@@ -49,6 +55,7 @@ job's cap. A hang now fails with the blocked stack instead.
 
 import faulthandler
 import os
+import sys
 import tempfile
 
 # Keep this common initializer independent of the application runtime: the prompt fixtures
@@ -80,6 +87,8 @@ if os.pathsep not in tempfile.gettempdir():
 _STATE = tempfile.TemporaryDirectory(prefix="ludics-tests-state.", ignore_cleanup_errors=True)
 _state_home = os.path.realpath(_STATE.name)
 os.environ.update(XDG_STATE_HOME=_state_home, SHIP_PR_STATE_DIR=os.path.join(_state_home, "ship-pr"))
+
+sys.meta_path[:] = [finder for finder in sys.meta_path if type(finder).__module__ != "ludics.bytecode"]
 
 _WATCHDOG_SECONDS = float(os.environ.get("LUDICS_TEST_WATCHDOG", "600"))
 if _WATCHDOG_SECONDS > 0:

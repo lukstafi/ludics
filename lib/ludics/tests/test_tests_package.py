@@ -1,5 +1,6 @@
 """The test package's initializer clears git's repository-local variables (#1437) and shuts the
-box's Git out (#502, ``BoxGit``) and its polling state (#2117, ``BoxState``).
+box's Git out (#502, ``BoxGit``), its polling state (#2117, ``BoxState``) and its cache of compiled
+modules (``BoxBytecode``).
 
 A git hook or ``git rebase --exec`` exports ``GIT_INDEX_FILE`` (and ``GIT_DIR`` ...) as absolute
 paths. A case's scratch ``git init``/``git add`` under them stages its fixture files into the
@@ -245,6 +246,22 @@ class BoxState(unittest.TestCase):
                     self.assertFalse(planted)
                     self.assertEqual(Path(str(own)).parents[1], root / "tmp")
                     self.assertEqual(os.listdir(root / "tmp"), [], "removed with the run")
+
+
+class BoxBytecode(unittest.TestCase):
+    def test_a_run_keeps_none_of_the_modules_it_imports(self) -> None:
+        """In a home that serves this checkout, where a start without the initializer keeps them."""
+        for first, kept in (("ludics", True), ("ludics.tests", False)):
+            with self.subTest(first), tempfile.TemporaryDirectory(prefix="tests-bytecode-") as tmp:
+                home = Path(os.path.realpath(tmp))
+                (home / "ludics").symlink_to(Path(LIB).parent)
+                subprocess.run([sys.executable, "-B", "-c", f"import {first}, ludics.prreview.budget"], check=True,
+                               env={**os.environ, "HOME": str(home), "PYTHONPATH": LIB})
+                names = [p.name for p in (home / ".cache" / "ludics" / "bytecode").glob("*/*")]
+                if kept:
+                    self.assertIn("ludics.prreview.budget", names)
+                else:
+                    self.assertEqual(names, ["ludics.tests"])
 
 
 if __name__ == "__main__":
