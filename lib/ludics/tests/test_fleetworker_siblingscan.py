@@ -13,6 +13,7 @@ import unittest
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
 from ludics.fleetworker import siblingscan
+from ludics.tests.fake import half_made_worktree
 
 ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
        "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}  # fmt: skip
@@ -124,6 +125,12 @@ class TheScratchWorktree(Repo):
         self.assertEqual(made, siblingscan.Scratch(wt, ""))
         again = siblingscan.scratch_worktree(self.opts(wt), self.repo, self.common(), self.base, ENV, self.top)
         self.assertEqual(again, siblingscan.Scratch(wt, ""))
+
+    def test_one_is_made_over_another_adds_empty_commondir(self) -> None:
+        wt = os.path.join(self.top, "wt")
+        with half_made_worktree(self.repo) as adds:
+            made = siblingscan.scratch_worktree(self.opts(wt), self.repo, self.common(), self.base, {**os.environ}, self.top)
+            self.assertEqual((made, len(adds())), (siblingscan.Scratch(wt, ""), 2))
 
     def test_a_worktree_it_did_not_make_another_repository_s_or_a_file_is_refused(self) -> None:
         sh(self.repo, "worktree", "add", "-q", "--detach", os.path.join(self.top, "mine"), self.base)

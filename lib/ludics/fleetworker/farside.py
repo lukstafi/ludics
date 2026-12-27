@@ -22,6 +22,7 @@ composition the near side does around it:
                the run.sh writer for a claude worker, the stale-tmux-server check; it first clears
                the caller's git repository variables, so every far side's git reads the checkout it names
   WHOLE_STATUS a whole reading of ``git status``, for STATUS and the other modules' far sides
+  WORKTREE_ADD ``git worktree add``, from worktreeadd.py, at the head of LAUNCH_WORKTREE and in leg.LEG (ludics#2187)
   FRESHNESS    the skills checkout's freshness, shared by the preflight and ``refresh``
   ghprobe(b)   the GitHub probe (``gh_bound`` = FLEET_GH_TIMEOUT, then GHPROBE), shared by the
                preflight and the far sides that create a worker session (launch, unstick)
@@ -54,6 +55,7 @@ from collections.abc import MutableMapping
 
 from ludics.fleetworker.handoff import JQ_FENCE, JQ_FENCE_TAIL, JQ_HANDOFF_LINE
 from ludics.fleetworker.sshlog import CREDENTIAL_REFUSALS, LEVEL, PERMANENT
+from ludics.worktreeadd import WORKTREE_ADD
 
 # The variables by which an environment names a git repository; they outrank the directory a command
 # runs in and `git -C`, and a git hook or `git rebase --exec` exports them. GIT_CONFIG_* is not among
@@ -1535,7 +1537,7 @@ git -C "$repo" rev-parse --verify "$base^{commit}"
 # record keeps `startup_head`, workers.py's PLAN ONLY). The brief was staged beside the record
 # ($STATE/incoming/<name>-<stamp>.md) and is moved into place only after the guards pass, so a
 # refused launch leaves a finished worker's brief untouched.
-LAUNCH_WORKTREE = r"""name="$1" kind="$2" cwd="$3" repo="$4" branch="$5" base="$6" sid="$7" coord="$8" replace="$9" stamp="${10}" fetch_timeout="${11}" bid="${12}" fbox="${13}" target="${14}" plan_only="${15}"; shift 15
+LAUNCH_WORKTREE = WORKTREE_ADD + r"""name="$1" kind="$2" cwd="$3" repo="$4" branch="$5" base="$6" sid="$7" coord="$8" replace="$9" stamp="${10}" fetch_timeout="${11}" bid="${12}" fbox="${13}" target="${14}" plan_only="${15}"; shift 15
 startup_head=""
 d="$WORKERS/$name"; incoming="$STATE/incoming/$name-$stamp.md"
 # Until the lock is held nothing here is ours but the staged brief; `fresh` (this launch
@@ -1581,7 +1583,7 @@ if [ -z "$cwd" ]; then
   cwd="$repo-worktrees/$name"
   if [ ! -d "$cwd" ]; then
     # base is the immutable SHA fetched and confirmed before admission.
-    git -C "$repo" worktree add -q "$cwd" -b "$branch" "$base" 2>&1 || refuse "worktree add failed"
+    worktree_add "$repo" "$cwd" "$base" "$branch" 2>&1 || refuse "worktree add failed"
   else
     # An existing directory is reused only when it is the worktree the caller described.
     have=$(git -C "$cwd" rev-parse --abbrev-ref HEAD 2>/dev/null)

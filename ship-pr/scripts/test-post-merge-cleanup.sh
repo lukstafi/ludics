@@ -1986,7 +1986,7 @@ test_ignored_data_during_topic_detach() {
   mkdir -p "$fake_bin"
   printf '%s\n' \
     '#!/usr/bin/env bash' \
-    'case "$6" in' \
+    'case "$*" in' \
     '*ship-pr-topic-reserve*)' \
     '  if [ "$3" = worktree ] && [ "$4" = add ] && [ ! -e "$RACE_MARKER" ]; then' \
     '    "$REAL_GIT" "$@" || exit $?' \
@@ -2081,7 +2081,7 @@ test_attached_session_head_compare_and_swap() {
   mkdir -p "$fake_bin"
   printf '%s\n' \
     '#!/usr/bin/env bash' \
-    'case "$6" in' \
+    'case "$*" in' \
     '*ship-pr-topic-reserve*)' \
     '  if [ "$3" = worktree ] && [ "$4" = add ] && [ ! -e "$RACE_MARKER" ]; then' \
     '    "$REAL_GIT" "$@" || exit $?' \
@@ -2118,7 +2118,7 @@ test_detached_session_head_compare_and_swap() {
   mkdir -p "$fake_bin"
   printf '%s\n' \
     '#!/usr/bin/env bash' \
-    'case "$6" in' \
+    'case "$*" in' \
     '*ship-pr-topic-reserve*)' \
     '  if [ "$3" = worktree ] && [ "$4" = add ] && [ ! -e "$RACE_MARKER" ]; then' \
     '    "$REAL_GIT" "$@" || exit $?' \

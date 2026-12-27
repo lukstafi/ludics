@@ -133,6 +133,7 @@ from ludics.fleetworker.takeover import row_of
 from ludics.fleetworker.wave import DEFAULT_EFFORT, REVIEW_NAME, TASK, PlanningModel, Wave, parse_wave
 from ludics.peerplan import transcript
 from ludics.prreview.comment import FOOTER_OPENING
+from ludics.worktreeadd import worktree_add
 
 PROG = "peer-plan.sh"
 ROOT = Path(__file__).resolve().parents[3]
@@ -708,9 +709,7 @@ def launch(
         if why:
             raise cli.Exit(1, f"the gemini planner's clone could not be made: {why}")
     else:
-        added = proc.run_tool(
-            "git", ["-C", checkout, "worktree", "add", "--detach", worktree, sha], stdin=subprocess.DEVNULL
-        )
+        added = worktree_add(checkout, worktree, sha)
         if added.rc != 0:
             raise cli.Exit(1, f"git worktree add failed (exit {added.rc}): {last_line(added.stderr)}")
     meta = Meta(

@@ -28,7 +28,7 @@ from ludics import cli, grammar
 from ludics.fleetworker import execution, farside, farsideclose, leg, slot
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
-from ludics.tests.fake import git_warning_once
+from ludics.tests.fake import git_warning_once, half_made_worktree
 
 
 REFUSED = "Could not resolve hostname box: Name or service not known"
@@ -2579,6 +2579,11 @@ class DirtyWorktree(unittest.TestCase):
         wt = self.tmp / name
         self.assertIn(self.PAST, self.leg(wt, self.a))
         return wt
+
+    def test_a_worktree_is_made_over_another_adds_empty_commondir(self) -> None:
+        with half_made_worktree(str(self.co)) as adds:
+            wt = self.made()
+            self.assertEqual((self.git(wt, "rev-parse", "HEAD"), len(adds())), (self.a, 2))
 
     def aside(self, wt: Path, k: int) -> Path:
         return wt.parent / f".fleet-leg-aside.{wt.name}.{k}"

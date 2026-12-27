@@ -17,17 +17,18 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr
+from unittest import mock
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
-from ludics import cli
+from ludics import cli, worktreeadd
 from ludics.postmergecleanup import system
 from ludics.postmergecleanup.cleanup import Cleanup, path_has_no_link_component
 from ludics.postmergecleanup.options import Options as DefaultOptions
 from ludics.postmergecleanup.options import Parsed, UsageError, parse_options, usage_text
 from ludics.postmergecleanup.shellquote import bash_q, utf8_locale
 from ludics.postmergecleanup.transaction import RefTransaction
-from ludics.tests.fake import git_warning_once
+from ludics.tests.fake import git_warning_once, half_made_worktree
 
 LIB = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 ROOT = os.path.dirname(LIB)
@@ -414,6 +415,39 @@ class FastForwardCollision(unittest.TestCase):
             with self.assertRaisesRegex(cli.Exit, "could not inspect session worktree cleanliness"):
                 self.cleanup.refuse_session_local_data()
             self.cleanup.refuse_session_local_data()
+
+
+class Reservations(unittest.TestCase):
+    """The two temporary worktrees, over another add's half-made one that stays so (ludics#2187)."""
+
+    def setUp(self) -> None:
+        self.top = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.top, ignore_errors=True)
+        repo = os.path.join(self.top, "repo")
+
+        def git(*args: str) -> str:
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", repo, *args],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+
+        os.mkdir(repo)
+        git("init", "-q", "-b", "main")
+        git("commit", "-q", "--allow-empty", "-m", "base")
+        git("checkout", "-q", "--detach")
+        self.cleanup = Cleanup()
+        self.cleanup.main, self.cleanup.temp_root, self.cleanup.base = repo, self.top, "main"
+        self.cleanup.base_local_ref = self.cleanup.base_remote_ref = "refs/heads/main"
+        self.cleanup.local_branch_oid = git("rev-parse", "HEAD")
+
+    def test_each_is_tried_again_and_its_refusal_gives_gits_reason(self) -> None:
+        for reserve, refusal in ((self.cleanup.fast_forward_base, "could not reserve unchecked-out main in a temporary worktree"),
+                                 (self.cleanup.reserve_topic, "could not prepare a temporary topic reservation")):
+            with (self.subTest(refusal), mock.patch.object(worktreeadd, "PAUSE", 0),
+                  half_made_worktree(self.cleanup.main, 99) as adds):
+                with self.assertRaises(cli.Exit) as refused:
+                    reserve()
+                self.assertEqual(len(adds()), worktreeadd.TRIES)
+            self.assertTrue(refused.exception.message.startswith(
+                f"{refusal}: fatal: failed to read .git/worktrees/half/commondir: "), refused.exception.message)
 
 
 class FinishingCommand(unittest.TestCase):

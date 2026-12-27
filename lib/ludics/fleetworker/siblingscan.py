@@ -45,6 +45,7 @@ from ludics import cli, proc
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.supervision import open_prs
+from ludics.worktreeadd import worktree_add
 
 USAGE = ("sibling-scan <owner/repo> [--wave <id>] [--branch <scan branch>] [--remote <name>] [--base <rev>]"
          " [--worktree <dir>] [--logs <dir>] -- <scan command> [arg...]")
@@ -156,7 +157,7 @@ def scratch_worktree(opts: Options, here: str, common: str, scan: str, env: dict
             return (f"--worktree {target} was not made by sibling-scan (no {MARKER} in its git dir), and"
                     " a reused worktree is reset hard and cleaned: name a path that does not exist yet")
         return Scratch(os.path.realpath(target), "")
-    made = git(["worktree", "add", "--detach", "-q", target, scan], here, env)
+    made = worktree_add(here, target, scan, env=env)
     if made.rc != 0:
         return f"git worktree add {target} failed: {why(made)}"
     gitdir = absolute_git_path("--git-dir", target, env)

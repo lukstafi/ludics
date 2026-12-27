@@ -50,6 +50,7 @@ from ludics.fleetworker.workers import feeder_wait_ok, preflight_note, valid_nam
 from ludics.fleetworker.transport import UNREACHABLE, Done
 from ludics.prreview.core import Json, JsonStreamError, json_docs, json_stream
 from ludics.prreview.jqsem import JqError, jstr, tojson
+from ludics.tests.fake import half_made_worktree
 
 SCRIPT = "/repo/issue-wave/scripts/fleet-worker.sh"
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -2211,8 +2212,11 @@ exec "$REAL_TMUX" -f /dev/null "$@"
             return done.stdout.splitlines()[-1]
 
         self.assertEqual(far(farside.LAUNCH_FETCH, str(root / "repo"), "origin/main", "10"), want)
-        made = far(farside.LAUNCH_PREPARE, "w", "codex", "", str(root / "repo"), "claude/w", want, "", "coord", "0", "stamp",
-                   "5", "", "far", "o/r", "1")
+        with half_made_worktree(str(root / "repo")) as adds:  # another add's (ludics#2187)
+            env["PATH"] = os.environ["PATH"]
+            made = far(farside.LAUNCH_PREPARE, "w", "codex", "", str(root / "repo"), "claude/w", want, "", "coord", "0", "stamp",
+                       "5", "", "far", "o/r", "1")
+            self.assertEqual(len(adds()), 2)
         read = subprocess.run([real, "-C", made, "rev-parse", "HEAD", "--path-format=absolute", "--git-common-dir"],
                               check=True, capture_output=True, text=True).stdout.splitlines()
         self.assertEqual((read[0], os.path.realpath(read[1])), (want, os.path.realpath(root / "repo/.git")))
