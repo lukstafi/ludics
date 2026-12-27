@@ -312,31 +312,28 @@ reads as it; and where a batch there does not say which it is (an older fleet-wo
 of this call are counted.
 
 THE LEG WITH ONE BOX (ludics#2247). A Metal leg can run on one box, and waited there behind a placed run that
-had others. So a box where such a leg waits, for slots the placed run would take, is asked last: after every
-other box, the block's own ``execution_host`` included, since with a need that name is a preference (a run
-truly bound to a box has a need that only that box serves, and has no other to go to). The order is
-otherwise THE PLACEMENT's and THE RANKING's, on both sides: with no such leg, or one on every box, nothing
-moves. An ``ASSIGN NOTE`` and the ``placed:`` line name the box and the leg.
+had others. So a box where such a leg waits is asked last: after every other box, the block's own
+``execution_host`` included, since with a need that name is a preference (a run truly bound to a box has a
+need that only that box serves, and has no other to go to). The order is otherwise THE PLACEMENT's and THE
+RANKING's, on both sides: with no such leg, or one on every box left, nothing moves. An ``ASSIGN NOTE`` and
+the ``placed:`` line name the box and the leg, also when the run comes back to the box it named.
   A LEG WITH ONE BOX is a correctness run no other box could take: it names its box and no need, or a need
 that no other box of its wave serves. It is a registry record that is not ``movable`` (registry.py, THE
 MOVABLE REQUEST) and no loop's (``tip_run``, ``slot_reservation``: a loop starts a run only where a slot is
 free at once), or another block of this call.
-  IT WAITS when it is queued for a slot there (a waiting batch that names its request, which is how a
-standing reservation's leg is seen), or is assigned there and has not started (``waiting_to_start``). One
-that runs has its slot, and a standing reservation by itself waits for nothing.
-  THE SLOTS IT WAITS FOR are those its waiting record lists; else a cpu run's where it says ``--cpu``, and a
-gpu run's where it does not, as a slot reads it. THE SLOTS THE RUN WOULD TAKE are the first free one of its
-order there, or any of them when none is free, so a cpu run leaves a leg that waits for a GPU token alone
-while a slot past the tokens is free. Whether the run is a cpu one is its request's word, else the project's
-slot plan's, as the box's batch log kept it for this command (runtimes.py's ``planned_cpu``), else gpu. The
-plan is not run here: it reads the box and its worktree, and OCANNL's takes longer than this call may.
-  What is read: the listing, and THE RANKING's read of each box that has such a record or block, the named box
-too, only while another box could take the run. On a box that could not be read, what is assigned to it and
-not recorded running counts.
-  The boundary: a leg refused for want of a slot is in no listing until it is asked again, a leg still in its
-slot plan names no request to its slot, and a measurement is not counted (``run`` refuses its box). A
-record does not keep its leg's ``--cpu``, so from its assignment until it queues such a leg reads as a gpu one.
-A request already reserved on its box is asked there alone, in turn.
+  IT WAITS when it is queued for a slot there, or is assigned there and has not started (``waiting_to_start``).
+A batch is its run when it names its request, or names none and is in its checkout, as an assigned local
+command is (``own_batch``); a standing reservation's only by its request, since its checkout is where the
+worker's own batches run. A leg that runs has its slot, and a standing reservation by itself waits for nothing.
+  Which slots the two want is not compared, a GPU token included: what a run will take is known only once its
+leg asks the project's slot plan on the box, and the box still takes the run when no other does, so asking it
+last without need costs little.
+  What is read: the listing, and THE RANKING's read of each box that has such a record, the named box too,
+only while another box could take the run. On a box that could not be read, what is assigned to it and not
+recorded running counts.
+  The boundary: a leg refused for want of a slot is in no listing until it is asked again, a standing
+reservation's leg still in its slot plan names no request to its slot, and a measurement is not counted
+(``run`` refuses its box). A request already reserved on its box is asked there alone, in turn.
 
 THE SHARED CLONE (ludics#1752). A ``checkout`` naming the box's shared clone, not the worker's worktree
 there, used to be reserved and refused only at the leg's start (leg.py's THE RECORD'S CHECKOUT), its
@@ -1797,7 +1794,14 @@ def cpu_of(block: dict[str, Any]) -> bool | None:
     return True if "--cpu" in options else False if "--gpu" in options else None
 
 
-def waiting_to_start(records: list[dict[str, Any]], box: str, seen: runtimes.Box) -> list[dict[str, Any]]:
+def own_batch(batch: batchlog.Batch | batchlog.Identity, request: str, checkout: str) -> bool:
+    """THE LEG WITH ONE BOX: whether a batch is the run of the record ``request`` at ``checkout``. One that names another
+    request is another run, though it is in that checkout."""
+    return batch.request == request if batch.request else batchlog.is_workers(batch, request, checkout)
+
+
+def waiting_to_start(records: list[dict[str, Any]], box: str, seen: runtimes.Box,
+                     its: Callable[[batchlog.Batch | batchlog.Identity, str, str], bool] = batchlog.is_workers) -> list[dict[str, Any]]:
     """THE RANKING: the records of the correctness runs the registry has assigned to ``box`` that have still to take an
     ordinary slot: no batch running, waiting or since ended there names their request or their checkout. None
     are counted where a batch does not say which it is, as it may be one of them. A run in the reserved
@@ -1820,7 +1824,7 @@ def waiting_to_start(records: list[dict[str, Any]], box: str, seen: runtimes.Box
         except ValueError:
             continue
         ended = [batch for batch in seen.log.batches if batch.ended.timestamp() >= since]
-        if not any(batchlog.is_workers(batch, request, checkout) for batch in [*live, *ended]):
+        if not any(its(batch, request, checkout) for batch in [*live, *ended]):
             found.append(record)
     return found
 
@@ -1841,17 +1845,6 @@ def read_boxes(cfg: Config, turn: Turn, boxes: list[str]) -> None:
                     turn.probed.setdefault(box, word)
 
 
-def slots_on(cfg: Config, call: Admitted, box: str) -> tuple[int, Callable[[bool], list[int]]]:
-    """The box's slot count, and the slots that an ordinary cpu (True) or gpu batch tries there, in order.
-    SpecError where the settings cannot be read."""
-    cap, tokens, shared = box_correctness_slots(cfg, box), box_gpu_tokens(cfg, box), box_cpu_on_tokens(cfg, box)
-    tokens = 0 if tokens >= cap else tokens
-    held = slot.slot_reservations(call.records, box) if cap > 1 else []
-    reservation = slot.Reservation(cap, str(held[0].get("request_id")), False) if held else None
-    lane = slot.lane_slot(cap, tokens, reservation, shared)
-    return cap, functools.partial(slot.slot_order, cap, tokens, reservation=reservation, lane=lane, short=False, cpu_on_tokens=shared)
-
-
 def one_box_only(record: dict[str, Any], box: str) -> bool:
     """A LEG WITH ONE BOX (the header): an outstanding record on ``box`` that could not have gone to another."""
     return (record.get("state") not in ("concluded", "suspended") and execution.field(record, "request", "execution_host") == box
@@ -1868,50 +1861,31 @@ def boxes_for(cfg: Config, facts: Facts | None, block: dict[str, Any]) -> list[s
     return own + placement.candidates(block["needs"], facts.needs, facts.order, cfg.boxes.split(), skip=own, within=facts.within)
 
 
-def leg_kept_waiting(cfg: Config, call: Admitted, turn: Turn, question: Question, box: str,
-                     bound: list[dict[str, Any]], beside: list[dict[str, Any]]) -> str:
-    """THE LEG WITH ONE BOX: the request id of one that waits on ``box`` for slots this run would take, or ''.
-    ``bound`` are the records of such legs there, ``beside`` this call's blocks that are ones."""
-    try:
-        slots_of = slots_on(cfg, call, box)[1]
-    except SpecError as exc:
-        err(f"ASSIGN NOTE {question.shown_id}: whether a leg waits on {execution.shown(box)} for this run's slots is not known: {exc}")
-        return ""
-    read = turn.read[box]
-    seen = None if isinstance(read, str) else read
-    cpu = cpu_of(question.block)
-    if cpu is None:
-        own = question.block.get("clone", "") if box == question.block.get("execution_host") else ""
-        clone = own or (call.facts.clones.get(box, "") if call.facts is not None else "")
-        cpu = seen is not None and runtimes.planned_cpu(seen.log.passes(checkout_key(clone), runtimes.command_of(question.block)))
-    order = slots_of(cpu)
-    held = {line.get("slot") for line in seen.slots if line.get("event") != "waiting"} if seen is not None else set(order)
-    mine = [index for index in order if index not in held][:1] or order
-    waiting: list[tuple[str, Sequence[int]]] = [(str(b["request_id"]), slots_of(cpu_of(b) is True)) for b in beside]
-    ids = {str(record.get("request_id")) for record in bound}
-    for line in seen.events("waiting") if seen is not None else []:
-        batch, listed = batchlog.identity_of(line.get("batch")), line.get("order")
-        if batch is not None and batch.request in ids:
-            waiting.append((batch.request, cast(list[int], listed) if isinstance(listed, list) else slots_of(batch.kind == "cpu")))
-    unstarted = (waiting_to_start(bound, box, seen) if seen is not None
-                 else [record for record in bound if record.get("state") != "running" and not execution.field(record, "request", "standing")])
-    waiting += [(str(record.get("request_id")), slots_of(False)) for record in unstarted]
-    return next((request for request, slots in waiting if set(slots) & set(mine)), "")
+def leg_kept_waiting(turn: Turn, box: str, bound: list[dict[str, Any]]) -> str:
+    """THE LEG WITH ONE BOX: the request id of one of the records ``bound`` that waits on ``box``, or ''."""
+    seen = turn.read[box]
+    if isinstance(seen, str):
+        unstarted = [record for record in bound if record.get("state") != "running" and not execution.field(record, "request", "standing")]
+    else:
+        queued = [batch for line in seen.events("waiting") if (batch := batchlog.identity_of(line.get("batch"))) is not None]
+        for record in bound:
+            request = str(record.get("request_id"))
+            checkout = "" if execution.field(record, "request", "standing") else execution.recorded_checkout(record)
+            if any(own_batch(batch, request, checkout) for batch in queued):
+                return request
+        unstarted = waiting_to_start(bound, box, seen, own_batch)
+    return str(unstarted[0].get("request_id")) if unstarted else ""
 
 
 def ask_last(cfg: Config, call: Admitted, turn: Turn, question: Question, asked: Asked, boxes: list[str]) -> None:
-    """THE LEG WITH ONE BOX over ``boxes``, into ``asked.deferred``, said."""
-    legs = {box: ([r for r in call.records if one_box_only(r, box)],
-                  [b for b in call.asking if b is not question.block and b["kind"] == "correctness"
-                   and boxes_for(cfg, call.facts, b) == [box] and would_ask(call.records, b, call.base)])
-            for box in boxes}
-    legs = {box: found for box, found in legs.items() if any(found)}
-    read_boxes(cfg, turn, list(legs))
-    for box, (bound, beside) in legs.items():
-        if request := leg_kept_waiting(cfg, call, turn, question, box, bound, beside):
+    """THE LEG WITH ONE BOX over ``boxes``, into ``asked.deferred``."""
+    beside = {box: str(b["request_id"]) for b in call.asking if b is not question.block and b["kind"] == "correctness"
+              and would_ask(call.records, b, call.base) for box in boxes if boxes_for(cfg, call.facts, b) == [box]}
+    bound = {box: found for box in boxes if box not in beside and (found := [r for r in call.records if one_box_only(r, box)])}
+    read_boxes(cfg, turn, list(bound))
+    for box in boxes:
+        if request := beside.get(box) or (leg_kept_waiting(turn, box, bound[box]) if box in bound else ""):
             asked.deferred[box] = request
-            err(f"ASSIGN NOTE {question.shown_id}: {execution.shown(box)} is asked last: {execution.shown(request)} waits there"
-                " for slots this run would take, and can run on no other box")
 
 
 def ranking(cfg: Config, call: Admitted, turn: Turn, question: Question, asked: Asked, boxes: list[str]) -> list[str]:
@@ -1929,11 +1903,17 @@ def ranking(cfg: Config, call: Admitted, turn: Turn, question: Question, asked: 
             err(f"ASSIGN NOTE {question.shown_id}: {execution.shown(box)} keeps its place, unranked: {asked.ranked[box]} ({read})")
             continue
         try:
-            cap, slots_of = slots_on(cfg, call, box)
+            cap, tokens = box_correctness_slots(cfg, box), box_gpu_tokens(cfg, box)
+            shared = box_cpu_on_tokens(cfg, box)
         except SpecError as exc:
             asked.ranked[box] = "its slot settings were not read"
             err(f"ASSIGN NOTE {question.shown_id}: {execution.shown(box)} keeps its place, unranked: {exc}")
             continue
+        tokens = 0 if tokens >= cap else tokens
+        held = slot.slot_reservations(call.records, box) if cap > 1 else []
+        reservation = slot.Reservation(cap, str(held[0].get("request_id")), False) if held else None
+        lane = slot.lane_slot(cap, tokens, reservation, shared)
+        slots_of = functools.partial(slot.slot_order, cap, tokens, reservation=reservation, lane=lane, short=False, cpu_on_tokens=shared)
         pending = [*([None] * len(waiting_to_start(call.records, box, read))), *turn.ahead.get(box, [])]
         asked.ranked[box] = runtimes.estimate(read, call.facts.clones.get(box, ""), command, cap, slots_of, cpu_of(question.block), pending)
     return runtimes.ranked(boxes, {box: found.finish for box, found in asked.ranked.items() if isinstance(found, runtimes.Estimate)})
@@ -1975,9 +1955,15 @@ def ask_boxes(cfg: Config, call: Admitted, turn: Turn, question: Question, *, ta
                 ask_last(cfg, call, turn, question, asked, [home])
             if home not in asked.deferred:
                 yield home
-        if choice and len(alternates) + (home in asked.deferred) > 1:
+        left = [*([home] if home in asked.deferred else []), *alternates]
+        if choice and len(left) > 1:
             ask_last(cfg, call, turn, question, asked, answering_now(call, turn, alternates))
-        order = [*([home] if home in asked.deferred else []), *ranking(cfg, call, turn, question, asked, alternates)]
+        if asked.deferred.keys() >= set(left):
+            asked.deferred.clear()  # one on every box left: the order is as without them
+        for box, request in asked.deferred.items():
+            err(f"ASSIGN NOTE {question.shown_id}: {execution.shown(box)} is asked last: {execution.shown(request)} waits there"
+                " and can run on no other box")
+        order = [*(box for box in left if box == home), *ranking(cfg, call, turn, question, asked, alternates)]
         yield from (box for box in order if box not in asked.deferred)
         yield from (box for box in order if box in asked.deferred)
 
@@ -2182,7 +2168,7 @@ def ask_blocks(cfg: Config, call: Admitted, status: Status, turn: Turn, *, take:
             continue
         command = asked["command"] if "command" in asked else leg_command(call.fw, asked, revision)
         where = ""
-        if "placed_for" in asked:
+        if "placed_for" in asked or got.deferred:
             reason = rule_said(got, box, tried, block["needs"])
             where = f"{box} (request {request_id}; {reason})"
             err(f"ASSIGN PLACED {asked['request_id']} {box}: for request {request_id}; {reason}")

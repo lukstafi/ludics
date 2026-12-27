@@ -1844,11 +1844,11 @@ class Placement(AssignHarness):
         """A batch waiting for a slot, as ``execution slot --holders`` lists it."""
         return {"event": "waiting", "phase": "slot", "order": order, "place": 1, "batch": {"request": request, "command": "x", "kind": kind}}
 
-    def on_mac(self, slots: str = "mac=3 rog=3") -> None:
-        """A wave that places cc runs on mac and rog, mac first; mac has no GPU token."""
+    def on_mac(self) -> None:
+        """A wave that places cc runs on mac and rog, mac first."""
         self.wave = self.write("wave.json", json.dumps(wave_file({"mac": {"needs": ["metal", "cc"]}, "rog": PLACES["rog"]})))
         self.order = placement.Order({"cc": ["mac", "rog"], "metal": ["mac"]}, source="fixture order")
-        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": ROSTER, "FLEET_BOX_CORRECTNESS_SLOTS": slots,
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": ROSTER, "FLEET_BOX_CORRECTNESS_SLOTS": "mac=3 rog=3",
                                         "FLEET_BOX_GPU_TOKENS": "rog=1"})
         self.boxes = {box: self.timed(30, box=box) for box in ("mac", "rog")}
 
@@ -1882,7 +1882,7 @@ class Placement(AssignHarness):
             ("another placed run, queued", [self.metal(movable=True)], self.timed(30, self.queued("m-leg", [1]), box="mac")),
             ("a loop's run", [self.metal(tip_run=True)], plain),
             ("a concluded leg", [self.metal(state="concluded")], plain),
-            ("a leg on rog", [self.metal(box="rog")], plain),
+            ("a leg on minix, which the wave does not place cc on", [self.metal(box="minix")], plain),
             ("a leg that has its slot", [self.metal()], self.timed(30, self.busy(1, 5, "m-leg"), box="mac")),
             ("a standing reservation with nothing queued", [standing], plain),
             ("a batch that names no request, queued", [standing], self.timed(30, self.queued("", [1]), box="mac")),
@@ -1897,27 +1897,37 @@ class Placement(AssignHarness):
                     self.assertEqual((rc, self.calls), (0, [["execution", "run", want]]), err)
                     self.assertNotIn("asked last", out + err)
 
-    def test_the_gpu_token_the_run_would_take_decides(self) -> None:
-        """rog has three slots, slot 1 its GPU token and 2 the short lane; a CUDA leg waits for the token. The log's
-        ``kind`` is what the project's slot plan answered there."""
-        cuda = self.metal("cuda-leg", "rog")
-        for name, shared, options, kind, slots, box in (
-                ("the plan said cpu", "", [], "cpu", [self.busy(1, 5)], "rog"),
-                ("the plan said gpu", "", [], "gpu", [self.busy(1, 5)], "mac"),
-                ("the request says cpu", "", ["--cpu"], "gpu", [self.busy(1, 5)], "rog"),
-                ("the plan never ran there", "", [], "", [self.busy(1, 5)], "mac"),
-                ("shared tokens, a slot past them free", "rog", [], "cpu", [self.busy(1, 5)], "rog"),
-                ("shared tokens, none free", "rog", [], "cpu", [self.busy(1, 5), self.busy(3, 5)], "mac")):
+    def test_the_slots_the_two_want_are_not_compared(self) -> None:
+        """A CUDA leg waits for rog's one GPU token, and the run declares ``--cpu``."""
+        self.on_mac()
+        self.order = placement.Order({"cc": ["rog", "mac"]}, source="fixture order")
+        self.boxes["rog"] = self.timed(30, self.busy(1, 5), self.queued("cuda-leg", [1]), box="rog")
+        rc, _, err = self.place(owed("a", host=None, leg_options=["--cpu"]), answers=self.first("a.on-mac"), records=[self.metal("cuda-leg", "rog")])
+        self.assertEqual((rc, self.calls), (0, [["execution", "run", "a.on-mac"]]), err)
+
+    def test_an_assigned_local_command_waits_by_its_checkout(self) -> None:
+        """It runs in ``execution slot`` with no ``--request`` (the brief's batch form)."""
+        self.on_mac()
+        checkout = self.metal()["checkout"]
+        standing = self.metal("w-mac-iterate", checkout=checkout)
+        standing["request"]["standing"] = True
+
+        def nameless(where: str) -> dict[str, Any]:
+            line = self.queued("", [1, 3])
+            line["batch"] |= {"request": None, "checkout": None, "cwd": where}
+            return line
+
+        for name, record, line, want in (
+                ("queued in its checkout", self.metal(), nameless(checkout), "a.on-rog"),
+                ("queued below it", self.metal(), nameless(checkout + "/sub"), "a.on-rog"),
+                ("running in its checkout", self.metal(), self.busy(1, 5, None, checkout), "a"),
+                ("beside another request's batch in that checkout", self.metal(), self.busy(1, 5, "w-mac-iterate", checkout), "a.on-rog"),
+                ("a worker's own batch in its standing checkout", standing, nameless(checkout), "a")):
             with self.subTest(name):
-                self.on_mac()
-                self.order = placement.Order({"cc": ["rog", "mac"]}, source="fixture order")
-                self.cfg = load_config(SCRIPT, {**self.cfg.env, "FLEET_BOX_CPU_ON_TOKENS": shared})
-                self.boxes = {"rog": self.timed(30, *slots, self.queued("cuda-leg", [1]), box="rog", runs=int(bool(kind)), kind=kind),
-                              "mac": self.timed(30, box="mac", runs=0)}
+                self.boxes["mac"] = self.timed(30, line, box="mac")
                 self.calls.clear()
-                fields = {"leg_options": options} if options else {}
-                rc, _, err = self.place(owed("a", host=None, **fields), answers=self.first(f"a.on-{box}"), records=[cuda])
-                self.assertEqual((rc, self.calls), (0, [["execution", "run", f"a.on-{box}"]]), err)
+                rc, _, err = self.place(owed("a", host="mac"), answers=self.first(want), records=[record])
+                self.assertEqual((rc, self.calls), (0, [["execution", "run", want]]), err)
 
     def test_a_named_box_that_skip_lists_is_looked_at_too(self) -> None:
         """``--skip`` is of alternates: a block's own box is asked all the same."""
@@ -1931,10 +1941,12 @@ class Placement(AssignHarness):
         rc, out, err = self.place(owed("a", host="mac"), answers={"a.on-rog": full, **self.first("a")}, records=[self.metal()])
         self.assertEqual((rc, [c[-1] for c in self.calls]), (0, ["a.on-rog", "a"]), err)
         self.assertIn("EXECUTION_ASSIGNED a\n", out)
+        self.assertIn("\nplaced: mac (request a; asked last: mac (leg m-leg waits there and can run on no other box); full: rog)\n", out)
         self.calls.clear()
-        self.cfg = load_config(SCRIPT, {**self.cfg.env, "FLEET_BOX_GPU_TOKENS": ""})  # every slot of rog is any leg's
         rc, out, err = self.place(owed("a", host="mac"), answers=self.first("a"), records=[self.metal(), self.metal("c-leg", "rog")])
         self.assertEqual((rc, self.calls), (0, [["execution", "run", "a"]]), "a leg on every box moves nothing: " + err)
+        self.assertNotIn("asked last", out + err)
+        self.assertNotIn("placed:", out)
         self.calls.clear()
         rc, _, err = self.place(owed("a", host="mac"), answers={"a": full, "a.on-rog": full}, records=[self.metal()])
         self.assertEqual((rc, [c[-1] for c in self.calls]), (1, ["a.on-rog", "a"]))
