@@ -480,12 +480,17 @@ class Runs(unittest.TestCase):
 
     def test_a_run_traces_the_suite_on_a_clone(self) -> None:
         needs_times(self)
-        tree, out = self.package("exit 3\n", "scripts/py -m ludics.owed --help 2>/dev/null || [ $? = 2 ]\n")
+        # The second also writes a module of its own into its copy, as test_bytecode does.
+        tree, out = self.package("exit 3\n", "scripts/py -m ludics.owed --help 2>/dev/null || [ $? = 2 ]\n"
+                                 "printf 'def go():\\n    print(1)\\n' >lib/ludics/planted.py\n"
+                                 "scripts/py -c 'from ludics import planted; planted.go()'\n")
         self.assertEqual(called(["run", "--only", TWO], out, tree)[0], 0)
         self.assertEqual(sorted(path.name for path in out.iterdir()), ["scripts%test-two.sh.json", "scripts%test-two.sh.log"])
         record = json.loads((out / "scripts%test-two.sh.json").read_text())
         self.assertLessEqual({TWO, "scripts/py", "lib/ludics/owed.py"}, {*record["files"]})
         self.assertNotIn(ONE, record["files"])
+        self.assertIn("owed.py", record["reached"])
+        self.assertNotIn("planted.py", record["reached"])
         rc, printed = called(["run", "--row", "0/2", "--jobs", "2"], out, tree)
         self.assertEqual(rc, 1)
         self.assertIn(f"FAILED {ONE}: ", printed)

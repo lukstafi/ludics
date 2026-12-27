@@ -15,7 +15,8 @@ THE TRACE. HOOK is appended to the clone's ``lib/ludics/__init__.py``, so each i
 imports the package records from its start, in whatever copy of it a suite makes and under whatever
 environment. It records each function of the package that is called (``sys.monitoring``, at its first
 call), except while a module is being imported, and each module file that package code opens as text
-(registry.py and boardstore.py are sent to a box that way). A trace of file opens alone cannot serve:
+(registry.py and boardstore.py are sent to a box that way). A module that the commit does not hold is one that
+a suite wrote into its copy, and is left out. A trace of file opens alone cannot serve:
 every fleet verb imports nearly all of fleetworker/, so it would send every such module to every job
 that runs a verb.
 
@@ -127,6 +128,7 @@ OLD = 1_000_000_000  # the time each file of a clone is set back to; any past ti
 TEXT = "(text)"  # the name recorded for a module file opened as text
 PROBE = ("-m", "ludics.cijobs", "--paths", "README.md")
 PROBED = "cijobs.py"
+# Like the file it is appended to, it loads under Python 3.9, and test_bytecode.py takes any `|` there for a type's.
 HOOK = '''
 
 def _suite_trace(hits: str) -> None:
@@ -141,7 +143,7 @@ def _suite_trace(hits: str) -> None:
     def note(path, name):
         try:
             os.close(os.open(os.path.join(hits, path[len(here):].replace(os.sep, "%") + "@" + name),
-                             os.O_CREAT | os.O_WRONLY, 0o600))
+                             os.O_CREAT + os.O_WRONLY, 0o600))
         except OSError:
             return None  # asked again at the next call
         return monitoring.DISABLE
@@ -343,7 +345,9 @@ def trace(commit: str, out: Path, item: Item) -> int:
             began = time.monotonic()
             rc = subprocess.run(argv, cwd=clone, env={**environment(), **env}, stdin=subprocess.DEVNULL,
                                 stdout=printed, stderr=subprocess.STDOUT, check=False).returncode
-        record.write_text(json.dumps({"commit": commit, "title": item.title, "rc": rc, "reached": recorded(hits),
+        record.write_text(json.dumps({"commit": commit, "title": item.title, "rc": rc,
+                                      "reached": {module: own for module, own in recorded(hits).items()
+                                                  if f"{sm.PACKAGE}/{module}" in names},
                                       "files": was_read(clone, names)}, indent=1) + "\n", encoding="utf-8")
         for made, name in zip((log, record), outputs(item, out), strict=True):
             os.replace(made, name)
