@@ -539,7 +539,7 @@ with the queue, since its assign base was fixed at prep. Optional ``evidence`` (
 EVIDENCE) goes the same way, as ``--evidence``.
 
 A fail-closed allowlist, read each tick (the coordinator may add tasks while the driver runs): any
-other key, a task named twice, a profile that is no profile of the wave file, a ``capacity`` that is no
+other key at the top (named), an entry without one it must have, a task named twice, a profile that is no profile of the wave file, a ``capacity`` that is no
 whole number of at least 0 (A DRAINED BOX, below), a ``host`` that is no box name, a ``hosts`` that is no
 nonempty list of distinct box names or stands beside a ``host``, a ``legs`` element that is no box name
 (ludics#1941: prep splits its ``--legs`` on commas, so ``"a,b"`` was two legs there and none to the
@@ -563,13 +563,20 @@ heartbeat's sleep ends on it: a refused file holds every queued launch, and a re
 for was read only at the next full tick (wave-20261115-ludics: ten minutes). It is no ledger line
 and makes nothing final; a corrected file is read on the next tick, and a different refusal is
 told again. Like the gate's, its "once" is this process's (#1130's fourth item).
-A CLI entry whose task is already prepared (a prep manifest) with another ``acceptance`` than the
-entry names is final attention, and so is one prepared with ``--plan-gate`` (waveprep.py's THE PLAN GATE):
-no entry says it, so a stale re-prep would drop it. Either stays the coordinator's to launch, un-prepared
-or not. One prepared with another ``stage`` is told once per difference
+A HELD ENTRY (ludics#2179) has a key its kind of entry does not take. A key there can only be a
+condition on that entry's task, so it holds that task and no other: it is not prepared, launched or
+cued, a task ``after`` it waits for its row as for any other's, and the rest of the queue goes on. The
+coordinator is told once per set of keys (non-final, in memory), and the corrected entry is served on
+the next tick. Of a held entry only the task id is read: a key this driver does not know may change what
+the others mean. BOUNDARY: every other fault of an entry still refuses the whole file. An entry already
+launched or cued is past its conditions, so its keys are not told.
+A CLI entry whose task is already prepared (a prep manifest) with ``--plan-gate`` (waveprep.py's THE
+PLAN GATE) is final attention: no entry says it, so a stale re-prep would drop it, and it stays the
+coordinator's to launch, un-prepared or not. One prepared with other ``inputs``, ``evidence``,
+``acceptance`` or ``stage`` than the entry names is told once per difference
 (in memory, as the missing prerequisites are) and is not launched while it differs: the prepared
-worker, branch and records are what a launch would use. An entry corrected to the prepared stage
-launches on the next tick; changing the stage itself takes ``wave unprep`` first.
+worker, branch and records are what a launch would use. An entry corrected to what was prepared
+launches on the next tick; changing the preparation itself takes ``wave unprep`` first.
 So does a wave file with no ``vars.MAIN``, the branch a queued task is prepared at. An ``after``
 task that is not queued needs no row yet: it may be a native task the coordinator has still to
 launch. With no file the driver launches nothing.
@@ -696,7 +703,10 @@ by hand past the capacities put 8 workers on a box of 4.
               have gone to sleep. An exit 4 whose line reads ``REFRESH UNRESOLVED`` (ludics#2137) is a
               name ssh refuses, not a sleeping box: shut alike, never woken, and told to be checked.
               A launch whose own gates refuse (``LAUNCH REFUSED``, a preflight)
-              shuts its box the same way, untold beside the retry's own line.
+              shuts its box the same way, untold beside the retry's own line. Not so one for the
+              coordinator's own checkout (preflight.py's THE COORDINATOR'S CHECKOUT, ludics#2179): it
+              says nothing of the box, which was not asked. It shuts none and is told once for all
+              tasks, until its reason changes or a launch ends otherwise (in memory).
 A WAKE FOR A LAUNCH (ludics#1862). Only after every awake place fails, try one box with
 room whose probe exited 4 for want of an answer, in THE CHOICE's order.
 Use THE WAKE's endpoint, roster, lease,
@@ -863,6 +873,7 @@ from ludics.fleetworker.boardstore import LAUNCH_ID
 from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_cpu_on_tokens, box_gpu_tokens
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS
+from ludics.fleetworker.preflight import OWN_CHECKOUT
 from ludics.fleetworker.registry import (ASSIGN_ACTION_REQUIRED, as_object, box_key, displaced_workers, endpoint_boxes,
                                         holder_facts, inputs_problem, one_line, pending_facts)
 from ludics.fleetworker.takeover import DONE_STATES, REQUEST_ID, board_document, state_word
@@ -1065,12 +1076,30 @@ class Queued:
     hosts: tuple[str, ...] = ()  # the boxes the entry may be placed on; () with ``host``, or for any open box
     inputs: tuple[str, ...] = ()
     evidence: tuple[str, ...] = ()  # wave prep's --evidence (waveprep.py's THE EVIDENCE)
+    unknown: str = ""  # A HELD ENTRY (the header): why, naming its unknown keys; no field but ``task`` and ``native`` is read then
 
     def prep_flags(self) -> list[str]:
         return [word for flag, values in (("--input", self.inputs), ("--evidence", self.evidence)) for v in values for word in (flag, v)]
 
     def drained_legs(self, capacity: dict[str, int]) -> set[str]:
         return {box for box in (*self.legs, *self.triage_boxes) if capacity.get(box) == 0}
+
+
+def prepared_otherwise(manifest: dict[str, Any], queued: Queued) -> str:
+    """The first thing a task was prepared with that its queue entry does not name the same (THE QUEUE, the header), as
+    the line to tell, or "" when they agree."""
+    def named(key: str, value: object) -> str:
+        return f"no {key}" if value in ("", []) else f"{key} {value!r}"
+
+    for key, prepared, entry in (("inputs", manifest.get("inputs", []), list(queued.inputs)),
+                                 ("evidence", manifest.get("evidence", []), list(queued.evidence)),
+                                 ("acceptance", manifest.get("acceptance", ""), queued.acceptance),
+                                 ("stage", manifest.get("stage", ""), queued.stage)):
+        if prepared != entry:
+            return (f"the task is prepared with {named(key, prepared)}, and the queue names {named(key, entry)}: a launch would use"
+                    f" what was prepared, so it waits until the entry names the prepared {key} again (or unprep it by hand, to have"
+                    " it prepared as the entry says)")
+    return ""
 
 
 def launch_attempt_id(wave_name: str, task: str, attempt: int) -> str:
@@ -1091,6 +1120,11 @@ def legs_now(wave: Wave) -> Collection[str]:
         return wave.legs
 
 
+NO_TASK = f"is no task id ({TASK.pattern}), or is queued twice"
+OUT_OF_ORDER = ("comes after itself, or is queued after a task that waits on it: the file's order is the launch order, so a task's"
+                " queued prerequisites are above it")
+
+
 def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
     """THE QUEUE (the header): the capacities and the tasks, None with no file, or why it is refused.
     A host with no capacity is the driver's to refuse (``Driver.unplaced``): it takes the board's rows."""
@@ -1102,9 +1136,12 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
         return None
     except (OSError, ValueError) as exc:
         return f"{path} is not readable JSON ({exc})"
-    if not isinstance(data, dict) or set(cast(dict[str, Any], data)) - set(QUEUE_KEYS):
-        return f"{path} is one object with the keys {', '.join(QUEUE_KEYS)} and no other"
+    shape = f"is one object with the keys {', '.join(QUEUE_KEYS)} and no other"
+    if not isinstance(data, dict):
+        return f"{path} {shape}"
     top = cast(dict[str, Any], data)
+    if unknown := unknown_keys(top, QUEUE_KEYS):
+        return f"{path} has unknown key(s) {unknown}: it {shape}"
     raw_capacity: Any = top.get("capacity", {})
     raw_tasks: Any = top.get("tasks", [])
     if not isinstance(raw_capacity, dict) or not isinstance(raw_tasks, list):
@@ -1127,12 +1164,20 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
         named: Any = item.get("profile")
         native = (wave.transport != "cli" if "profile" not in item
                   else isinstance(named, str) and named in wave.profiles and wave.profiles[named].transport != "cli")
-        if native:
-            if set(item) - {"task", *NATIVE_KEYS} or "task" not in item:
-                return (f"{what} is a native entry, which takes task and optionally {', '.join(NATIVE_KEYS)}: the driver prepares"
-                        " nothing for it, so prep's flags are yours when you launch it")
-        elif set(item) - set(QUEUED_REQUIRED) - set(QUEUED_OPTIONAL) or any(key not in item for key in QUEUED_REQUIRED):
-            return f"{what} takes {', '.join(QUEUED_REQUIRED)} and optionally {', '.join(QUEUED_OPTIONAL)}"
+        takes = (f"takes task and optionally {', '.join(NATIVE_KEYS)}: the driver prepares nothing for it, so prep's flags are yours"
+                 " when you launch it" if native else
+                 f"takes {', '.join(QUEUED_REQUIRED)} and optionally {', '.join(QUEUED_OPTIONAL)}")
+        if unknown := unknown_keys(item, ("task", *NATIVE_KEYS) if native else (*QUEUED_REQUIRED, *QUEUED_OPTIONAL)):
+            # A HELD ENTRY (the header). Others name it by its task id, so that must still read.
+            if not isinstance(name, str) or not TASK.fullmatch(name) or any(q.task == name for q in tasks):
+                return f"{what} {NO_TASK}; it has unknown key(s) {unknown}"
+            if name in later:
+                return f"{what} {OUT_OF_ORDER}; it has unknown key(s) {unknown}"
+            tasks.append(Queued(name, "", "", (), "", (), "", "", native, unknown=f"its queue entry has unknown key(s) {unknown}"
+                                f" ({'a native' if native else 'an'} entry {takes})"))
+            continue
+        if any(key not in item for key in (("task",) if native else QUEUED_REQUIRED)):
+            return f"{what} {'is a native entry, which ' if native else ''}{takes}"
         if "inputs" in item and (problem := inputs_problem(item["inputs"])):
             return f"{what}: {problem}"
         if "evidence" in item and (problem := names_problem(item["evidence"])):
@@ -1144,7 +1189,7 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
                 isinstance(v, list) and all(isinstance(x, str) and x for x in cast(list[Any], v)) for v in lists.values()):
             return f"{what}: its values are text, and legs, after, triage_boxes and hosts lists of text"
         if not TASK.fullmatch(texts["task"]) or any(q.task == texts["task"] for q in tasks):
-            return f"{what} is no task id ({TASK.pattern}), or is queued twice"
+            return f"{what} {NO_TASK}"
         chosen = wave.profiles.get(texts["profile"])
         if native:
             pass  # no host, so no capacity: the driver only cues it
@@ -1190,8 +1235,7 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
             return f"{what}: after takes task ids ({TASK.pattern})"
         later.update(cast(list[str], lists["after"]))
         if texts["task"] in later:
-            return (f"{what} comes after itself, or is queued after a task that waits on it: the file's order is the launch"
-                    " order, so a task's queued prerequisites are above it")
+            return f"{what} {OUT_OF_ORDER}"
         tasks.append(Queued(texts["task"], texts["profile"], texts["host"], tuple(cast(list[str], lists["legs"])), texts["mode"],
                             tuple(cast(list[str], lists["after"])), texts["issue"], texts["source"], native, texts["tier"],
                             texts["reassignment_reason"], texts["acceptance"], texts["stage"], texts["triage"], tuple(boxes),
@@ -1557,12 +1601,14 @@ class Driver:
         self.err = ""  # the last call's stderr
         self.queue_refusal = ""  # the queue's refusal last said, so it is said once
         self.queue_missing: dict[str, tuple[str, ...]] = {}  # each task's missing prerequisites last told
-        self.stage_told: dict[str, str] = {}  # each prepared task's stage difference last told (THE QUEUE, the header)
+        self.held_told: dict[str, str] = {}  # A HELD ENTRY (the header): each one's unknown keys last told
+        self.prep_told: dict[str, str] = {}  # each prepared task's difference from its entry last told (THE QUEUE, the header)
         self.triage_told: dict[str, str] = {}  # each triage entry's wait last told (A TRIAGE ENTRY, the header)
         self.drain_told: dict[str, str] = {}  # each refused task's drained box(es) last told (A DRAINED BOX, the header)
         self.legs_told: set[tuple[str, str]] = set()  # independent drains can come and go on the same task
         self.shut: dict[str, float] = {}  # THE PLACEMENT AT LAUNCH: each box no task is placed on, and until when
         self.shut_told: dict[str, str] = {}  # ...and why, as last told
+        self.own_told = ""  # the coordinator's own checkout's refusal last told, whichever task's launch met it
         self.asleep: set[str] = set()  # only an unreachable probe can justify a wake
         self.unread: dict[str, str] = {}  # THE FILL: this pass's stale tasks whose box did not answer, and the box
         self.unread_told: dict[str, str] = {}  # ...and each task's such box as last told, across passes
@@ -2868,6 +2914,15 @@ class Driver:
                         " token for every slot, that is no leg of the task (name its host, or hosts)")
         return ""
 
+    def tell_held(self, held: list[Queued]) -> None:
+        """A HELD ENTRY (the header). Told apart from the launch scan, which can end before it reaches one."""
+        for queued in held:
+            if self.held_told.get(queued.task) != queued.unknown:
+                self.tell(Worker(queued.task, "", "", {}), LAUNCH, f"{queued.unknown}. Such a key may be a condition on the task, so it is not"
+                          " launched, and a task queued after it waits; the rest of the queue goes on. Correct the entry, restart the"
+                          " driver if the key is newer than it, or launch the task by hand")
+        self.held_told = {queued.task: queued.unknown for queued in held}
+
     def tell_drained_legs(self, slot: Worker, queued: Queued, capacity: dict[str, int]) -> None:
         for box in sorted(queued.drained_legs(capacity)):
             if (slot.task, box) not in self.legs_told:
@@ -3002,10 +3057,13 @@ class Driver:
         if queue is None:
             return
         waiting: list[Queued] = []  # the CLI tasks not yet launched (A DRAINED BOX, the header)
+        held: list[Queued] = []  # A HELD ENTRY (the header): those not yet launched
         open_boxes: list[str] = []  # THE PLACEMENT AT LAUNCH: where an entry that names no box may go
         if isinstance(queue, tuple):
-            waiting = [q for q in queue[1] if not q.native
-                       and not past_launch(self.last(Worker(q.task, "", q.host, {}), LAUNCH), rows.get(q.task), BEGUN)]
+            ahead = [q for q in queue[1]
+                     if not past_launch(self.last(Worker(q.task, "", q.host, {}), LAUNCH), rows.get(q.task), BEGUN)]
+            waiting = [q for q in ahead if not q.native and not q.unknown]
+            held = [q for q in ahead if q.unknown]
             try:
                 open_boxes = self.open_boxes(queue[0]) if any(not q.host and not q.hosts for q in waiting) else []
                 queue = self.unplaced(queue[0], waiting, open_boxes, rows) or queue
@@ -3030,6 +3088,7 @@ class Driver:
             if (pending and not q.host and not q.reassignment_reason and not pending.get("reassignment_reason")
                     and not self.unplaced(capacity, [q], open_boxes, {})):
                 alternatives[q.task] = [b for b in self.boxes_of(q, open_boxes) if b != pending.get("agent_host")]
+        self.tell_held(held)
         self.tell_drained(capacity, waiting, rows, open_boxes, alternatives)
         live = slots_held(doc)
         # A SLOT HELD (the header): a launch that may have started a worker whose row does not say so yet.
@@ -3064,6 +3123,8 @@ class Driver:
                                                        f" meanwhile): read its worker's status on {last.get('holds')}; the task is yours from here",
                                holds=last.get("holds"))
                 continue
+            if queued.unknown:
+                continue  # A HELD ENTRY (the header): ``tell_held`` told it
             states = {dep: state_word(rows.get(dep, {}).get("state", "")) for dep in queued.after}
             ended = sorted(dep for dep, word in states.items() if word in DONE_STATES and word not in LANDED)
             if ended:
@@ -3134,40 +3195,18 @@ class Driver:
             # Check saved prep manifest even when the board row is already absent (a rowless fenced unprep).
             manifest = self.prep_manifest(queued.task)
             if manifest:
-                if manifest.get("inputs", []) != list(queued.inputs):
-                    self.attention(slot, LAUNCH, "launch", "prepared measurement inputs differ from the queue:"
-                                   " reconcile the queue or unprep by hand")
-                    continue
-                if manifest.get("evidence", []) != list(queued.evidence):
-                    self.attention(slot, LAUNCH, "launch", "prepared evidence names differ from the queue:"
-                                   " reconcile the queue or unprep by hand")
-                    continue
                 if manifest.get("plan_gate"):
                     self.attention(slot, LAUNCH, "launch", "the task is prepared with --plan-gate, which no queue entry says, and"
                                    " a stale one would be prepared again without it: the queue leaves it to you. Launch it by hand"
                                    " (wave launch, with --plan-only before the launch gate opens); to drop the gate, wave unprep,"
                                    " prep it without --plan-gate and launch it by hand too")
                     continue
-                prep_acc = manifest.get("acceptance", "")
-                if not isinstance(prep_acc, str) or prep_acc != queued.acceptance:
-                    self.attention(
-                        slot, LAUNCH, "launch",
-                        f"the task is prepared with acceptance={prep_acc or 'standard'!r}, and the queue names"
-                        f" acceptance={queued.acceptance or 'standard'!r}: reconcile the queue or unprep by hand",
-                    )
-                    continue
-                prep_stage = manifest.get("stage", "")
-                if not isinstance(prep_stage, str) or prep_stage != queued.stage:
-                    def named(stage: object) -> str:
-                        return f"stage {stage!r}" if stage else "no stage"
-                    why = (f"the task is prepared with {named(prep_stage)}, and the queue names {named(queued.stage)}: its"
-                           " worker and branch are the prepared ones, so it is not launched until the entry names the"
-                           " prepared stage again (or unprep it by hand)")
-                    if self.stage_told.get(queued.task) != why:
+                if why := prepared_otherwise(manifest, queued):
+                    if self.prep_told.get(queued.task) != why:
                         self.tell(slot, LAUNCH, why)
-                        self.stage_told[queued.task] = why
+                        self.prep_told[queued.task] = why
                     continue
-                self.stage_told.pop(queued.task, None)
+                self.prep_told.pop(queued.task, None)
             home = record.host if record else ""
             steps: Any = manifest.get("done")
             fenced = isinstance(steps, list) and cast(list[Any], steps)[-1:] == [FENCE]
@@ -3487,6 +3526,7 @@ class Driver:
                               launch_id=launch_id)
                 raise
         said = (substitution(done.out).splitlines() or [f"wave launch exit {done.rc}"])[-1]
+        own_told, self.own_told = self.own_told, ""  # kept by the same refusal alone: after any other end it is told again
         if done.rc == 0:
             # PAIRED PLANNING (the header): the planner reads the tree the worker launched from. A driver
             # stopped before it started leaves none, and the worker's PLAN_READY is then unpaired attention.
@@ -3497,16 +3537,24 @@ class Driver:
         gate = PRESTART.search(said) or PRESTART.search(self.err)
         if done.rc == 1 and gate:
             said = gate.group(0).strip()
+            until = now() + RETRY
+            refusal = said.startswith("LAUNCH REFUSED ")
+            why = said.partition(": ")[2] if refusal else ""  # past the label, which names the task's worker
+            if why.startswith(OWN_CHECKOUT):
+                if why != own_told:
+                    self.tell(slot, LAUNCH, f"every queued launch is refused until this checkout is repaired, and no box is shut for it"
+                                            f" (each task is tried again every {RETRY} s): {why}")  # whole: it names the checkout
+                self.own_told = why
+                # No try of the task's own: its first refusal past this one is still told.
+                return self.note(slot, LAUNCH, "launch", "retry", said[:300], tries=0, next=until, launch_id=launch_id)
             tries = int(last.get("tries", 0)) + 1 if last is not None and last.get("status") == "retry" else 1
             if tries == 1:
                 self.tell(slot, LAUNCH, f"the queued launch was refused and is tried again every {RETRY} s: {said[:300]}")
-            until = now() + RETRY
-            shut = said.startswith("LAUNCH REFUSED ")
-            if shut:
+            if refusal:
                 self.shut[host] = until
                 self.asleep.discard(host)
             return self.note(slot, LAUNCH, "launch", "retry", said[:300], tries=tries, next=until, launch_id=launch_id,
-                             **({"shut": host} if shut else {}))
+                             **({"shut": host} if refusal else {}))
         # A SLOT HELD (the header): only wave launch's own refusal is known to have started nothing.
         started_nothing = done.rc == 1 and said.startswith("WAVE LAUNCH REFUSED ")
         self.attention(slot, LAUNCH, "launch", f"wave launch exit {done.rc}: {said[:300]}; the task is yours from here",
