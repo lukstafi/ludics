@@ -31,7 +31,7 @@ SCHEDULED_GUARDS = {
     "windows-git-bash": "${{ !cancelled() && github.event_name == 'schedule' && needs.git-bash.result != 'success' }}",
     "macos-weekly": "${{ !cancelled() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}",
 }
-SUITE_MAP_GUARD = {"suite-map-weekly": "${{ !cancelled() && github.event_name == 'schedule' && needs.judge.result != 'success' }}"}
+SUITE_MAP_GUARD = {"suite-map-weekly": "${{ !cancelled() && github.event_name == 'schedule' && (needs.judge.result != 'success' || needs.judge.outputs.gaps != '0') }}"}
 RECORDED_TIMES_GUARD = {"recorded-times-weekly": "${{ !cancelled() && github.event_name != 'pull_request' && (needs.compare.result != 'success' || needs.compare.outputs.stale == 'true') }}"}
 
 
@@ -55,7 +55,7 @@ def reporter(text, name):
     return "\n".join(line[10:] for line in runs[0].splitlines()) + "\n"
 
 
-def run_reporter(shell, rc, existing, pages=None, report="fixture report: workflow X failed"):
+def run_reporter(shell, rc, existing, pages=None, report="fixture report: workflow X failed", result="failure"):
     with tempfile.TemporaryDirectory(prefix="reporter-probe-") as tmp:
         root = Path(tmp)
         gh = root / "gh"
@@ -81,7 +81,7 @@ elif sys.argv[1] == "api":
                    REPORT=report, GH_TOKEN="fixture-only",
                    GITHUB_SERVER_URL="https://example.invalid",
                    GITHUB_REPOSITORY="fixture/repository", GITHUB_RUN_ID="42",
-                   GITHUB_RUN_ATTEMPT="2", GITHUB_SHA="0123abcd", RESULT="failure",
+                   GITHUB_RUN_ATTEMPT="2", GITHUB_SHA="0123abcd", RESULT=result,
                    PAGES=json.dumps(pages),
                    BRANCH="main")
         subprocess.run(["bash", "-eu", "-o", "pipefail", "-c", shell], env=env,
@@ -239,15 +239,29 @@ class SuiteMapReport(unittest.TestCase):
         text = (ROOT / ".github/workflows/suite-map-weekly.yml").read_text()
         shell = reporter(text, "suite-map-weekly")
         for existing in ("", "123"):
-            for report, want in (("a.py: its line misses two", "a.py: its line misses two"),
-                                 ("", "The judge printed nothing, so no line was judged.")):
-                with self.subTest(existing=existing, report=report):
-                    lookup, post = run_reporter(shell, "", existing, report=report)
+            for result, title, report, want in (
+                ("failure", "suite map: the weekly trace is red", "a.py: its line misses two", "a.py: its line misses two"),
+                ("cancelled", "suite map: the weekly trace is red", "", "The judge printed nothing, so no line was judged."),
+                ("success", "suite map: the weekly trace names gaps", "LEFT OUT a.py: two", "LEFT OUT a.py: two"),
+            ):
+                with self.subTest(existing=existing, result=result):
+                    lookup, post = run_reporter(shell, "", existing, report=report, result=result)
                     self.assertEqual(lookup[:2], ["issue", "list"])
+                    self.assertEqual(lookup[lookup.index("--search") + 1], f'"{title}" in:title')
                     self.assertEqual(post[:2], ["issue", "comment" if existing else "create"])
                     body = post[post.index("--body") + 1]
+                    if not existing:
+                        self.assertEqual(post[post.index("--title") + 1], title)
+                    self.assertEqual("is red" in body or "Still red" in body, result != "success")
                     self.assertIn(f"\n~~~text\n{want}\n~~~", body)
                     self.assertIn("https://example.invalid/fixture/repository/actions/runs/42", body)
+        # The gaps that send a green run's report: the two kinds of line that no exit status counts.
+        count = re.search(r"^ +printf 'gaps=%s\\n' \"\$\((.*)\)\"$", text, re.M)[1]
+        for lines, want in (("LEFT OUT a.py: x\nNOT AN INPUT b: y\n", "2"), ("0 runs left out by 0 lines\nNOT JUDGED c: LEFT OUT \n", "0")):
+            with tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "report").write_text(lines)
+                done = subprocess.run(["bash", "-c", count], env=dict(os.environ, RUNNER_TEMP=tmp), capture_output=True, text=True)
+                self.assertEqual(done.stdout.strip(), want)
         # The report job runs after a judge that failed, and the judge after a row that did.
         self.assertIn("\n    needs: judge\n", text)
         self.assertIn("\n    needs: trace\n", text)
