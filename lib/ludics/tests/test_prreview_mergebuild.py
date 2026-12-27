@@ -1277,8 +1277,10 @@ class Build(Repo):
                 self.assertIn(says, out)
                 self.assertIn("(git: no answer in 1s", out)  # a line of its own
                 self.assertNotIn("warning: first", out)
-        said = proc.Completed(128, "", "ssh: no route to host\nfatal: Could not read from remote repository.\n")
-        self.assertEqual(mergebuild.first_line(said), "ssh: no route to host")  # a fetch's cause
+        with failing_git("fetch", status=128, said="ssh: no route to host\nfatal: Could not read from remote repository.\n"):
+            rc, out = self.build(head)
+        self.assertEqual(rc, 3, out)
+        self.assertIn(" failed (ssh: no route to host), so the merge commit was not built.", out)
 
     def test_a_textual_conflict_is_refused(self) -> None:
         head, _ = self.sides("keep", "seam() { :; }")
