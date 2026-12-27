@@ -320,14 +320,16 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' pr-review ') }}
     runs-on: ubuntu-latest
-    # The plain pass, in two jobs since ludics#974: one job of every suite reached p90 1140s on
-    # ubuntu-26.04 (28 green runs, 41894599794 1153s), within a minute of THE CAPS' target. The
-    # suites are split by measured step time, the base gate's and the build gate's here (576s by
-    # their p90s), the merge, status and watch suites in part 2 (561s); x1.5. The suite list is
-    # held whole by check-prompts.sh's fixture register: every ship-pr/scripts/test-*.sh owes a
-    # `run:` line in an Ubuntu job of this file, so a suite dropped from both parts is red there.
-    # The hostile-locale pass and the CRLF jq repeat are the jobs after part 2 (ludics-lite#474).
-    timeout-minutes: 15
+    # The plain pass, in two parts since ludics#974, split by measured step time: the base gate's and
+    # the build gate's suites here, the status and watch suites in part 2. The merge suite is a job
+    # of its own since ludics#2252. The suite list is held whole by check-prompts.sh's fixture
+    # register: every ship-pr/scripts/test-*.sh owes a `run:` line in an Ubuntu job of this file, so
+    # a suite dropped from all three is red there. The hostile-locale pass and the CRLF jq repeat
+    # are the jobs after them (ludics-lite#474).
+    # The caps of the five pr-review jobs are x1.5 of the slowest of the 33 green main runs from
+    # 51973019762 to 52095929434 (2026-12-26 and 27), and two minutes for growth: the suites had
+    # outgrown every one of the caps before. Here p90 787s, slowest 804s (51995361905).
+    timeout-minutes: 23
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-jq
@@ -364,16 +366,13 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' pr-review-2 ') }}
     runs-on: ubuntu-latest
-    # Part 1's other half (ludics#974): these suites' p90s summed to 561s, x1.5. Above the floor
-    # since ludics#975's PR, and 23 since ludics#1639's: the p90 over 47 green runs of 2026-12-24
-    # was 1087s, 882s of it the four suites beside api-contract (merge alone 504s), whose cases now
-    # run one section of the contract each, under a fifth of its 206s: ceil(1.5 x 919s) = 23.
-    timeout-minutes: 23
+    # Part 1's other half. With the merge suite it reached p90 1201s, slowest 1278s (52047115133),
+    # which asks for a cap over the ceiling. Without it, by the steps of the runs part 1 names: p90
+    # 665s, slowest 711s.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-jq
-      - name: Exercise the merge command's head binding and close-out refusals
-        run: ship-pr/scripts/test-pr-review-merge.sh
       - name: Exercise the status line's conflict flag and the watch-time drift read
         run: ship-pr/scripts/test-pr-review-status.sh
       - name: Exercise what ends a watch and the clock a due review is late against
@@ -382,6 +381,22 @@ jobs:
         run: ship-pr/scripts/test-pr-review-reply.sh
       - name: Exercise the live-API contract's own logic against a fixture world
         run: ship-pr/scripts/test-pr-review-api-contract.sh
+
+  pr-review-merge:
+    # Not a third part: the parts keep their names, so what an open pull request's checks recorded
+    # of their suites still counts (lib/ludics/bash5.py reads a job by its name).
+    name: pr-review fixtures, merge (ubuntu)
+    needs: changes
+    if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' pr-review-merge ') }}
+    runs-on: ubuntu-latest
+    # Out of part 2 (ludics#2252). By that step's time and the setup's, in the runs part 1 names:
+    # p90 537s, slowest 568s (52047115133).
+    timeout-minutes: 17
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-jq
+      - name: Exercise the merge command's head binding and close-out refusals
+        run: ship-pr/scripts/test-pr-review-merge.sh
 
   pr-review-hostile:
     name: pr-review fixtures, hostile runner, shard ${{ strategy.job-index }} of ${{ strategy.job-total }} (ubuntu)
@@ -396,16 +411,15 @@ jobs:
     # PR_REVIEW_HOSTILE_CUTS; the row passes job-index/job-total, so a matrix that loses a row no
     # longer matches the cut list and the runner refuses it, and a new suite lands in some part.
     # Four parts since ludics#1450: the lib-suite half reached p90 879s, max 900s (56 green runs of
-    # 2026-12-05; 47533710517 and 47543241626 900s) and was cancelled at the cap. The suites'
-    # per-run hostile-pass sums of that day give part p90s of 353s (to budget; 58 green runs),
-    # 338s (checks-absent, lib; the 56 runs with both old rows green), 416s (merge alone; max
-    # 427s; 56) and 392s (reply to watch; 56), x1.5 inside the cap. fail-fast off, so one red
-    # row does not cancel another into a stopped, unjudged one.
+    # 2026-12-05; 47533710517 and 47543241626 900s) and was cancelled at the cap. The cap is the
+    # slowest row's, over the runs part 1 names: p90s of 349s (to budget), 437s (checks-absent,
+    # lib), 553s (merge alone) and 674s (reply to watch), slowest 727s (merge, 52047115133).
+    # fail-fast off, so one red row does not cancel another into a stopped, unjudged one.
     strategy:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3]
-    timeout-minutes: 15
+    timeout-minutes: 21
     env:
       PR_REVIEW_HOSTILE_CUTS: test-pr-review-checks-absent.sh|test-pr-review-merge.sh|test-pr-review-reply.sh
     steps:
@@ -422,13 +436,9 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' pr-review-crlf ') }}
     runs-on: ubuntu-latest
-    # The hostile job's tail until ludics-lite#403 slowed both past its cap: 140-166s on v2
-    # (runs 37390277847 attempt 2, 37404230827), x1.5, at the 5-minute floor. 8 since ludics#862:
-    # re-measured over the 15 green runs among the last 40 of 2026-11-03 (236-287s; 41662625375
-    # 287s, 41668635945 282s), p90 ~282s, x1.5; two attempts at 315s and 317s timed out green steps.
-    # 10 since ludics#955, on ubuntu-26.04: 336-418s over its 28 green runs (41873261135 both
-    # attempts 418s), p90 394s, x1.5.
-    timeout-minutes: 10
+    # The hostile job's tail until ludics-lite#403 slowed both past its cap. Over the runs part 1
+    # names: p90 491s, slowest 497s (52083875504).
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-jq

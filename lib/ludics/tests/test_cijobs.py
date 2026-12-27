@@ -15,7 +15,7 @@ from ludics.checkprompts.registers import SKILL_SCRIPTS
 from ludics.checkprompts.tree import Report, Tree
 
 ROOT = Path(__file__).resolve().parents[3]
-PR_REVIEW = {"pr-review", "pr-review-2", "pr-review-hostile", "pr-review-crlf"}
+PR_REVIEW = {"pr-review", "pr-review-2", "pr-review-merge", "pr-review-hostile", "pr-review-crlf"}
 FLEET = {"fleet-worker", "fleet-helpers"}
 UNITS = {"python", "python-unit"}
 READ = {"python-unit"}  # what a Markdown file that a unit module reads runs: pyright reads none
@@ -66,10 +66,10 @@ class Live(unittest.TestCase):
             ("lib/ludics/prreview/gate.py", PR_REVIEW | {"fleet-worker"} | UNITS),  # prs imports it, by mergebuild.py
             ("lib/ludics/prreview/images.py", PR_REVIEW | {"fleet-worker"} | UNITS),
             ("lib/ludics/prreview/checkruns.py", PR_REVIEW | FLEET | UNITS),  # every fleet verb, at start-up
-            ("lib/ludics/prreview/mergedry.py", {"pr-review-2", "pr-review-hostile"} | UNITS),
+            ("lib/ludics/prreview/mergedry.py", {"pr-review-2", "pr-review-merge", "pr-review-hostile"} | UNITS),
             ("lib/ludics/fleetworker/board.py", FLEET | UNITS),
             ("lib/ludics/proc.py", EVERY - {"wake-lab", "windows-driver"}),
-            ("lib/ludics/fs.py", PR_REVIEW | FLEET | UNITS),  # as checkruns.py
+            ("lib/ludics/fs.py", PR_REVIEW - {"pr-review-2"} | FLEET | UNITS),
             ("lib/ludics/owed.py", UNITS),
             ("lib/ludics/tests/wave_harness.py", UNITS),
             ("issue-wave/scripts/test-windows-driver.ps1", {"windows-driver"} | UNITS),
@@ -110,10 +110,11 @@ class Live(unittest.TestCase):
     def test_the_jobs_a_module_reaches_across_the_package(self) -> None:
         """Modules a job runs though it is not their own command's: a trace of every suite job
         found each of these pairs, and each was once missing from the map."""
-        merge = {"pr-review-2", "pr-review-hostile"}
+        merge = {"pr-review-merge", "pr-review-hostile"}
+        gated = PR_REVIEW - {"pr-review-2"}  # merge's own gates, which no suite of part 2 reaches
         for module, jobs in (
-            ("fleetworker/config.py", PR_REVIEW),  # merge's lease and measurement gates load it
-            ("fleetworker/transport.py", PR_REVIEW),
+            ("fleetworker/config.py", gated),  # merge's lease and measurement gates load it
+            ("fleetworker/transport.py", gated),
             ("fleetworker/farside.py", merge),
             ("fleetworker/leg.py", {"fleet-helpers"}),
             ("fleetworker/wave.py", {"fleet-helpers"}),
@@ -123,10 +124,10 @@ class Live(unittest.TestCase):
             ("postmergecleanup/shellquote.py", {"fleet-worker"}),
             ("prreview/advisoryreds.py", {"fleet-worker"}),  # the review kit's TRUSTED
             ("prreview/buildhistory.py", {"pr-review"}),
-            ("prreview/checkpoint.py", PR_REVIEW),
+            ("prreview/checkpoint.py", gated),
             ("prreview/drift.py", {"pr-review-crlf"}),
             ("prreview/jqsem.py", {"fleet-helpers"}),
-            ("prreview/measurement.py", PR_REVIEW),
+            ("prreview/measurement.py", gated),
             ("prreview/mergebuild.py", PR_REVIEW | {"fleet-worker"}),  # prs reads a build's lock
             ("prreview/reply.py", {"pr-review-crlf"}),
             ("prreview/rerun.py", {"pr-review-crlf"}),
