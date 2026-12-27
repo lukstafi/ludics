@@ -25,7 +25,8 @@ def _served_from() -> str:
     return ""
 
 
-if _home := _served_from():
+# A test run keeps nothing: its package may be one under test, and the cache is what live waves start from.
+if "unittest" not in sys.modules and (_home := _served_from()):
     from ludics import bytecode
 
     bytecode.keep(_home)

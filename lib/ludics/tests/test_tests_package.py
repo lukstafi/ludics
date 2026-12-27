@@ -1,6 +1,6 @@
 """The test package's initializer clears git's repository-local variables (#1437) and shuts the
-box's Git out (#502, ``BoxGit``), its polling state (#2117, ``BoxState``) and its cache of compiled
-modules (``BoxBytecode``).
+box's Git out (#502, ``BoxGit``), its polling state (#2117, ``BoxState``). A test
+run also leaves the box's cache of compiled modules alone (``BoxBytecode``), by the rule in ``ludics/__init__.py``.
 
 A git hook or ``git rebase --exec`` exports ``GIT_INDEX_FILE`` (and ``GIT_DIR`` ...) as absolute
 paths. A case's scratch ``git init``/``git add`` under them stages its fixture files into the
@@ -249,19 +249,22 @@ class BoxState(unittest.TestCase):
 
 
 class BoxBytecode(unittest.TestCase):
-    def test_a_run_keeps_none_of_the_modules_it_imports(self) -> None:
-        """In a home that serves this checkout, where a start without the initializer keeps them."""
-        for first, kept in (("ludics", True), ("ludics.tests", False)):
-            with self.subTest(first), tempfile.TemporaryDirectory(prefix="tests-bytecode-") as tmp:
+    def test_a_test_run_leaves_no_cache_of_compiled_modules(self) -> None:
+        """Each way to start one, in a home that serves this checkout. An ordinary start there keeps its modules."""
+        case = "Served.test_only_the_checkout_at_home_ludics_is_kept"
+        by_name, runner = f"ludics.tests.test_bytecode.{case}", str(Path(LIB).parent / "scripts" / "run-python-tests.py")
+        starts = {"an entry point's": ["-c", "import ludics.fleetworker.config"], "unittest": ["-m", "unittest", by_name],
+                  "the shard runner": [runner, "--foreign-env", "--modules", by_name],
+                  "by path": [str(Path(LIB, "ludics", "tests", "test_bytecode.py")), case]}
+        for start, args in starts.items():
+            with self.subTest(start), tempfile.TemporaryDirectory(prefix="tests-bytecode-") as tmp:
                 home = Path(os.path.realpath(tmp))
                 (home / "ludics").symlink_to(Path(LIB).parent)
-                subprocess.run([sys.executable, "-B", "-c", f"import {first}, ludics.prreview.budget"], check=True,
-                               env={**os.environ, "HOME": str(home), "PYTHONPATH": LIB})
-                names = [p.name for p in (home / ".cache" / "ludics" / "bytecode").glob("*/*")]
-                if kept:
-                    self.assertIn("ludics.prreview.budget", names)
-                else:
-                    self.assertEqual(names, ["ludics.tests"])
+                done = subprocess.run([sys.executable, "-B", *args], capture_output=True, text=True, check=False,
+                                      env={**os.environ, "HOME": str(home), "PYTHONPATH": LIB})
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                kept = home / ".cache" / "ludics" / "bytecode" / str(sys.implementation.cache_tag) / "ludics.fleetworker.config"
+                self.assertEqual((kept.exists(), (home / ".cache").exists()), (True, True) if start == "an entry point's" else (False, False))
 
 
 if __name__ == "__main__":
