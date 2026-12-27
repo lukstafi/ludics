@@ -101,7 +101,8 @@ reserved) while another loop of its wave is overdue on the box and waits for it:
     loop's name. Any other run (a targeted rerun, a hand-made id, a payload that is itself the file
     at the mark's path) neither waits so nor is turned away so. Nor does a reserved run, which yields only
     to measurement: a loop beside one that owns a slot of the box still yields to its every run, so no
-    backend's loop is homed there.
+    backend's loop is homed there. That stays so (ludics#2189): launches wait for the cc loop's verdict,
+    so no other loop may load its box and slow it.
   - WAITS: a start this verb turned away before its command (step 2, or this rule) leaves the mark
     ``<prefix>.waiting`` beside its payload, which for ``wave loop`` is the wave's ``logs/``, shared by its
     loops: ``{"wave", "loop", "box", "at", "poll", "overdue_after"}``, ``at`` in seconds since the epoch.
