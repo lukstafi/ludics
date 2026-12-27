@@ -120,7 +120,7 @@ ask for the need rather than a box: give `"needs":"<need>"` with a `runner`, lea
 `execution_host`, `clone` and `checkout`, and name the request `@@WAVE@@-@@T@@-<need>-<k>`.
 Assignment places it on a box the wave allows for that need that has a free slot: the one expected
 to finish first by recorded times of that exact command, else the project's order decides. Giving `execution_host`, `clone` and `checkout` as well asks your box first; the
-run moves only when that box has no free slot. A measurement always names its box. A placed run is
+run moves when that box has no free slot, or when a leg that can run nowhere else waits there. A measurement always names its box. A placed run is
 assigned under its own id, `<your id>.on-<box>`, with a `placed:` line naming the box: use that
 assigned id in `EXECUTION_RESULT` and `EXECUTION_REBIND`. A project may refuse a form of run that
 could not count for a merge; for a run that is no merge evidence, add `"merge_evidence":false`.

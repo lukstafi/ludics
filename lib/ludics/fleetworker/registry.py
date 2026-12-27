@@ -539,6 +539,13 @@ a placed run answers it, and two placements of one request on two boxes refuse e
 the callers raced. The boundary: the registry checks the shape and the uniqueness; which box was
 chosen, and why, are assign's.
 
+THE MOVABLE REQUEST (ludics#2247). `"movable": true` beside a non-standing correctness request, on
+`reserve` or `run`, says that another box could have taken the run: `execution assign` writes it for a
+request with a need that several boxes serve, on whichever of them it is reserved. The record keeps it as
+a top-level `movable`. Assign alone reads it (THE LEG WITH ONE BOX): a record without it is a run that can
+go nowhere else. It is no part of what a retry must repeat, since the wave's boxes may have changed: the
+record keeps what its first reservation said.
+
 THE PENDING WINDOW (ludics#1187). A new window whose box holds outstanding non-standing correctness
 records (a loop run, a worker's leg) cannot open, and once a loop runs back to back it would never
 find the gap between its runs. (A window behind another measurement is refused as before: one
@@ -1031,6 +1038,13 @@ def placed_for_ok(value: Any, action: str, request: Record) -> str:
     return value
 
 
+def movable_ok(value: Any, action: str, request: Record) -> bool:
+    """THE MOVABLE REQUEST's mark (see the header), by its shape."""
+    if value is not True or action not in ("reserve", "run") or request["kind"] != "correctness" or request.get("standing"):
+        refuse("movable, true or absent, marks a non-standing correctness run, made by execution reserve or run only")
+    return True
+
+
 def logical_identity(record: Record) -> str:
     """THE PLACED REQUEST: the request a record answers, its ``placed_for`` or else its own id, casefolded."""
     return str(record.get("placed_for") or record["request_id"]).casefold()
@@ -1174,7 +1188,7 @@ def halt_reason(marker: str) -> str:
 
 
 BESIDE = frozenset({"checkout", "triage_boxes", "triage_halt", "tip_run", "slot_reservation", "reserved_by", "integration_leg",
-                    "inputs", "owner_branch", "settings_only", "placed_for", "owed_run"})
+                    "inputs", "owner_branch", "settings_only", "placed_for", "movable", "owed_run"})
 """What a reservation's payload carries beside its request (THE CHECKOUT's reason, in the header)."""
 HALT_MARKS = ("tip_run", "slot_reservation", "owed_run")   # the three of WHAT A HALT ADMITS that are marks
 
@@ -1443,6 +1457,11 @@ def validate_record(data: Any, path: Path) -> Record:
             placed_for_ok(record["placed_for"], "run", record["request"])
         except ValueError:
             refuse(f"invalid placed_for: {path}")
+    if "movable" in record:
+        try:
+            movable_ok(record["movable"], "run", record["request"])
+        except ValueError:
+            refuse(f"invalid movable: {path}")
     if "released_at" in record and waiter_time(record["released_at"]) is None:
         refuse(f"invalid released_at: {path}")
     if "leg_attempt" in record and (record.get("window") is not True or "released_at" not in record
@@ -2476,6 +2495,7 @@ def main(argv: list[str]) -> None:
                 placed_for = placed_for_ok(placed_for, action, request)
             except ValueError as exc:
                 raise AssignmentInput(str(exc)) from exc
+        movable = "movable" in data and movable_ok(data["movable"], action, request)
         if "triage_boxes" in data and not appointed_away:
             triage_boxes = triage_boxes_ok(triage_boxes, request)
             for box in triage_boxes:
@@ -2584,10 +2604,13 @@ def main(argv: list[str]) -> None:
                 record["settings_only"] = True
             if placed_for is not None:
                 record["placed_for"] = placed_for
+            if movable:
+                record["movable"] = True
             beside = {k: v for k, v in (("checkout", checkout), ("triage_boxes", triage_boxes), ("tip_run", tip_run),
                                         ("slot_reservation", slot_reservation), ("reserved_by", reserved_by),
                                         ("integration_leg", integration_leg), ("inputs", inputs), ("owner_branch", owner_branch),
-                                        ("settings_only", settings_only), ("placed_for", placed_for))
+                                        ("settings_only", settings_only), ("placed_for", placed_for),
+                                        ("movable", movable or None))
                       if v is not None}
             events.append(("reserve", {**request, **beside}))
         if dispatch:
