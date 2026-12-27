@@ -19,6 +19,7 @@ own program written over the generated one, keeping this class for the directory
 
 import contextlib
 import json
+import marshal
 import os
 import shlex
 import shutil
@@ -31,14 +32,17 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
+# Built-in modules alone: importing json costs a run half as much again as starting Python, and one
+# case may run a fake thirty times (#2276). The log's lines are what json.dumps would write.
 _PROGRAM = """\
-import json, os, sys
+import marshal, os, sys
+from _json import encode_basestring_ascii as quoted
 here = os.path.dirname(os.path.abspath(__file__))
 argv = sys.argv[1:]
 with open(os.path.join(here, "calls.jsonl"), "a", encoding="utf-8") as log:
-    log.write(json.dumps(argv) + "\\n")
-with open(os.path.join(here, "script.json"), encoding="utf-8") as f:
-    script = json.load(f)
+    log.write("[" + ", ".join(map(quoted, argv)) + "]\\n")
+with open(os.path.join(here, "script.marshal"), "rb") as f:
+    script = marshal.load(f)
 if "order" in script:
     with open(os.path.join(here, "calls.jsonl"), encoding="utf-8") as log:
         n = sum(1 for _ in log) - 1
@@ -139,8 +143,8 @@ class FakeTool:
                      "otherwise": None if otherwise is None else _answer(otherwise), "through": through})
 
     def _write(self, script: dict[str, object]) -> None:
-        with open(os.path.join(self.dir, "script.json"), "w", encoding="utf-8") as f:
-            json.dump(script, f)
+        with open(os.path.join(self.dir, "script.marshal"), "wb") as f:
+            marshal.dump(script, f)  # read by this same interpreter, the program's
         log = os.path.join(self.dir, "calls.jsonl")
         if os.path.exists(log):
             os.remove(log)

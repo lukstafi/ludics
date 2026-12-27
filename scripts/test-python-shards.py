@@ -61,6 +61,7 @@ def _main_over(
     with mock.patch.object(shards, "modules", return_value=known), \
             mock.patch.object(shards, "resolve_cuts", return_value=cuts or []), \
             mock.patch.object(shards, "run_modules", return_value=passed) as ran, \
+            mock.patch.object(shards, "kept_bytecode", lambda _lib: contextlib.nullcontext()), \
             mock.patch.object(sys, "path", list(sys.path)), mock.patch.dict(os.environ), \
             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
         try:
@@ -855,7 +856,8 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                 "import json, os, tempfile, unittest\nclass T(unittest.TestCase):\n    def test_seen(self):\n"
                 "        t = tempfile.gettempdir()\n"
                 "        print('SEEN ' + json.dumps([os.environ.get(n) for n in ('FLEET_BOX_GPU_TOKENS',\n"
-                "            'FLEET_ADDED_LATER', 'FX_PIN')] + [os.environ['TMPDIR'], t, os.path.realpath(t), os.listdir(t)]))\n",
+                "            'FLEET_ADDED_LATER', 'FX_PIN')] + [os.environ['TMPDIR'], t, os.path.realpath(t),\n"
+                "            [n for n in os.listdir(t) if not n.startswith('ludics-tests-bytecode.')]]))\n",
                 encoding="utf-8")
 
             def seen(*argv: str):
@@ -887,6 +889,51 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                 self.assertEqual(rc, 2, stderr)
                 self.assertIn("--foreign-env requires a run", stderr)
                 ran.assert_not_called()
+
+    def test_a_run_gives_what_its_tests_start_compiled_modules_that_an_edit_outdates(self):
+        """#2276: a -B start under each kind of run reads the package's module and the standard library's
+        from the run's directory, runs an edit that keeps the source's size and time, and finds the
+        directory gone afterwards; a module that does not import costs the others nothing."""
+        with tempfile.TemporaryDirectory(prefix="python-shards-kept-") as temporary:
+            root = Path(temporary).resolve()
+            package = root / "lib" / "ludics"
+            package.mkdir(parents=True)
+            (root / "tmp").mkdir()
+            (root / "scripts").mkdir()
+            shutil.copy(ROOT / "scripts/run-python-tests.py", root / "scripts")
+            (package / "__init__.py").write_text("", encoding="utf-8")
+            (package / "broken.py").write_text("import json, no_such_module\n", encoding="utf-8")
+            probe = package / "probe.py"
+            (root / "lib" / "test_seen.py").write_text(
+                "import json, os, subprocess, sys, unittest\nfrom pathlib import Path\n"
+                f"PROBE = Path({str(probe)!r})\n"
+                "def start():\n"
+                "    done = subprocess.run([sys.executable, '-B', '-v', '-c', 'import ludics.probe'], capture_output=True,\n"
+                f"        text=True, check=True, env={{**os.environ, 'PYTHONPATH': {str(root / 'lib')!r}}})\n"
+                "    kept = [line for line in done.stderr.splitlines() if ' matches ' in line\n"
+                "            and line.lstrip('# ').startswith(os.environ['PYTHONPYCACHEPREFIX'])]\n"
+                "    return [done.stdout.strip(), any('probe' in k for k in kept), any(os.sep + 'json' + os.sep in k for k in kept)]\n"
+                "class T(unittest.TestCase):\n    def test_seen(self):\n"
+                "        first, was = start(), PROBE.stat()\n"
+                "        PROBE.write_text(PROBE.read_text().replace('one', 'two'))\n"
+                "        os.utime(PROBE, ns=(was.st_atime_ns, was.st_mtime_ns))\n"
+                "        print('SEEN ' + json.dumps([first, start(), os.environ['PYTHONPYCACHEPREFIX']]))\n",
+                encoding="utf-8")
+            for argv in (["--shard", "0/1"], ["--all"], ["--modules", "test_seen"]):
+                with self.subTest(argv=argv):
+                    probe.write_text("import json\nprint('one')\n", encoding="utf-8")
+                    done = subprocess.run(
+                        [sys.executable, "-B", str(root / "scripts/run-python-tests.py"), *argv],
+                        capture_output=True, text=True, check=False,
+                        env={**os.environ, "PYTHON_TEST_CUTS": "", "TMPDIR": str(root / "tmp")})
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    rows = re.findall(r"^SEEN (.*)$", done.stdout + done.stderr, re.M)
+                    self.assertEqual(len(rows), 1, done.stderr)
+                    before, after, kept = json.loads(rows[0])
+                    self.assertEqual((before, after), (["one", True, True], ["two", False, True]))
+                    self.assertEqual(Path(kept).parent, root / "tmp")
+                    self.assertEqual(os.listdir(root / "tmp"), [])
+                    self.assertEqual(list(package.rglob("__pycache__")), [])
 
     def test_a_temp_directory_inside_a_checkout_is_refused(self):
         """#2117: one line naming both directories, exit 2, nothing loaded; a linked worktree's .git

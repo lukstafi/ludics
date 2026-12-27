@@ -7,14 +7,17 @@ own. It is a module of its own so that the two suites fall in different shards o
 import contextlib
 import io
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 from ludics import cli
 from ludics.prreview import mergebuild
 from ludics.prreview.mergebuild import BuildConfig
+from ludics.tests.peerplan_harness import running
 
 
 def git(cwd: str, *args: str) -> str:
@@ -107,6 +110,20 @@ class Repo(unittest.TestCase):
         git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/main")
         self.tip = git(self.work, "rev-parse", "HEAD")
         return head
+
+    def staying(self, name: str) -> tuple[str, str]:
+        """A command that says its pid in a file and stays 30 s, and the file. ``assert_ended`` then asks
+        for that process, where a mark it would write later costs the case the wait for it (#2276)."""
+        said = os.path.join(self.dir, name)
+        return f"sh -c {shlex.quote(f'echo $$ >{shlex.quote(said)}; exec sleep 30')}", said
+
+    def assert_ended(self, said: str, message: str) -> None:
+        with open(said, encoding="utf-8") as f:
+            pid = int(f.read())
+        until = time.monotonic() + 5  # a killed process is there until it is reaped
+        while running(pid):
+            self.assertLess(time.monotonic(), until, message)
+            time.sleep(0.05)
 
     def refs(self) -> str:
         return git(self.clone, "for-each-ref", "--format=%(refname) %(objectname)")

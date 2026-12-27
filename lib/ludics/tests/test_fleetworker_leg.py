@@ -2898,6 +2898,9 @@ class WorktreeWait(unittest.TestCase):
     """THE WORKTREE WAIT (ludics#1662): ``leg_flock <bound> <line>`` on descriptor 9 of its shell,
     against a holder in another process (another open of the lock's file, as another leg's is)."""
 
+    # A shell that keeps fd 9 open once it has said the helper's status, until the test closes its stdin.
+    KEEP = 'echo "rc=$?"\nread -r _\n'
+
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
@@ -2972,7 +2975,7 @@ class WorktreeWait(unittest.TestCase):
         # The confirm checkpoint's finding 1 on #1672: the waiting line's write blocks on a full pipe
         # while the holder releases; the lock is free again before the bound has passed, but the
         # helper may not report a contended acquisition after it. Its shell keeps fd 9 (the open
-        # file, and so the lock) for seconds after the helper exits: a lock taken late must be
+        # file, and so the lock) after the helper exits, until the probe is over: a lock taken late must be
         # released by the helper itself.
         # Synchronized on the contended write itself (findings 8 and 4 on #1720): the helper's stderr is
         # wrapped so that it signals a separate pipe right before each write, and that write -- made
@@ -3000,9 +3003,9 @@ class WorktreeWait(unittest.TestCase):
         holder = self.hold(60)
         script = (f"SKILLS_REPO={shlex.quote(str(ROOT))}\n" + leg.WORKTREE
                   + f"LEG_FLOCK_PY={shlex.quote(tell + leg.LEG_FLOCK_PY)}\n"
-                  + 'exec 9>>"$1"\nleg_flock 4 "waiting for it" "$$"; echo "rc=$?"\nsleep 7\n')
-        shell = subprocess.Popen(["bash", "-c", script, "x", str(self.lock)], stdout=subprocess.PIPE,
-                                 stderr=write_end, pass_fds=(told_w,))
+                  + 'exec 9>>"$1"\nleg_flock 4 "waiting for it" "$$"; ' + self.KEEP)
+        shell = subprocess.Popen(["bash", "-c", script, "x", str(self.lock)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=write_end, pass_fds=(told_w,))
         os.close(told_w)
         told, _, _ = select.select([told_r], [], [], 30)
         signalled = os.read(told_r, 1) if told else b""
@@ -3037,9 +3040,9 @@ class WorktreeWait(unittest.TestCase):
         holder = self.hold(60)
         script = (f"SKILLS_REPO={shlex.quote(str(ROOT))}\n" + leg.WORKTREE
                   + f"LEG_FLOCK_PY={shlex.quote(held_past + leg.LEG_FLOCK_PY)}\n"
-                  + 'exec 9>>"$1"\nleg_flock 2 "waiting for it" "$$"; echo "rc=$?"\nsleep 6\n')
-        shell = subprocess.Popen(["bash", "-c", script, "x", str(self.lock)], stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, pass_fds=(told_w,))
+                  + 'exec 9>>"$1"\nleg_flock 2 "waiting for it" "$$"; ' + self.KEEP)
+        shell = subprocess.Popen(["bash", "-c", script, "x", str(self.lock)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(told_w,))
         os.close(told_w)
         assert shell.stdout is not None and shell.stderr is not None
         self.assertEqual(shell.stderr.readline(), b"waiting for it\n")

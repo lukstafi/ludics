@@ -983,17 +983,16 @@ class Build(Repo):
 
     def test_a_process_the_build_leaves_behind_is_ended(self) -> None:
         head, _ = self.sides("keep", "seam() { :; }")
-        survived = os.path.join(self.dir, "survived")
+        staying, said = self.staying("left-behind")
         os.chdir(self.clone)
         out = io.StringIO()
-        command = f"(sleep 2; echo survived > {survived}) & sh ./api.sh"
+        command = f"{staying} & while [ ! -s {said} ]; do sleep 0.05; done; sh ./api.sh"
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             mergebuild._build(  # pyright: ignore[reportPrivateUsage]
                 "owner/repo", "7", head, "main", self.tip, BuildConfig(command, ("*.sh",), 60), "test"
             )
         self.assertIn("PASSED", out.getvalue())
-        time.sleep(3)
-        self.assertFalse(os.path.exists(survived), "the group was ended after its leader exited")
+        self.assert_ended(said, "the group was ended after its leader exited")
 
     def test_the_command_is_told_both_sides_and_the_parent_order(self) -> None:
         """THE COMMAND'S CONTRACT (ludics-lite#635): HEAD's first parent is the base's tip, its
@@ -1606,9 +1605,7 @@ class Build(Repo):
                 else:
                     head = git(self.remote, "rev-parse", "refs/pull/7/head")
                 refs = self.refs()
-                marker = os.path.join(self.dir, f"started-{sig}")
-                survived = os.path.join(self.dir, f"survived-{sig}")
-                command = f"echo started > {marker}; sleep 3; echo survived > {survived}"
+                command, marker = self.staying(f"started-{sig}")
                 # SIGINT's Python handler is put back first: a parent that runs detached (bg-run.sh)
                 # can hand its children SIGINT ignored, and Python then installs none.
                 code = (
@@ -1631,7 +1628,7 @@ class Build(Repo):
                 )
                 try:
                     for _ in range(200):
-                        if os.path.exists(marker):
+                        if os.path.exists(marker) and os.path.getsize(marker):
                             break
                         time.sleep(0.05)
                     self.assertTrue(os.path.exists(marker), "the build started")
@@ -1642,8 +1639,7 @@ class Build(Repo):
                         child.kill()
                         child.wait()
                 self.assertNotEqual(rc, 0)
-                time.sleep(4)
-                self.assertFalse(os.path.exists(survived), "the build was stopped with the merge")
+                self.assert_ended(marker, "the build was stopped with the merge")
                 self.assert_untouched(refs)
 
     @unittest.skipIf(os.name == "nt", "POSIX signals")
@@ -3969,12 +3965,11 @@ class PostMerge(Repo):
                               f" of {at}: {by_hand}{shlex.quote(command)}", out)
                 self.assertNotIn("command finished", out)
                 self.assertEqual("no ref\n" in out, ran)
-        Path(self.seen).unlink(missing_ok=True)
-        with mock.patch.object(mergebuild, "POST_MERGE_TIMEOUT", 1):
-            out = self.after(f"(sleep 3; {mark}) & sleep 30")
-        self.assertIn("post-merge command did not finish within 1s", out)
-        time.sleep(3)
-        self.assertFalse(os.path.exists(self.seen), "what it left running was ended with it")
+        staying, said = self.staying("left-running")
+        with mock.patch.object(mergebuild, "POST_MERGE_TIMEOUT", 2):
+            out = self.after(f"{staying} & sleep 30")
+        self.assertIn("post-merge command did not finish within 2s", out)
+        self.assert_ended(said, "what it left running was ended with it")
 
     def test_a_clone_read_git_does_not_answer_stops_it(self) -> None:
         """#2104: it neither runs in a clone that may be partial nor changes merge's exit."""
@@ -4007,14 +4002,14 @@ class PostMerge(Repo):
         signal.signal(signal.SIGINT, signal.default_int_handler)
         for sig in (signal.SIGTERM, signal.SIGINT):
             with self.subTest(sig=sig):
+                staying, said = self.staying(f"signalled-{int(sig)}")
                 with self.assertRaises(cli.Exit) as caught:
-                    self.after(f"kill -{int(sig)} {os.getpid()}; sleep 3; echo ran >{shlex.quote(self.seen)}")
+                    self.after(f"{staying} & while [ ! -s {said} ]; do sleep 0.05; done; kill -{int(sig)} {os.getpid()}; wait")
                 self.assertEqual(caught.exception.rc, 128 + sig)
                 self.assertIn(f"post-merge command was interrupted by signal {int(sig)}; it was stopped and its scratch"
                               " removed, and owner/repo#7 stays MERGED", caught.exception.message)
                 self.assertEqual(os.listdir(self.temp), [], "the scratch is gone")
-        time.sleep(3)
-        self.assertFalse(os.path.exists(self.seen), "the command was ended")
+                self.assert_ended(said, "the command was ended")
 
 
 if __name__ == "__main__":
