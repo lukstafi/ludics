@@ -56,6 +56,28 @@ class Holds(MergeCase):
                 done = self.run_cmd(entry, "merge", "o/r#7")
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+    def test_a_stale_confirm_refuses_before_the_base_and_the_build(self) -> None:
+        """ludics#2246: with a merge-build config, a held head ends on the read before the build, in the
+        words of the read before the call. An override is not refused there and posts nothing yet."""
+        hexed: list[Route] = [(w if isinstance(w, When) else [n.replace("headsha", H) for n in w], rc, out.replace("headsha", H), err)
+                              for w, rc, out, err in GREEN]
+        stale = json.dumps([posted("at-open", "aaaaaaaa", BLOCKING), posted("confirm", "0123abcd", "VERDICT: clean")])
+        comments: Route = (["issues/7/comments?per_page=100"], 0, stale + "\n", "")
+        config: Route = (["contents/.github/ship-pr-merge-build"], 0, "command touch built\ntrigger always\n", "")
+        entry = self.entries()[0]
+        self.route([comments, *hexed])
+        plain = self.run_cmd(entry, "merge", "o/r#7")
+        self.route([config, comments, *hexed])
+        held = self.run_cmd(entry, "merge", "o/r#7")
+        self.assertEqual((held.returncode, held.stderr.splitlines()[-1]), (1, plain.stderr.splitlines()[-1]))
+        self.assertIn("the newest names another head, 0123abcd", held.stderr)
+        self.assertFalse(any("compare/" in " ".join(c) for c in self.calls()), "the base's drift, which a build needs, is not read")
+        self.route([config, comments, *hexed])
+        over = self.run_cmd(entry, "merge", "o/r#7", "--over-checkpoint", "the maintainer cleared it")
+        self.assertNotIn("the review checkpoint holds it", over.stderr)
+        self.assertNotEqual(over.returncode, 0, "no clone here to build in: " + over.stdout + over.stderr)
+        self.assertEqual([c for c in self.calls() if c[:3] == ["api", "-X", "POST"]], [])
+
     def test_measurement_checkpoint_holds_moved_head_and_override_clears(self) -> None:
         hexed: list[Route] = [(w if isinstance(w, When) else [n.replace("headsha", H) for n in w], rc, out.replace("headsha", H), err)
                               for w, rc, out, err in GREEN]
