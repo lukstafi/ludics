@@ -5,7 +5,8 @@ paragraphs: module paths, module.py:NAME, the literal issue-wave/templates/ key
 and suitemap.FILES over exact suite paths, section substrings or argument-free
 globs, and for a path these leave uncovered the triggers that
 `scripts/preflight.sh guards` prints. No other Markdown or call graph is inferred. Also select edited suites
-themselves and, for lib/, pyright with a note on the unit modules, whose full run is CI's, and ahead of those the option
+themselves, with each suite that sources an edited one by a line `source "...name"` or `. "...name"`, itself or
+through another, and, for a lib/ file that is no Markdown, pyright with a note on the unit modules, whose full run is CI's, and ahead of those the option
 classification for any prreview/ path, whether or not its options changed.
 Report every otherwise uncovered path: a *.py below lib/ludics/tests/ that is no
 test_*.py is a helper of the unit modules alone (test_owed.py holds every suite
@@ -25,7 +26,9 @@ env.get("KEY", default), and optionally a new DEFAULT_NAME string assignment
 used there. Require one modified mapped module with a direct .name load in
 its new blob. Include that module's whole line. This does not look through
 getattr, infer receiver types or search unchanged files for other readers.
-No alias or import resolution. The fixture register marks CI-only runs.
+No alias or import resolution there. A note names the unit modules whose import statements name a
+changed module and which its own line leaves out: a gap in the map, or an import that tests nothing of it.
+The fixture register marks CI-only runs.
 Fleet sections require suitecalls' exact column-zero headers in SECTIONS order
 and a standalone closing } completing the group under bash -n. Everything
 between groups, setup, helpers and SECTIONS itself is shared. Ambiguity selects
@@ -98,6 +101,8 @@ SWEEPS = tuple(f"scripts/test-{name}.sh" for name in (
 SWEEP_NOTE = ("# these suites also judge files across the checkout, so check the scope of each guard before carrying"
               " its green: " + " ".join(SWEEPS))
 PREFLIGHT = "scripts/preflight.sh"
+IMPORT = re.compile(r"(?m)^[ \t]*(?:from|import)[ \t](?:[^\n(\\]|\\\n)*(?:\([^)]*\))?")
+IMPORT_NOTE = "and are not on its line, so check whether they test the change:"
 UNCOMPARED = "no two versions were compared, as with --paths, a new file or a mode change"
 OPTIONS = ["# quick first check for a new pr-review option:",
            "scripts/py -m unittest ludics.tests.test_prreview_pathargs"]
@@ -484,6 +489,41 @@ def read_as_text(path: str, line: list[tuple[str, ...]], tree: Tree, mapping: sm
     return [run for run in line if run[0] in suites]
 
 
+def sourcing(tree: Tree, library: str) -> list[str]:
+    """The suites whose own lines source this one, or source one that does."""
+    texts = {suite: tree.read(suite) or "" for suite in sm.suites(tree) if suite.endswith(".sh")}
+    found = [library]
+    for one in found:
+        line = re.compile(rf"""(?m)^[ \t]*(?:source|\.)[ \t]+["']?(?:[^\s"']*/)?{re.escape(one.rpartition("/")[2])}(?=["'\s]|$)""")
+        found += [suite for suite, text in texts.items() if suite not in found and line.search(text)]
+    return found[1:]
+
+
+def importers(tree: Tree, module: str) -> list[str]:
+    """The unit modules with an import statement that names the module, or a name of it. One that does not
+    parse counts by its text."""
+    stem = module.removesuffix(".py").rpartition("/")[2]
+    dotted = "ludics." + module.removesuffix(".py").replace("/", ".")
+    found: list[str] = []
+    for suite in sm.suites(tree):
+        text = tree.read(suite) or "" if suite.startswith(UNITS) else ""
+        # Only a likely file is parsed: parsing them all takes seconds.
+        if not any(re.search(rf"\b{stem}\b", statement[0]) for statement in IMPORT.finditer(text)):
+            continue
+        try:
+            nodes = list(ast.walk(ast.parse(text.encode("latin1"))))
+        except (SyntaxError, ValueError):
+            found.append(suite)
+            continue
+        names = {alias.name for node in nodes if isinstance(node, ast.Import) for alias in node.names}
+        for node in nodes:
+            if isinstance(node, ast.ImportFrom):
+                names |= {str(node.module), *(f"{node.module}.{alias.name}" for alias in node.names)}
+        if dotted in names:
+            found.append(suite)
+    return found
+
+
 def cuts(tree: Tree, workflow: str, name: str) -> list[str]:
     return cut_list(tree.read(workflow) or "", workflow, name)
 
@@ -591,7 +631,7 @@ def select(change: Change, diff: list[Change], tree: Tree, mapping: sm.SuiteMap)
         notes.append(f"# {FLEET} changed: {listed}" if selected else f"# {FLEET} changed: all sections, {why}")
         line = [(path, *selected)]
     elif path in known:
-        line = [] if quiet else [(path,)]
+        line = [] if quiet else [(path,), *((suite,) for suite in sourcing(tree, path))]
         if fnmatchcase(path, PR_REVIEW):
             at = cuts(tree, SKILL_SCRIPTS, "PR_REVIEW_HOSTILE_CUTS")
             line.append((HOSTILE_RUNNER, f"{sum(cut <= path.rpartition('/')[2] for cut in at)}/{len(at) + 1}"))
@@ -605,6 +645,9 @@ def select(change: Change, diff: list[Change], tree: Tree, mapping: sm.SuiteMap)
             if module in keys and any(k.startswith(module + ":") for k in mapping):
                 notes.append(f"# whole file {path}: {why_whole(change, module, mapping)}")
             line = [run for part in keys for run in mapping[part]]
+            named = {run[0] for run in [*mapping[module], *line]}
+            if missing := [suite[len(UNITS):-3] for suite in importers(tree, module) if suite not in named]:
+                notes.append(f"# these import {path} {IMPORT_NOTE} {' '.join(missing)}")
     elif path.startswith(UNITS) and path.endswith(".py") and not path.startswith(UNITS + "test_"):
         notes.append(f"# only unit modules import helper {shell_quote(u(path))}, and CI runs them all")
     elif not path.startswith(sm.PACKAGE + "/") and (due := guards(tree, path)):
@@ -668,7 +711,7 @@ def owe(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> tuple[Runs, lis
             add(runs, path, *args)
         if not selected:
             bare.append(change.path)
-    if any(change.path.startswith("lib/") for change in diff):
+    if any(change.path.startswith("lib/") and not change.path.endswith(".md") for change in diff):
         add(runs, PYRIGHT)
     return runs, result, bare
 
