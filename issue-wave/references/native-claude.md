@@ -220,11 +220,11 @@ and a release through five PRs on 2026-09-15 with no stranded worker.
    ([executions.md](executions.md#exclusivity-and-the-run-time-slots)), its deadline your
    `--deadline`, else the block's, else an hour. Its stdout is the message: an `EXECUTION_ASSIGNED <request_id>` paragraph (command,
    revision, checkout, log) for each block whose step exited 0, and nothing for one refused, so a
-   refused window can never be assigned. A `head-of:` request is assigned at the record's
+   refused window can never be assigned; or, exit 0, the `EXECUTION_REFUSED` of a turn
+   `merge-check` refuses: no retry. A `head-of:` request is assigned at the record's
    `resolved_revision`, never the branch. Its stderr has one `ASSIGN ASSIGNED|REFUSED|ALREADY|UNKNOWN
-   <id>` line per block. The coordinator resumes the worker by its agent ID (the runtime's
-   continue-an-agent form: SendMessage to the agent's name or ID, never a fresh Agent call) with
-   that stdout, when not empty. For a block refused, hold the worker idle
+   <id>` line per block. The coordinator resumes the worker (SendMessage
+   to its name or ID, never a fresh Agent call) with any stdout. For another refused block, hold the worker idle
    ([Idle workers](#idle-workers)) and run the same call again later: a block already assigned answers
    `ALREADY` and is neither dispatched nor printed again. Or answer `EXECUTION_REFUSED <reason>`
    so the worker keeps implementing. An `UNKNOWN` is reconciled, never retried blind.

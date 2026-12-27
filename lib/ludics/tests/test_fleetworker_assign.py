@@ -2457,6 +2457,19 @@ esac"""
         self.assertIn("ASSIGN NOTE a: whether it could count for a merge is not known (it ended with exit 124 (its time ran out)", err)
         self.assertRegex(err, r"ASSIGN NOTE b: .*\(the 1 s for this call's checks ran out\)")
 
+    def test_a_git_that_hangs_is_inside_the_bound(self) -> None:
+        """Whatever git is asked first, the lookup of its own variables included: one hung git, one note."""
+        shim = self.enterContext(tempfile.TemporaryDirectory())
+        with open(os.path.join(shim, "git"), "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\nexec sleep 20\n")
+        os.chmod(os.path.join(shim, "git"), 0o755)
+        began = time.monotonic()
+        with (mock.patch.object(mergecheck, "BUDGET", 1.0),
+              mock.patch.dict(os.environ, {"PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"})):
+            said = mergecheck.ask(self.repo, self.tip, "exit 1", [], mergecheck.Budget().left)
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertEqual(said, mergecheck.Unsaid("the 1 s for this call's checks ran out"))
+
     def test_a_call_the_message_would_not_answer_whole_goes_to_the_coordinator(self) -> None:
         """Its message says that nothing of the turn is reserved: a sibling already dispatched, the refused request
         itself still ``reserved``, or a block that --request leaves out, makes that untrue or unknown."""

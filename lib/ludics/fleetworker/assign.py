@@ -441,11 +441,12 @@ never inferred from command text; this records a requested checkout, not proof a
 stdout is the message, the assignments only, and a closing line asking for one ``EXECUTION_RESULT``
 line per assignment (or THE CHECK BEFORE THE SLOT's refusal, alone); for a native worker it is what the coordinator sends with SendMessage.
 ``--message`` and ``--status`` are under THE OUTPUT RULE (outputs.py), read against the base, the
-requests (redirected into ``-`` included) and the ``--wave`` file. ``--message <file>`` writes the same text to the file, and only when something was assigned, so a
-retry that assigns nothing never overwrites the earlier message. ``--unstick <box> <name>`` (a CLI
+requests (redirected into ``-`` included) and the ``--wave`` file. ``--message <file>`` writes the same text to the file, and only when there is
+a message, so a retry that assigns nothing never overwrites the earlier one. ``--unstick <box> <name>`` (a CLI
 worker; it requires ``--message``) then runs ``fleet-worker.sh unstick <box> <name> --message <file>``
-once, only when something was assigned and the lease was not lost; a failed unstick leaves the
-records dispatched and is said with the command that resends the file (exit 4): never assign again.
+once, only when there is a message and the lease was not lost; a failed unstick leaves the records
+dispatched (after a refusal there are none) and is said with the command that resends the file (exit 4):
+never assign again. A refusal that was delivered answers the turn: nothing of it waits for a retry.
 
 THE CLI WORKER'S RESUME (ludics#1696). A base whose ``transport`` is ``cli`` names a detached CLI
 worker, which no message reaches but an ``unstick``, so such a call without ``--unstick`` is usage
@@ -1520,6 +1521,12 @@ def merge_check(cfg: Config, block: dict[str, Any], repository: str, facts: Fact
     return mergecheck.ask(facts.checkout, sha, command, argv, left) if isinstance(sha, str) else mergecheck.Unsaid(one_line(sha[0]))
 
 
+def quoted(text: str) -> str:
+    """A check's words for a line of stderr. ``wave drive`` looks for ``ASSIGN ALREADY <id>:`` anywhere in that stream,
+    and one already running is not changed by a fix here, so no ``ASSIGN`` of the check's own is left as it was."""
+    return text.replace("ASSIGN ", "\\u0041SSIGN ")
+
+
 def refusal_text(refusals: list[tuple[dict[str, Any], list[str]]]) -> str:
     """The worker's message of THE CHECK BEFORE THE SLOT. The check's lines are indented, so none reads as a marker."""
     texts = ["\n".join((f"EXECUTION_REFUSED {block['request_id']}: the project's own check says this run could not count for a"
@@ -2379,9 +2386,9 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
             shown_id = one_line(execution.shown(block["request_id"]))
             match merge_check(cfg, block, base_fields["repository"], facts, left):
                 case mergecheck.Unsaid(why=why):
-                    err(f"ASSIGN NOTE {shown_id}: whether it could count for a merge is not known ({why}); asked as before")
+                    err(f"ASSIGN NOTE {shown_id}: whether it could count for a merge is not known ({quoted(why)}); asked as before")
                 case mergecheck.Refused(said=said):
-                    err(f"ASSIGN REFUSED {shown_id}: the project's merge-check refuses it: {' '.join(said)[:400]}; nothing asked")
+                    err(f"ASSIGN REFUSED {shown_id}: the project's merge-check refuses it: {quoted(' '.join(said))[:400]}; nothing asked")
                     refused.append((block, said))
                 case None:
                     pass
@@ -2397,7 +2404,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                     answering(listed, i) or execution.record_of(listed, i) for i in ids):
                 status.refused = [block["request_id"] for block, _ in refused]
                 return finish(hand_over(refusal_text(refused), "nothing is reserved"))
-            held = [f"{one_line(execution.shown(block['request_id']))}: the project's merge-check refuses it: {' '.join(said)[:400]}"
+            held = [f"{one_line(execution.shown(block['request_id']))}: the project's merge-check refuses it: {quoted(' '.join(said))[:400]}"
                     " (its worker is not told: this call does not answer the whole turn)" for block, said in refused]
         return finish(ASSIGN_ACTION_REQUIRED, ACTION_REQUIRED_LINE + "; ".join(stopped + held)) if held else None
 

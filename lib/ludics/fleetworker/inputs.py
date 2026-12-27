@@ -10,11 +10,13 @@ no inference from a command. A failed or incomplete Git listing is never an empt
 Like merge-build, merge-tree needs Git >= 2.38 and may add objects to the object store.
 """
 
+import os
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from ludics import agy, proc
+from ludics import proc
+from ludics.fleetworker.farside import clear_git_repo_vars
 from ludics.fleetworker.revision import SHA40
 from ludics.prreview.measurement import hits, unmatched
 
@@ -39,9 +41,12 @@ class Uncompared:
 
 
 def git(checkout: str, *args: str, timeout: float | None = None, index: str = "") -> proc.Completed:
-    """``timeout`` replaces the command's own bound; ``index`` is a private index file to use."""
+    """``timeout`` replaces the command's own bound; ``index`` is a private index file to use. This one
+    process is all it starts, so the bound covers the call."""
+    env = dict(os.environ)
+    clear_git_repo_vars(env)
     return proc.run_tool("git", ["-C", checkout, *args], stdin=subprocess.DEVNULL,
-                         env={**agy.environment(), "GIT_NO_REPLACE_OBJECTS": "1", "GIT_TERMINAL_PROMPT": "0",
+                         env={**env, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_TERMINAL_PROMPT": "0",
                               **({"GIT_INDEX_FILE": index} if index else {})},
                          timeout=timeout or (FETCH_TIMEOUT if args[0] == "fetch" else 60))
 
