@@ -798,6 +798,7 @@ planclaim.py
 
 worktreeadd.py
     issue-wave/scripts/test-fleet-worker.sh "launch / attach" "execution leg" tip-run sibling-scan "wave kit"
+    issue-wave/scripts/test-cache-misses.py
     ship-pr/scripts/test-post-merge-cleanup.sh
     lib/ludics/tests/test_worktreeadd.py
     lib/ludics/tests/test_bash_fragments.py
