@@ -87,10 +87,10 @@ the resolved decimal issue number (the source for a post-wave task). The worker 
 its profile is the other arm's, its resolved kind differs from the arm's, or its model or effort
 differs where both name one. So a third profile of the arm's kind and model (a native alias of a
 CLI arm) is on it, and so is the wave's own worker of that kind. Where ``split`` names profiles, a
-second NOTE says when the arm's profile or the worker leaves its effort unnamed: ``wave ab`` counts a
-row in a declared arm only when both name it (waveab.py, THE DECLARED ARM). A gemini model's slug
-carries its effort, so a gemini one is never noted. The text form's arm is a kind alone (``LEGACY_SPLIT_KINDS``). The
-check reads neither tier nor prose. A ``--reassignment-reason <reason>`` is a nonblank single line
+second NOTE says when the arm's profile or the worker leaves its model or its effort unnamed: ``wave ab``
+counts a row in a declared arm only when both name both (waveab.py, THE DECLARED ARM). A gemini model's
+slug carries its effort, so a gemini one is noted for its model alone. The text form's arm is a kind
+alone (``LEGACY_SPLIT_KINDS``). The check reads neither tier nor prose. A ``--reassignment-reason <reason>`` is a nonblank single line
 of printable text; it suppresses both NOTEs and is stored verbatim on the board row and with its
 resolved prep inputs.
 Presence of that field marks the reassignment. The comparison changes neither the worker nor
@@ -753,12 +753,16 @@ def note_issue_number_split(prep: Prep) -> None:
                  f"{shlex.quote(prep.issue_ref or prep.source_ref)} is {parity}: the split assigns {assigned}. Prep used {chosen}.")
     if not name:
         return
-    unnamed = [f"the arm's profile {shlex.quote(name)}"] if arm.kind != "gemini" and not arm.effort else []
-    if prep.kind != "gemini" and not prep.effort and prep.profile != name:
-        unnamed.append(f"the worker's profile {shlex.quote(prep.profile)}" if prep.profile else "the wave default")
-    if unnamed:
+    sides = [(f"the arm's profile {shlex.quote(name)}", arm.kind, arm.model, arm.effort)]
+    if prep.profile != name:
+        worker = f"the worker's profile {shlex.quote(prep.profile)}" if prep.profile else "the wave default"
+        sides.append((worker, prep.kind, prep.model, prep.effort))
+    unnamed = {"model": [who for who, _, model, _ in sides if not model],
+               "effort": [who for who, kind, _, effort in sides if kind != "gemini" and not effort]}
+    said = [f"no {what} is named by {' or '.join(who)}" for what, who in unnamed.items() if who]
+    if said:
         cli.note(f"WAVE PREP NOTE {shlex.quote(prep.task)}",
-                 f"no effort is named by {' or '.join(unnamed)}: wave ab will not count this row in the split's declared arm.")
+                 f"{' and '.join(said)}: wave ab will not count this row in the split's declared arm.")
 
 
 def note_tier_profile(prep: Prep) -> None:

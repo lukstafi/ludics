@@ -207,9 +207,12 @@ class MixedWave(WaveDirCase):
 
     def issue_number_split(self, split: Any = SPLIT) -> None:
         data = wave_data(self.dir, split=split, **MIXED)
-        data["profiles"] = {**MIXED["profiles"], "neon": {"transport": "cli", "kind": "gemini"},
-                            "sol-native": {"transport": "subagent", "kind": "codex", "effort": "medium"},
+        data["profiles"] = {**MIXED["profiles"], "neon": {"transport": "cli", "kind": "gemini", "model": "gemini-4-neon-high"},
+                            "neon-bare": {"transport": "cli", "kind": "gemini"},
+                            "sol-native": {"transport": "subagent", "kind": "codex", "model": "gpt-6.1-sol", "effort": "medium"},
                             "sol-bare": {"transport": "subagent", "kind": "codex", "model": "gpt-6.1-sol"},
+                            "sol-default": {"transport": "subagent", "kind": "codex", "effort": "medium"},
+                            "sol-unset": {"transport": "subagent", "kind": "codex"},
                             "astra": {"transport": "cli", "kind": "codex", "model": "gpt-6.1-astra", "effort": "medium"}}
         self.write("wave.json", json.dumps(data))
         self.write("tasks/t45.md", "# Task @@T@@: @@ISSUE@@\n")
@@ -241,7 +244,7 @@ class MixedWave(WaveDirCase):
                 with self.subTest(profile=profile):
                     rc, out, err = self.prep(task, "--base", "main", "--profile", profile)
                     self.assertEqual(rc, 0, out + err)
-                    self.assertNotIn("WAVE PREP NOTE", err, "the arm's own profile, and one of its kind naming no other model")
+                    self.assertNotIn("WAVE PREP NOTE", err, "the arm's own profile, and one of its kind, model and effort")
 
     def test_issue_number_split_notes_another_model_of_the_arms_kind(self) -> None:
         self.issue_number_split()
@@ -283,6 +286,30 @@ class MixedWave(WaveDirCase):
                     self.assertEqual(rc, 0, out + err)
                     self.assertEqual(err, note(task, who))
 
+    def test_issue_number_split_notes_a_model_the_arm_or_the_worker_leaves_unnamed(self) -> None:
+        """wave ab counts a row in its declared arm only when both name the model, gemini included (ludics#2188)."""
+        tail = ": wave ab will not count this row in the split's declared arm.\n"
+        both = {**SPLIT, "odd": "sol-unset", "even": "neon-bare"}
+        cases = (("t42", "neon-bare", SPLIT, "no model is named by the worker's profile neon-bare"),
+                 ("t43", "sol-default", SPLIT, "no model is named by the worker's profile sol-default"),
+                 ("t45", "sol-unset", SPLIT, "no model is named by the worker's profile sol-unset and no effort is named by"
+                                             " the worker's profile sol-unset"),
+                 ("p8", "neon-bare", both, "no model is named by the arm's profile neon-bare"),
+                 ("p9", "neon", both, "no model is named by the arm's profile neon-bare"),
+                 ("p10", "sol-default", both, "no model is named by the arm's profile sol-unset or the worker's profile"
+                                              " sol-default and no effort is named by the arm's profile sol-unset"))
+        self.write("tasks/p9.md", "# Task @@T@@\n")
+        self.write("tasks/p10.md", "# Task @@T@@\n")
+        with self.world():
+            for task, profile, split, said in cases:
+                with self.subTest(task=task, profile=profile):
+                    self.issue_number_split(split)
+                    source = ("--source", "43" if task == "p10" else "42") if task.startswith("p") else ()
+                    rc, out, err = self.prep(task, "--base", "main", "--profile", profile, *source)
+                    self.assertEqual(rc, 0, out + err)
+                    self.assertIn(f"WAVE PREP {task}: ready:", out)
+                    self.assertEqual(err, f"WAVE PREP NOTE {task}: {said}{tail}")
+
     def test_the_text_form_of_the_split_assigns_a_kind(self) -> None:
         self.issue_number_split("issue-number")
         with self.world():
@@ -303,7 +330,7 @@ class MixedWave(WaveDirCase):
         self.assertIn(f"reassignment_reason={reason}", self.shim_calls[-1])
         self.assertEqual(self.manifest("t43")["reassignment"],
                          {"wave": "wv", "reason": reason, "issue": "o/up#43", "source": "", "host": "mac", "transport": "cli",
-                          "kind": "gemini", "model": "", "effort": ""})
+                          "kind": "gemini", "model": "gemini-4-neon-high", "effort": ""})
 
     def test_reprep_rechecks_the_approval_against_its_own_wave_file(self) -> None:
         self.issue_number_split()
