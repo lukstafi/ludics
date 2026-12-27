@@ -26,16 +26,19 @@ slot batch it is.
 WHERE EACH FACT IS READ. Only in the lines a wrapper writes before the command starts, or a leg after
 it ended, since a suite's own output may quote any of them:
 
-- the exit status: ``rc``; for a leg the runner's own, from the last ``runner exit <n> at <sha>``, with
-  the leg's beside it where the two differ;
+- the exit status: ``rc``; for a leg the runner's own, from the ``runner exit <n> at <sha>`` among the
+  leg's closing lines, those after the runner's last output, with the leg's beside it where the two differ;
 - the command: the slot's ``held for:`` line, which joins the words with blanks and does not quote
   them, so ``sh -c 'a b'`` reads ``sh -c a b``. A command of several lines ends where the sleep guard's
   line, which repeats the slot, begins. A leg's runner follows ``leg-run main`` and its three words in the
-  nested slot's line, and is taken only where the leg's own ``held for:`` ends in it. A
+  nested slot's line, and is taken only where the leg's own ``held for:`` ends in it; a measurement leg has
+  no such line (its hold repeats the command cut short), so its command is ``MISSING``. A
   ``{file}`` a leg shipped is written as that word, and its text is a fact the log does not hold;
 - the commit and the tree at the start: treestate.py's ``tree at start`` line, directly after the slot's
   own lines (a batch without ``--own-checkout`` has none, and one whose first output line is exactly that
   form, naming its own box, is misread); a leg's ``observed_sha`` line.
+
+A log over ``HEAD`` + ``TAIL`` bytes is read at its two ends only, where all of these lines are.
 
 What it does not read: the tree at the end, a leg's ``--control`` verdict, and what a script named as the
 command ran.
@@ -62,6 +65,7 @@ from ludics.fleetworker.registry import one_line
 from ludics.prreview.core import GhSession, die
 
 SHA = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
+HEAD, TAIL = 4 << 20, 1 << 20
 MISSING = "MISSING "
 NO_DIRECTORY = "no run directory (its output goes to no bg-run.sh log)"
 _CLOSING = re.compile(
@@ -189,14 +193,27 @@ def slot_facts(lines: Sequence[str], status: str) -> tuple[str, list[str]]:
     return held.command, facts
 
 
+def runner_exit(lines: Sequence[str], box: str, commit: str) -> str:
+    """The leg's verdict on its runner, among the lines it closes with; empty when it gives none."""
+    leg = f"EXECUTION LEG {box}: "
+    for line in reversed(lines):
+        if line.startswith("execution-leg: exit: "):
+            continue
+        # The runner may have ended on a quoted leg's lines, so the leg's last word is the one that counts.
+        if not line.startswith(leg) or line.startswith(leg + "no runner status recorded"):
+            return ""
+        if found := re.fullmatch(rf"runner exit ([0-9]+) at {commit}", line.removeprefix(leg)):
+            return f"exit {found[1]}"
+    return ""
+
+
 def leg_facts(lines: Sequence[str], status: str) -> tuple[str, list[str]]:
     observed = next((found for line in lines if (found := _OBSERVED.fullmatch(line))), None)
     if observed is None:
         why = f"no `observed_sha` line, so the runner never started; the log ends: {lines[-1]}"
         return "", [missing("command, commit and tree at start", why), status]
     box, tree, commit = observed.groups()
-    ended = re.compile(rf"EXECUTION LEG {re.escape(box)}: runner exit ([0-9]+) at {commit}")
-    runner = next((f"exit {found[1]}" for line in reversed(lines) if (found := ended.fullmatch(line))), "")
+    runner = runner_exit(lines, box, commit)
     facts = [runner or missing("the runner's exit status", "the leg's log has no `runner exit` line")]
     if status != runner:
         facts.append(f"the leg's own {status}" if status.startswith("exit ") else status)
@@ -245,6 +262,17 @@ def exit_status(directory: str) -> str:
                                   " (`bg-run.sh wait <dir> --within 0` says which)")
 
 
+def read_log(path: str) -> list[str]:
+    with open(path, "rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        data = handle.read(HEAD + TAIL)
+        if size > HEAD + TAIL:
+            handle.seek(size - TAIL)
+            # A line cut at either edge is no line of a wrapper's.
+            data = data[:HEAD].rpartition(b"\n")[0] + b"\n" + handle.read(TAIL).partition(b"\n")[2]
+    return data.decode("utf-8", "replace").rstrip().split("\n")
+
+
 def evidence(directory: str) -> tuple[str, bool]:
     """The directory's line, and whether it holds every fact."""
     directory = os.path.abspath(directory)
@@ -253,8 +281,7 @@ def evidence(directory: str) -> tuple[str, bool]:
     if not os.path.isfile(log):
         return not_read + "no bg-run.sh run directory (it has no log file)", False
     try:
-        with open(log, encoding="utf-8", errors="replace", newline="\n") as handle:
-            lines = handle.read().rstrip().split("\n")
+        lines = read_log(log)
     except OSError as exc:
         return not_read + f"its log could not be read ({exc.strerror})", False
     while len(lines) > 1 and lines[0].startswith("bg-run: "):

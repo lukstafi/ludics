@@ -11,6 +11,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
@@ -139,6 +140,10 @@ class Leg(Directory):
         log = LEG.format(runner="x y")
         for what, changed, said in (
             ("no runner exit", log.replace(f"runner exit 0 at {SHA}", "a line"), "MISSING the runner's exit status: "),
+            ("only a quoted runner exit", log.replace(f"runner exit 0 at {SHA}", "no runner status recorded (wrapper exit 1)")
+             .replace(f"runner exit 7 at {BASE}", f"runner exit 7 at {SHA}"), "MISSING the runner's exit status: "),
+            ("a quoted runner exit before other output", log.replace(f"runner exit 0 at {SHA}\n", f"runner exit 0 at {SHA}\nmore\n"),
+             "MISSING the runner's exit status: "),
             ("an unread tree", log.replace("worktree clean", "worktree UNREAD (git exit 0: warning: x)"),
              "MISSING tree at start: UNREAD (git exit 0: warning: x)"),
             ("a leg from before the tree was said", log.replace(", worktree clean", ""), "MISSING tree at start: the leg's"),
@@ -158,6 +163,16 @@ class Leg(Directory):
         self.assertTrue(line.startswith("`bash {file}`; exit 0; "), line)
         self.assertIn("MISSING what {file} ran: ", line)
         self.assertFalse(whole)
+
+
+class LongLog(Directory):
+    def test_a_long_log_is_read_at_its_two_ends(self) -> None:
+        log = LEG.format(runner="x")
+        at = log.index(f"EXECUTION LEG box: runner exit 7 at {BASE}")
+        with mock.patch.multiple(runevidence, HEAD=at + 9, TAIL=len(log) - at + 9):
+            line, whole = self.of(log[:at] + "a suite's line\n" * 999 + log[at:])
+        self.assertEqual((line, whole), self.of(log))
+        self.assertTrue(whole)
 
 
 class MergedTree(Directory):
