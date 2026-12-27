@@ -102,7 +102,8 @@ advisory list (``.github/ship-pr-advisory-checks`` on its default branch, read a
 ``merge`` read it, the first time a red needs it) names CHECKS, and a workflow's red is a run; so
 a workflow whose verdict run is red only in jobs that list names, with every other job of it
 passed, is taken out of the verdict -- green for the wait and for the report, on an
-``advisory-red`` line of its own -- and each such job is written to the file at a green. A list or
+``advisory-red`` line of its own -- and each such job is written to the file at a green. Every other
+red this file records has such a line too, which says where its run stands (#2199). A list or
 jobs read that failed keeps the red. It is a flag of ``base`` and not a reading of its red by the
 gate because a red at the tip ends the wait at once and outranks every pending workflow in the
 report: a gate that discounted the red afterwards would take workflows the wait never waited for.
@@ -768,6 +769,23 @@ class _Round:
         BOUNDARY: it decides only when the wait reads again, never what the wait concludes, and a round that
         something else holds (a run in flight, a stale page) keeps its ordinary pause."""
         self.grace_ends = end if self.grace_ends is None else min(self.grace_ends, end)
+
+    def discount(self, name: str, concl: str, sha: str, when: str, run: str, url: str,
+                 jobs: Iterable[tuple[str, str]], where: str = "") -> str:
+        """Records the red jobs the advisory list takes out of the verdict, for ``--advisory-red``'s file,
+        and returns the report line that names them ("" for none). The one writer of ``advisory_red``,
+        so no red is discounted without a line (#2199)."""
+        reds = list(jobs)
+        if not reds:
+            return ""
+        self.advisory_red.extend((name, sha, run, job, jconcl) for job, jconcl in reds)
+        named = ", ".join(f"{tsv(job)} ({tsv(jconcl)})" for job, jconcl in reds)
+        return f"  advisory-red  {name} — {concl} at {sha[:8]} ({when}){where}, only in advisory job(s): {named}  {url}\n"
+
+    def undiscounted(self, run: str, jobs: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+        """The jobs of ``run`` that this round has not recorded yet: two of its reads can meet one run."""
+        seen = {(r, job) for _, _, r, job, _ in self.advisory_red}
+        return [(job, concl) for job, concl in jobs if (run, job) not in seen]
 
     @property
     def activity(self) -> "Activity":
@@ -2446,7 +2464,7 @@ class Wait:
                         assert_never(trigger.kind)
             if tip and vsha != tip and self.hidden_tip_red(rnd, out, tip, f, raw):
                 tip_red.add(f.wfid)
-            if tip and vsha != tip and self.legs_stand(rnd, legs, f):
+            if tip and vsha != tip and self.legs_stand(rnd, out, legs, f):
                 rnd.legs.append((f.wfid, name))
                 rnd.legsfly += [(name, r.run_id) for r in raw
                                 if r.wid == f.wfid and r.head_sha == tip and r.status != "completed"]
@@ -2529,10 +2547,7 @@ class Wait:
             if klass == "red" and self.args.advisory_red:
                 reds, standing = b.advisory_red(crun, cattempt)
                 if reds:
-                    rnd.advisory_red.extend((name, csha, crun, job, jconcl) for job, jconcl in reds)
-                    jobs = ", ".join(f"{tsv(job)} ({tsv(jconcl)})" for job, jconcl in reds)
-                    out.append(f"  advisory-red  {name} — {concl} at {csha[:8]} ({cwhen}), only in"
-                               f" advisory job(s): {jobs}  {curl}\n")
+                    out.append(rnd.discount(name, concl, csha, cwhen, crun, curl, reds))
                     advisory = True
             match klass:
                 case "nogo" if released:
@@ -2634,11 +2649,9 @@ class Wait:
         if own is None or conclusion_class(own.conclusion) != "red":
             return False
         jobs = self.b.advisory_red(own.run_id, own.attempt)[0] if self.args.advisory_red else []
-        rnd.advisory_red.extend((f.name, tip, own.run_id, job, concl) for job, concl in jobs)
         if jobs:
-            named = ", ".join(f"{tsv(job)} ({tsv(concl)})" for job, concl in jobs)
-            out.append(f"  advisory-red  {f.name} — {own.conclusion} at {tip[:8]} ({own.created_at}), under another"
-                       f" commit's newer run, only in advisory job(s): {named}  {own.url}\n")
+            out.append(rnd.discount(f.name, own.conclusion, tip, own.created_at, own.run_id, own.url, jobs,
+                                    ", under another commit's newer run"))
         else:
             rnd.red += 1
             rnd.red_at_tip += 1
@@ -2646,7 +2659,7 @@ class Wait:
                        f" commit's newer run  {own.url}\n")
         return not jobs
 
-    def legs_stand(self, rnd: _Round, legs: Judged, f: Folded) -> bool:
+    def legs_stand(self, rnd: _Round, out: list[str], legs: Judged, f: Folded) -> bool:
         """Whether the integration legs' green judges this workflow at the tip, which no push run of
         its own has judged (THE INTEGRATION LEGS): it is the declared one, and its newest judged push
         run is green, or red only in advisory jobs under ``--advisory-red``. A read that found no
@@ -2659,7 +2672,8 @@ class Wait:
         if not self.args.advisory_red:
             return False
         jobs, _ = self.b.advisory_red(f.vrun, f.vattempt)
-        rnd.advisory_red.extend((f.name, f.vsha, f.vrun, job, concl) for job, concl in jobs)
+        out.append(rnd.discount(f.name, f.vconcl, f.vsha, f.vwhen, f.vrun, f.vurl, jobs,
+                                ", its newest judged push run"))
         return bool(jobs)
 
     def recheck(self, rnd: _Round, tip: str, snap_at: int, norun: Sequence[Want],
@@ -2775,9 +2789,9 @@ class Wait:
                 if conclusion_class(newest) == "red" and self.args.advisory_red and judged is not None:
                     reds, standing = b.advisory_red(judged.run_id, judged.attempt)
                     if reds:
-                        seen = {(run, job) for _, _, run, job, _ in rnd.advisory_red}
-                        rnd.advisory_red.extend((wname, judged.head_sha, judged.run_id, job, jconcl)
-                                                for job, jconcl in reds if (judged.run_id, job) not in seen)
+                        rnd.out += rnd.discount(
+                            wname, judged.conclusion, judged.head_sha, judged.created_at, judged.run_id, judged.url,
+                            rnd.undiscounted(judged.run_id, reds), ", its newest judged push run at an older commit")
                         continue
                     rnd.out += f"           (not an advisory-only red: {standing})\n"
                 if conclusion_class(newest) == "red":
@@ -2847,7 +2861,7 @@ class Wait:
         owed = {r.head_sha for r in excused}
         build = set(rnd.names) - {wid for wid, _ in rnd.pushless}
         links: list[Link] = []
-        reds: list[tuple[str, str, str, str, str]] = []
+        reds: list[tuple[RunRow, list[tuple[str, str]]]] = []
         seen = {tip}
         cur = tip
         above = ""  # the nearest merge walked whose integration legs judged every tree below it
@@ -2891,7 +2905,7 @@ class Wait:
                 if self.args.advisory_red:
                     jobs, standing = b.advisory_red(r.run_id, r.attempt)
                     if jobs:
-                        reds.extend((r.name, parent, r.run_id, job, concl) for job, concl in jobs)
+                        reds.append((r, jobs))
                         continue
                     return [], (f"{flying}: its push run {r.run_id} of {r.name} concluded {r.conclusion},"
                                 f" a red in the span (not an advisory-only red: {standing})")
@@ -2900,8 +2914,9 @@ class Wait:
             above = f"{c8}'s legs" if legs else above
             owed.discard(parent)
             cur, first = parent, tp.first
-        seen_red = {(run, job) for _, _, run, job, _ in rnd.advisory_red}
-        rnd.advisory_red.extend(x for x in reds if (x[2], x[3]) not in seen_red)
+        for r, jobs in reds:
+            rnd.out += rnd.discount(r.name, r.conclusion, r.head_sha, r.created_at, r.run_id, r.url,
+                                    rnd.undiscounted(r.run_id, jobs), ", in the chain below the tip")
         return links, ""
 
     def held_by(self, rnd: _Round, rows: Sequence[RunRow], released: dict[str, bool],

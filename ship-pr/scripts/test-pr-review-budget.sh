@@ -1456,12 +1456,13 @@ test_unread_hold_state_refuses_without_a_request() {
 
 # The build pause keys on the workflow runs too: a run that moves before any check row exists
 # (queued, then in progress) is movement, and the pause goes back to the interval (ludics-lite#551).
+# The last one, 120 s after that, ends with the quiet grace at 300 s (ludics#2199).
 test_a_moving_run_before_any_check_resets_the_pause() {
   reset_fixture
   CHECKS_SEQ=(queued queued running running green)
   run wait cmd_checks "$REPO#7" --wait
   assert_eq "$(rc wait)" 0 "the green is the verdict ($(err wait))"
-  assert_eq "$(tr '\n' ' ' <"$SLEEP_LOG")" "60 120 60 120 " \
+  assert_eq "$(tr '\n' ' ' <"$SLEEP_LOG")" "60 120 60 60 " \
     "the run's own status moving resets the pause, with no check row to show it"
 }
 
