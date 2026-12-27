@@ -2929,7 +2929,7 @@ link_skills() { # <checkout>
 }
 own_lands() { # <skill>: the origin gains a top-level skill, exempt in the preflight of the same commit
   # Found by the exemption itself: the fixture reads that one line, wherever the preflight's text lives.
-  local far; far=$(grep -rl 'issue-planning|ocannl-sweep' "$ownup/lib/ludics") && [ -f "$far" ] || ko "no one file exempts a skill (setup)"
+  local far; far=$(grep -rl --include='*.py' 'issue-planning|ocannl-sweep' "$ownup/lib/ludics") && [ -f "$far" ] || ko "no one file exempts a skill (setup)"
   mkdir "$ownup/$1" && echo "# $1" > "$ownup/$1/SKILL.md" &&
     sed "s/issue-planning|ocannl-sweep/$1|&/" "$far" > "$TMP/own-far" && ! cmp -s "$TMP/own-far" "$far" && cat "$TMP/own-far" > "$far" &&
     git -C "$ownup" add -A && git -C "$ownup" commit -q -m "$1" && git -C "$ownup" push -q origin main || ko "could not land $1 (setup)"
