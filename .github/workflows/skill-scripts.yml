@@ -367,8 +367,8 @@ jobs:
     if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' pr-review-2 ') }}
     runs-on: ubuntu-latest
     # Part 1's other half. With the merge suite it reached p90 1201s, slowest 1278s (52047115133),
-    # which asks for a cap over the ceiling. Without it, by the steps of the runs part 1 names: p90
-    # 665s, slowest 711s.
+    # which asks for a cap over the ceiling. Without it, over the runs part 1 names, its steps' p90s
+    # sum to 673s with the setup's, and the slowest run took 711s.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -389,8 +389,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' pr-review-merge ') }}
     runs-on: ubuntu-latest
-    # Out of part 2 (ludics#2252). By that step's time and the setup's, in the runs part 1 names:
-    # p90 537s, slowest 568s (52047115133).
+    # Out of part 2 (ludics#2252). Over the runs part 1 names, that step's p90 and the setup's
+    # sum to 540s, and the slowest run took 568s (52047115133).
     timeout-minutes: 17
     steps:
       - uses: actions/checkout@v4

@@ -780,7 +780,7 @@ runs past 30 minutes, and the target is a p90 of 20 (the maintainer's decision o
 job over that is split, not given a higher cap. The fleet launcher suite and the hostile pass run
 as matrices of `--shard I/N` rows, each one contiguous part of the section or suite list cut at
 names the job sets (`FLEET_WORKER_TEST_CUTS`, `PR_REVIEW_HOSTILE_CUTS`), and the plain pr-review
-pass is two jobs. The macOS suites (the fleet's bash is 3.2) run weekly and on dispatch, in
+pass is three jobs: parts 1 and 2, and the merge suite's. The macOS suites (the fleet's bash is 3.2) run weekly and on dispatch, in
 `.github/workflows/macos-weekly.yml`, not per push: remote CI does not repeat what local runs
 cover, and per merge the macOS coverage is the merging worker's own `scripts/run-bash32.sh` run of
 every suite its change reaches (`.github/wave-brief.md`; issue-wave's SKILL.md, *The brief*).
