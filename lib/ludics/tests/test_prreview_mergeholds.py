@@ -28,22 +28,26 @@ def posted(kind: str, head: str, verdict: str, label: str = "Claude Opus 5.5 rev
 BLOCKING = "VERDICT: blocking (1 blocking, 0 suggestions)"
 
 
+def hexed(routes: Sequence[Route]) -> list[Route]:
+    """``routes`` at the head ``H``: the checkpoint's and the evidence's lines name a full hex SHA."""
+    return [(w if isinstance(w, When) else [n.replace("headsha", H) for n in w], rc, out.replace("headsha", H), err)
+            for w, rc, out, err in routes]
+
+
 class Holds(MergeCase):
     def test_a_blocking_checkpoint_holds_the_merge_and_an_override_posts_first(self) -> None:
-        hexed: list[Route] = [(w if isinstance(w, When) else [n.replace("headsha", H) for n in w], rc, out.replace("headsha", H), err)
-                              for w, rc, out, err in GREEN]
         comments = (["issues/7/comments?per_page=100"], 0, json.dumps([posted("at-open", "aaaaaaaa", BLOCKING)]) + "\n", "")
         post = (When(prefix=("api", "-X", "POST")), 0, "https://github.com/o/r/pull/7#issuecomment-9\n", "")
         for entry in self.entries():
             with self.subTest(entry=entry[0], case="held"):
-                self.route([comments, *hexed])
+                self.route([comments, *hexed(GREEN)])
                 done = self.run_cmd(entry, "merge", "o/r#7")
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                 self.assertIn(f"REFUSING to merge o/r#7 at {H[:8]}: the review checkpoint holds it", done.stderr)
                 self.assertIn(f"CONFIRM_REQUEST 7 {H}", done.stderr)
                 self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]], [])
             with self.subTest(entry=entry[0], case="over"):
-                self.route([post, comments, *hexed])
+                self.route([post, comments, *hexed(GREEN)])
                 done = self.run_cmd(entry, "merge", "o/r#7", "--over-checkpoint", "the maintainer cleared it")
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 writes = [i for i, c in enumerate(self.calls()) if c[:3] == ["api", "-X", "POST"] or c[:2] == ["pr", "merge"]]
@@ -52,27 +56,25 @@ class Holds(MergeCase):
                 self.assertIn("the maintainer cleared it", body)
             with self.subTest(entry=entry[0], case="cleared"):
                 cleared = json.dumps([posted("at-open", "aaaaaaaa", BLOCKING), posted("confirm", H, "VERDICT: clean")])
-                self.route([(["issues/7/comments?per_page=100"], 0, cleared + "\n", ""), *hexed])
+                self.route([(["issues/7/comments?per_page=100"], 0, cleared + "\n", ""), *hexed(GREEN)])
                 done = self.run_cmd(entry, "merge", "o/r#7")
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_a_stale_confirm_refuses_before_the_base_and_the_build(self) -> None:
         """ludics#2246: with a merge-build config, a held head ends on the read before the build, in the
         words of the read before the call. An override is not refused there and posts nothing yet."""
-        hexed: list[Route] = [(w if isinstance(w, When) else [n.replace("headsha", H) for n in w], rc, out.replace("headsha", H), err)
-                              for w, rc, out, err in GREEN]
         stale = json.dumps([posted("at-open", "aaaaaaaa", BLOCKING), posted("confirm", "0123abcd", "VERDICT: clean")])
         comments: Route = (["issues/7/comments?per_page=100"], 0, stale + "\n", "")
         config: Route = (["contents/.github/ship-pr-merge-build"], 0, "command touch built\ntrigger always\n", "")
         entry = self.entries()[0]
-        self.route([comments, *hexed])
+        self.route([comments, *hexed(GREEN)])
         plain = self.run_cmd(entry, "merge", "o/r#7")
-        self.route([config, comments, *hexed])
+        self.route([config, comments, *hexed(GREEN)])
         held = self.run_cmd(entry, "merge", "o/r#7")
         self.assertEqual((held.returncode, held.stderr.splitlines()[-1]), (1, plain.stderr.splitlines()[-1]))
         self.assertIn("the newest names another head, 0123abcd", held.stderr)
         self.assertFalse(any("compare/" in " ".join(c) for c in self.calls()), "the base's drift, which a build needs, is not read")
-        self.route([config, comments, *hexed])
+        self.route([config, comments, *hexed(GREEN)])
         over = self.run_cmd(entry, "merge", "o/r#7", "--over-checkpoint", "the maintainer cleared it")
         self.assertNotIn("the review checkpoint holds it", over.stderr)
         self.assertNotEqual(over.returncode, 0, "no clone here to build in: " + over.stdout + over.stderr)
@@ -81,8 +83,6 @@ class Holds(MergeCase):
     def test_an_open_thread_or_owed_evidence_refuses_before_the_base_and_the_build(self) -> None:
         """ludics#2271: with a merge-build config, both end on the read before the build, in the words of the
         read before the call, and no --over-checkpoint skips them."""
-        hexed: list[Route] = [(w if isinstance(w, When) else [n.replace("headsha", H) for n in w], rc, out.replace("headsha", H), err)
-                              for w, rc, out, err in GREEN]
         node = {"id": "T1", "isResolved": False, "path": "a.ml", "comments": {"nodes": [{"databaseId": 41, "author": {"login": "codex"}}]}}
         thread: Route = (["reviewThreads"], 0, json.dumps({"totalCount": 1, "pageInfo": {"hasNextPage": False, "endCursor": None},
                                                            "nodes": [node]}) + "\n", "")
@@ -91,11 +91,11 @@ class Holds(MergeCase):
         config: Route = (["contents/.github/ship-pr-merge-build"], 0, "command touch built\ntrigger always\n", "")
         entry = self.entries()[0]
         for hold, said in ((thread, "1 review thread(s) still UNRESOLVED"), (finding, "`cmp` ended with a finding nobody has answered")):
-            self.route([hold, *hexed])
+            self.route([hold, *hexed(GREEN)])
             plain = self.run_cmd(entry, "merge", "o/r#7")
             for args in ((), ("--over-checkpoint", "the maintainer cleared it")):
                 with self.subTest(said=said, args=args):
-                    self.route([config, hold, *hexed])
+                    self.route([config, hold, *hexed(GREEN)])
                     held = self.run_cmd(entry, "merge", "o/r#7", *args)
                     self.assertEqual((held.returncode, held.stderr.splitlines()[-1]), (1, plain.stderr.splitlines()[-1]))
                     self.assertIn(said, held.stderr)
@@ -125,15 +125,13 @@ class Holds(MergeCase):
                     self.assertEqual("NOT merging" in done.stderr, not listed)
 
     def test_measurement_checkpoint_holds_moved_head_and_override_clears(self) -> None:
-        hexed: list[Route] = [(w if isinstance(w, When) else [n.replace("headsha", H) for n in w], rc, out.replace("headsha", H), err)
-                              for w, rc, out, err in GREEN]
         older = "aaaaaaaa" + "0" * 32
         same_prefix = H[:8] + "9" * 32
         post = (When(prefix=("api", "-X", "POST")), 0, "https://github.com/o/r/pull/7#issuecomment-10\n", "")
         for entry in self.entries():
             with self.subTest(entry=entry[0], case="moved-after-clean-at-open"):
                 stale = json.dumps([posted("at-open", older, "VERDICT: clean", acceptance="measurement")])
-                self.route([(["issues/7/comments?per_page=100"], 0, stale + "\n", ""), *hexed])
+                self.route([(["issues/7/comments?per_page=100"], 0, stale + "\n", ""), *hexed(GREEN)])
                 done = self.run_cmd(entry, "merge", "o/r#7")
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                 self.assertIn("measurement acceptance is head-bound", done.stderr)
@@ -141,13 +139,13 @@ class Holds(MergeCase):
                 self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]], [])
             with self.subTest(entry=entry[0], case="same-sha8-prefix-holds"):
                 collision = json.dumps([posted("at-open", same_prefix, "VERDICT: clean", acceptance="measurement")])
-                self.route([(["issues/7/comments?per_page=100"], 0, collision + "\n", ""), *hexed])
+                self.route([(["issues/7/comments?per_page=100"], 0, collision + "\n", ""), *hexed(GREEN)])
                 done = self.run_cmd(entry, "merge", "o/r#7")
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                 self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]], [])
             with self.subTest(entry=entry[0], case="over-checkpoint-on-moved-head"):
                 stale = json.dumps([posted("at-open", older, "VERDICT: clean", acceptance="measurement")])
-                self.route([post, (["issues/7/comments?per_page=100"], 0, stale + "\n", ""), *hexed])
+                self.route([post, (["issues/7/comments?per_page=100"], 0, stale + "\n", ""), *hexed(GREEN)])
                 done = self.run_cmd(entry, "merge", "o/r#7", "--over-checkpoint", "coordinator accepted prior head")
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 writes = [i for i, c in enumerate(self.calls()) if c[:3] == ["api", "-X", "POST"] or c[:2] == ["pr", "merge"]]
@@ -155,7 +153,7 @@ class Holds(MergeCase):
             with self.subTest(entry=entry[0], case="cleared-confirm-exact-head"):
                 cleared = json.dumps([posted("at-open", older, "VERDICT: clean", acceptance="measurement"),
                                       posted("confirm", H, "VERDICT: clean", acceptance="measurement")])
-                self.route([(["issues/7/comments?per_page=100"], 0, cleared + "\n", ""), *hexed])
+                self.route([(["issues/7/comments?per_page=100"], 0, cleared + "\n", ""), *hexed(GREEN)])
                 done = self.run_cmd(entry, "merge", "o/r#7")
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
@@ -221,10 +219,6 @@ class Holds(MergeCase):
         """THE EVIDENCE LIST (mergebuild.py, #1966) through the real entries: refused without the result,
         merged with it or when the PR changes no listed path, and never merged on unread files."""
         config = "requires-grammar 6\ncommand true\ninput none.c\nevidence gpu run the schedule tests\nevidence-input gpu sched/*\n"
-        # A head that is a full hex SHA, for the result line; the build itself is nothing owed.
-        def hexed(routes: Sequence[Route]) -> list[Route]:
-            return [(w if isinstance(w, When) else [n.replace("headsha", H) for n in w],
-                     rc, out.replace("headsha", H), err) for w, rc, out, err in routes]
         clean = [{"html_url": "u", "body": f"{evidence.PREFIX} clean gpu head={H} run=rog:/r"}]
         listed: Route = (["contents/.github/ship-pr-merge-build"], 0, config, "")
         for path, comments, rc, said in (("sched/a.ml", [], 1, "`gpu` (the project's list: 'run the schedule tests') has no result"),

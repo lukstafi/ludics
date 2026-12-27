@@ -4653,6 +4653,11 @@ test_owed_evidence_is_refused_before_its_turn_and_its_build() {
   CHECKPOINT_COMMENTS="[$(evidence_comment "ship-pr-evidence: finding compare head=$BUILD_HEAD run=rog:/runs/1")]"
   assert_refused_before_the_build "a finding nobody answered"
   assert_contains "$MERGE_STDERR" "\`compare\` ended with a finding nobody has answered" "naming the evidence"
+  reset
+  build_fixture compatible
+  CHECKPOINT_COMMENTS="[$(checkpoint_post at-open "$BUILD_HEAD" 'VERDICT: clean' | jq -c '.body |= sub("\n"; "\nship-pr-evidence: owes compare\n")')]"
+  assert_refused_before_the_build "owed evidence with no result"
+  assert_contains "$MERGE_STDERR" "\`compare\` has no result for ${BUILD_HEAD:0:8}" "naming the evidence"
 }
 
 test_a_thread_or_a_finding_posted_during_the_build_refuses() {
