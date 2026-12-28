@@ -1233,26 +1233,26 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
             test_import="import no_such_module\n",
             test_ok=case + "    def test_a(self):\n        pass\n    @unittest.skip('why')\n    def test_b(self):\n        pass\n")
 
-        def report(*argv: str) -> tuple[int, list[str], Counter[str]]:
-            """The exit status, the end of the log from unittest's count on, and the tracebacks before it."""
+        def report(*argv: str) -> tuple[int, int, str, Counter[str]]:
+            """The exit status, the count that ends the run's report, the report from unittest's
+            total on, and its tracebacks. They come after what each share's own run printed."""
             rc, log = self.run_tree(root, "--modules", *argv)
-            token = log.split("unittest run ", 1)[1][:16]
-            self.assertEqual(log.count(f"unittest run {token} begins"), 1)
-            at = log.rindex("\nRan ") + 1
-            end, blocks = log[at:], re.split(r"(?m)^={70}$", log[:at])
-            return (rc, re.sub(r"in \d+\.\d+s", "in 0s", end).replace(token, "TOKEN").splitlines(),
-                    Counter(block.partition("\n\n---")[0] for block in blocks[1:]))
+            mark = re.escape("run-python-tests.py: unittest run " + log.split("unittest run ", 1)[1][:16])
+            own = re.split(r"(?m)^run-python-tests\.py: unittest run \w+ ends: \d+ failing$", log)[-2]
+            ends = re.fullmatch(rf"(?s)\n{mark} begins\n.*\n{mark} ends: (\d+) failing\n", log)
+            assert ends, log
+            errors, _, end = own.rpartition("\n" + "-" * 70 + "\n")
+            return (rc, int(ends[1]), re.sub(rf"in \d+\.\d+s|{mark}", "", end),
+                    Counter(error.strip() for error in re.split(r"(?m)^={70}$", errors)[1:]))
 
         names = ("test_ok", "test_bad", "test_import", "test_fixture")
-        rc, end, errors = report(*names)
-        self.assertEqual((rc, end[0], end[2]), (1, "Ran 7 tests in 0s", "FAILED (failures=1, errors=3, skipped=1, expected failures=1, unexpected successes=1)"))
-        self.assertEqual(end[-1], "run-python-tests.py: unittest run TOKEN ends: 5 failing")
-        shared = report(*names, "--jobs", "2")
-        self.assertEqual(shared[:2], (rc, end))
-        for error in errors:  # each child's log has its own beside the one report's
-            self.assertGreaterEqual(shared[2][error], 2, error)
-        self.assertEqual(report("test_ok", "--jobs", "1")[:2], report("test_ok")[:2])
-        self.assertEqual(report("test_ok.T.test_a", "test_ok.T.test_b", "--jobs", "2")[:2], report("test_ok")[:2])
+        alone = report(*names)
+        self.assertEqual((*alone[:2], len(alone[3])), (1, 5, 5))
+        self.assertRegex(alone[2], r"\ARan 7 tests \n\nFAILED \(failures=1, errors=3, skipped=1, expected failures=1, unexpected successes=1\)\n"
+                                   r"(\n failing test: .+){5}\n\Z")
+        self.assertEqual(report(*names, "--jobs", "2"), alone)
+        self.assertEqual(report("test_ok", "--jobs", "1"), report("test_ok"))
+        self.assertEqual(report("test_ok.T.test_a", "test_ok.T.test_b", "--jobs", "2"), report("test_ok"))
 
     def test_a_share_that_dies_or_reports_nothing_is_a_failure(self):
         case = "import atexit, os, signal, unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        "
