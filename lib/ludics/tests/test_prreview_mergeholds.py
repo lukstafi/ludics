@@ -325,9 +325,10 @@ class Holds(MergeCase):
 
     def test_a_coordinators_hold_stops_the_merge_until_its_comment_is_deleted(self) -> None:
         """The comment issue-wave's references/shared-library.md (step 3) has a coordinator post on every
-        other PR (#2300): it names no head, so a push does not lift it, and no option goes over it."""
-        comment = {"html_url": "u", "body": f"{evidence.owes_line('coordinator-hold-post-no-result')}\n\nThe coordinator holds"
-                                            " this merge while a shared library is updated.\n"}
+        other PR (#2300), spelled as the page spells it: it names no head, so a push does not lift it, and no
+        option goes over it."""
+        comment = {"html_url": "u", "body": "ship-pr-evidence: owes coordinator-hold-post-no-result\n\nThe coordinator"
+                                            " holds this merge while a shared library is updated.\n"}
         for comments, args, rc in (([comment], (), 1), ([comment], ("--over-checkpoint", "it was cleared"), 1), ([], (), 0)):
             with self.subTest(comments=len(comments), args=args):
                 self.route([(["issues/7/comments?per_page=100"], 0, json.dumps(comments) + "\n", ""), *hexed(GREEN)])
