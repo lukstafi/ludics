@@ -2023,6 +2023,7 @@ class DriveClaude(DriveCase):
 
     # THE BURIED MARKER (the header, ludics#2311).
     LATE = "That notification was a leftover wait on `run-1`.\n\nNothing changes: the `PLAN_READY` block in my previous message is my handoff.\n"
+    SAID = LATE.rstrip("\n")  # the same message as --results-since-message lists it
     LAST, SINCE = ["log", "far", "w1-42", "--last-result"], ["log", "far", "w1-42", "--results-since-message"]
 
     def bury(self, *earlier: str | None, late: str = LATE) -> None:
@@ -2068,12 +2069,14 @@ class DriveClaude(DriveCase):
         plain = "no marker this driver answers; the last line starts 'Nothing'"
         unread = "; the turns since the last message sent were not read ("
         cases: tuple[tuple[str, list[str | None] | None, str], ...] = (
-            ("none", ["Still at it.", None, self.LATE], plain),
-            ("a marker from before the last message: the stream's list starts after it", [self.LATE], plain),
-            ("two", [self.REQUEST, f"REVIEW_REQUEST 7 {A}", self.LATE], plain + "; turn 1, turn 2 each had one, with no message sent between"),
+            ("none", ["Still at it.", None, self.SAID], plain),
+            ("a marker from before the last message: the stream's list starts after it", [self.SAID], plain),
+            ("two", [self.REQUEST, f"REVIEW_REQUEST 7 {A}", self.SAID], plain + "; turn 1, turn 2 each had one, with no message sent between"),
             ("the stream does not say", None, plain + unread + "NO RESULT far/w1-42: the CLI has not echoed the latest message sent)"),
             ("no turn at all", [], plain + unread + "[])"),
-            ("more turns than the count", [self.REQUEST, None, None, self.LATE], plain + unread))
+            ("a result written again last: the message read is not the last turn's", [self.REQUEST, "NEEDS_DESIGN 7 the reader"], plain + unread),
+            ("a last turn with no text", [self.REQUEST, None], plain + unread),
+            ("more turns than the count", [self.REQUEST, None, None, self.SAID], plain + unread))
         for what, since, why in cases:
             with self.subTest(what), self.world():
                 self.bury()
@@ -2111,7 +2114,7 @@ class DriveClaude(DriveCase):
             self.bury(asked)
             self.assertIn("turn 2 had one, and this driver has already taken it up", self.once()[1])
             self.assertEqual(self.calls, [self.LAST, self.SINCE])
-            self.results, self.since = 4, [asked, self.LATE, self.LATE]
+            self.results, self.since = 4, [asked, self.SAID, self.SAID]
             self.assertIn("turn 2 had one, and this driver has already taken it up", self.once()[1])
         self.assertEqual([(turn, status) for turn, _, _, status in self.tagged()], [(2, "attention"), (3, "attention"), (4, "attention")])
 
@@ -2122,7 +2125,7 @@ class DriveClaude(DriveCase):
         with self.world():
             self.assertIn("DRIVE ATTENTION t42 turn 3", self.once()[1], "a hand-back with no PR and no run line is attention")
             self.assertEqual(self.tagged(), [(3, "results", "handback", "attention")])
-            self.results, self.since = 4, [handback, self.LATE, self.LATE]
+            self.results, self.since = 4, [handback, self.SAID, self.SAID]
             self.assertIn("turn 2 had one, and this driver has already taken it up", self.once()[1])
             self.assertEqual(self.calls, [self.LAST, self.SINCE])
 
@@ -2131,7 +2134,7 @@ class DriveClaude(DriveCase):
         with self.world():
             self.assertIn("DRIVE t42 turn 3: review reviewing", self.once()[1])
             self.rc["bg-run.sh wait"], self.out["bg-run.sh wait"] = 3, "RUNNING after 1 s of --within 1\n"
-            self.results, self.since = 4, [f"REVIEW_REQUEST 7 {A}", self.LATE, self.LATE]
+            self.results, self.since = 4, [f"REVIEW_REQUEST 7 {A}", self.SAID, self.SAID]
             self.assertIn("turn 4 ended while the review turn 3 asked for still runs", self.once()[1])
             self.assertEqual([c[0] for c in self.calls], ["log", "bg-run.sh"], "one review, collected")
 

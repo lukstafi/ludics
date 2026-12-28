@@ -1910,7 +1910,7 @@ class Driver:
         write_atomically(message, read_log.out)
         what = classify(read_log.out)
         if worker.count == "results" and turn > 1 and unmarked(read_log.out):
-            found = self.buried(worker, turn)
+            found = self.buried(worker, turn, read_log.out)
             if found is None:
                 return
             earlier_turn, text = found
@@ -2188,7 +2188,7 @@ class Driver:
             return None
         return read_log
 
-    def buried(self, worker: Worker, turn: int) -> tuple[int, str] | None:
+    def buried(self, worker: Worker, turn: int, message: str) -> tuple[int, str] | None:
         """THE BURIED MARKER (the header): the earlier turn to answer in this one's place and its message,
         or 0 and what the attention line adds; None when THE RE-READ leaves it to the next tick."""
         read = self.confirmed(worker, turn, "--results-since-message")
@@ -2199,8 +2199,10 @@ class Driver:
         except ValueError:
             parsed = None
         since = cast(list[Any], parsed) if isinstance(parsed, list) else []
-        # The last is this turn's own; more turns than the count would number an earlier one wrongly.
-        if not 0 < len(since) <= turn or not all(text is None or isinstance(text, str) for text in since):
+        # The last must be the message just read, or the two readings differ on which turn is the last (a stream
+        # that wrote a result again); more turns than the count would number an earlier one wrongly.
+        if (not 0 < len(since) <= turn or not all(text is None or isinstance(text, str) for text in since)
+                or f"{since[-1]}\n" != message):
             return 0, f"; the turns since the last message sent were not read ({substitution(read.out)[-200:]})"
         first = turn - len(since) + 1
         marked = [(k, text + "\n") for k, text in enumerate(since[:-1], first) if text is not None and not unmarked(text)]
