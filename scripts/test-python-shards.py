@@ -1204,6 +1204,98 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
         self.assertIn(f"shard 0/2 failed (exit 1), run {token}\n".encode(), log)
         self.assertIn(b"ran b\xff\n", log)
 
+    def modules_tree(self, **modules: str) -> Path:
+        """A checkout of the runner alone, over these test modules."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="python-shards-shares-"))).resolve()
+        for name in ("scripts", "lib", "tmp"):
+            (root / name).mkdir()
+        shutil.copy(ROOT / "scripts/run-python-tests.py", root / "scripts")
+        for name, text in modules.items():
+            (root / "lib" / f"{name}.py").write_text(text, encoding="utf-8")
+        return root
+
+    def run_tree(self, root: Path, *argv: str) -> tuple[int, str]:
+        done = subprocess.run([sys.executable, "-B", str(root / "scripts/run-python-tests.py"), *argv], check=False,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
+                              env={**os.environ, "TMPDIR": str(root / "tmp")})
+        self.assertEqual(os.listdir(root / "tmp"), [])
+        return done.returncode, done.stdout
+
+    def test_modules_side_by_side_report_as_one_process(self):
+        """#2279: the same count, totals, tracebacks, failing-test summary and exit status."""
+        case = "import unittest\nclass T(unittest.TestCase):\n"
+        root = self.modules_tree(
+            test_bad=case + "    def test_fails(self):\n        'What it is for.'\n        self.fail('bad \\ud800 \u2028')\n"
+                            "    def test_sub(self):\n        with self.subTest(case='b'):\n            raise KeyError('k')\n"
+                            "    @unittest.expectedFailure\n    def test_unexpected(self):\n        pass\n"
+                            "    @unittest.expectedFailure\n    def test_expected(self):\n        self.fail()\n",
+            test_fixture=case + "    @classmethod\n    def setUpClass(cls):\n        raise OSError\n    def test_a(self):\n        pass\n",
+            test_import="import no_such_module\n",
+            test_ok=case + "    def test_a(self):\n        pass\n    @unittest.skip('why')\n    def test_b(self):\n        pass\n")
+
+        def report(*argv: str) -> tuple[int, list[str], Counter[str]]:
+            """The exit status, the end of the log from unittest's count on, and the tracebacks before it."""
+            rc, log = self.run_tree(root, "--modules", *argv)
+            token = log.split("unittest run ", 1)[1][:16]
+            self.assertEqual(log.count(f"unittest run {token} begins"), 1)
+            at = log.rindex("\nRan ") + 1
+            end, blocks = log[at:], re.split(r"(?m)^={70}$", log[:at])
+            return (rc, re.sub(r"in \d+\.\d+s", "in 0s", end).replace(token, "TOKEN").splitlines(),
+                    Counter(block.partition("\n\n---")[0] for block in blocks[1:]))
+
+        names = ("test_ok", "test_bad", "test_import", "test_fixture")
+        rc, end, errors = report(*names)
+        self.assertEqual((rc, end[0], end[2]), (1, "Ran 7 tests in 0s", "FAILED (failures=1, errors=3, skipped=1, expected failures=1, unexpected successes=1)"))
+        self.assertEqual(end[-1], "run-python-tests.py: unittest run TOKEN ends: 5 failing")
+        shared = report(*names, "--jobs", "2")
+        self.assertEqual(shared[:2], (rc, end))
+        for error in errors:  # each child's log has its own beside the one report's
+            self.assertGreaterEqual(shared[2][error], 2, error)
+        self.assertEqual(report("test_ok", "--jobs", "1")[:2], report("test_ok")[:2])
+        self.assertEqual(report("test_ok.T.test_a", "test_ok.T.test_b", "--jobs", "2")[:2], report("test_ok")[:2])
+
+    def test_a_share_that_dies_or_reports_nothing_is_a_failure(self):
+        case = "import atexit, os, signal, unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        "
+        root = self.modules_tree(test_ok=case + "pass\n", test_silent=case + "os._exit(0)\n", test_red=case + "os._exit(1)\n",
+                                 test_late=case + "atexit.register(os._exit, 5)\n")
+        for name, why in (("silent", "status 0 before it reported"), ("red", "status 1 before it reported"),
+                          ("late", "status 5 after its report")):
+            with self.subTest(name):
+                rc, log = self.run_tree(root, "--modules", f"test_{name}", "test_ok", "--jobs", "2")
+                self.assertEqual(rc, 1, log)
+                self.assertRegex(log, rf"(?s)\nRan {2 if name == 'late' else 1} tests? in \S+\n\nFAILED \(errors=1\)\n\n"
+                                      rf"run-python-tests.py: unittest run \w+ failing test: ERROR - test_{name} \(its process ended "
+                                      rf"with exit {why}\)\nrun-python-tests.py: unittest run \w+ ends: 1 failing\n\Z")
+
+    def test_shares_start_longest_first_as_many_at_once_as_asked(self):
+        """The count of running children reaches the number asked and never passes it."""
+        together, lock = threading.Barrier(2, timeout=10), threading.Lock()
+        running, most, started = 0, 0, []
+
+        def run(cmd, **kwargs):
+            nonlocal running, most
+            with lock:
+                running += 1
+                most = max(most, running)
+                started.append(cmd[-1])
+            together.wait()  # four names, so two pairs
+            with lock:
+                running -= 1
+            self.assertIn("--foreign-env", cmd)
+            Path(cmd[cmd.index("--outcomes") + 1]).write_text(json.dumps(
+                {**dict.fromkeys(shards.PAIRS, []), "testsRun": 3, "failing": [], "unexpectedSuccesses": []}), encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0)
+
+        names = ["ludics.tests.test_new", "ludics.tests.test_b.Case", "ludics.tests.test_ba", "ludics.tests.test_c"]
+        with mock.patch.object(shards, "MODULE_TIMINGS", {"ludics.tests.test_b": 9.0, "ludics.tests.test_ba": 1.0, "ludics.tests.test_c": 60.0}), \
+                contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()):
+            result = shards.run_modules(names, shares=shards.Shares(names, 2, foreign=True, runner=run))
+        order = ["ludics.tests.test_c", "ludics.tests.test_b.Case", "ludics.tests.test_new", "ludics.tests.test_ba"]
+        self.assertEqual([Counter(started[:2]), Counter(started[2:])], [Counter(order[:2]), Counter(order[2:])])
+        self.assertEqual(re.findall(r"(?m)^Python share (\d/4: \S+), run [0-9a-f]{16}$", stdout.getvalue()),
+                         [f"{i}/4: {name}" for i, name in enumerate(order, 1)])
+        self.assertEqual((most, result.testsRun, result.wasSuccessful()), (2, 12, True))
+
     def test_log_stops_at_child_exit(self):
         # A descendant keeps writing after the shard's watchdog fired.
         payload = b"x" * 70000
@@ -1308,6 +1400,10 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
             ["--all", "--watchdog", "200"],
             ["--modules", "bad-mod"],
             ["--modules", "a", "--list"],
+            ["--modules", "test_owed", "--jobs", "0"],
+            ["--all", "--jobs", "2"],
+            ["--modules", "a", "--token", "0123456789abcdef", "--jobs", "2"],
+            ["--modules", "test_owed", "--outcomes", "x"],
         ):
             with self.subTest(bad_argv=bad_argv), \
                     contextlib.redirect_stderr(io.StringIO()), \

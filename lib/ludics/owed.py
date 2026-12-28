@@ -42,7 +42,8 @@ a whole run as its shards at the cuts of macos-weekly.yml, SIDE to a command (#2
 selected sections by the seconds the launcher records for its own --jobs, each by its exact name in
 one command (#2181). The others are packed by MAC_SECONDS, the longest first, as run-suites.sh starts
 them in the order given (#2239). A section or suite with no record has a command of its own, and a note
-says so. The unit modules are one command. A line that ends in a backslash goes on in the next one. A changed
+says so. The unit modules are one command, which runs them side by side (#2279) where MODULE_TIMINGS of
+scripts/run-python-tests.py says that this saves UNIT_GAIN seconds. A line that ends in a backslash goes on in the next one. A changed
 ship-pr/scripts/test-pr-review-*.sh also names the shard of the hostile runner that holds it, at
 the cuts of skill-scripts.yml. Each cut list is the one NAME: value line of its workflow.
 
@@ -182,8 +183,11 @@ MAC_SECONDS: dict[str, tuple[int, ...]] = {
     "wait-and-proceed/scripts/test-wait-for.sh": (3,),
 }
 PYRIGHT = "npx --yes pyright@1.1.414"
+UNIT_RUNNER = "scripts/run-python-tests.py"
 # Past the tests' own 600 s, which one shard fits and the longest list of the map does not.
-UNIT_RUN = "env LUDICS_TEST_WATCHDOG=1200 scripts/py scripts/run-python-tests.py --modules"
+UNIT_RUN = f"env LUDICS_TEST_WATCHDOG=1200 scripts/py {UNIT_RUNNER} --modules"
+# Seconds side by side must save for JOBS to be worth it. Each module's own process costs about 0.2 of them.
+UNIT_GAIN = 10
 PR_REVIEW = "ship-pr/scripts/test-pr-review-*.sh"
 HOSTILE_RUNNER = "ship-pr/scripts/run-pr-review-hostile.sh"
 # What a printed Mac command runs before any suite: run-bash32.sh, and JOBS where it has a count.
@@ -750,6 +754,25 @@ def batches(chosen: list[str], times: dict[str, int]) -> list[list[str]]:
     return [sorted(batch, key=chosen.index) for batch, _ in result]
 
 
+def unit_seconds(tree: Tree) -> dict[str, float]:
+    """The seconds the unit runner records for each module, by its dotted name."""
+    for node in ast.parse(tree.read(UNIT_RUNNER) or "").body:
+        if isinstance(node, ast.AnnAssign) and ast.unparse(node.target) == "MODULE_TIMINGS" and node.value:
+            return ast.literal_eval(node.value)
+    return {}
+
+
+def unit_command(tree: Tree, names: list[str]) -> str:
+    """One command for these unit modules, side by side where that saves UNIT_GAIN by the recorded times."""
+    times = unit_seconds(tree)
+    seconds = sorted((times.get(dotted(f"tests/{name}.py"), 0) for name in names), reverse=True)
+    sides = [0.0] * SIDE
+    for one in seconds:  # as the runner starts them
+        sides[sides.index(min(sides))] += one
+    jobs = [JOBS] if sum(seconds) - max(sides) >= UNIT_GAIN else []
+    return " ".join([UNIT_RUN, *map(shlex.quote, names), *jobs])
+
+
 def launcher_sections(tree: Tree, args: set[str]) -> list[str]:
     """The selected sections of the launcher suite as commands that each fit a slot."""
     listed = sm.sections(tree, FLEET)
@@ -930,7 +953,7 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap,
         result.append(UNIT_NOTE)
     units = [path for path in sorted(runs) if path.startswith(UNITS)]
     if units:
-        result.append(" ".join([UNIT_RUN, *(shlex.quote(u(path[len(UNITS):-3])) for path in units)]))
+        result.append(unit_command(tree, [u(path[len(UNITS):-3]) for path in units]))
     fleet: list[str] = []
     mac: dict[str, tuple[str, bool]] = {}
     for path, args in sorted(runs.items()):

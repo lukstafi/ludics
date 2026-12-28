@@ -33,6 +33,7 @@ def runs(printed: str) -> list[str]:
     once for all its shards. So is a suite printed in parts, which come in any order and command."""
     lines: list[str] = []
     shards: list[str] = []
+    printed = printed.replace(f" {owed.JOBS}\n", "\n").removesuffix(f" {owed.JOBS}")  # of the unit modules, its only place at an end
     for line in printed.replace(" \\\n", " ").splitlines():
         words = shlex.split(line) if line.startswith((BASH + " --jobs ", owed.UNIT_RUN)) else []
         if line.startswith(owed.UNIT_RUN):
@@ -272,7 +273,26 @@ class Selections(unittest.TestCase):
         done = proc.run_tool("scripts/py", ["-m", "ludics.owed", "--paths", "scripts/check-prompts.sh", "lib/ludics/owed.py"],
                              cwd=str(ROOT))
         self.assertEqual([line for line in done.stdout.splitlines() if "run-python-tests.py --modules test_" in line],
-                         [f"{owed.UNIT_RUN} test_bash5 test_checkprompts_cli test_checkprompts_cli_checks test_cijobs test_fleetcutreport test_owed test_suitetrace"])
+                         [f"{owed.UNIT_RUN} test_bash5 test_checkprompts_cli test_checkprompts_cli_checks test_cijobs test_fleetcutreport test_owed test_suitetrace {owed.JOBS}"])
+
+    def test_unit_modules_run_side_by_side_where_their_times_say_it_gains(self) -> None:
+        def command(times: Mapping[str, float], *names: str) -> str:
+            table = {f"ludics.tests.{name}": seconds for name, seconds in times.items()}
+            with patch.object(Tree, "read", return_value=f"X = 1\nMODULE_TIMINGS: dict[str, float] = {table}\n"):
+                return owed.unit_command(Tree(str(ROOT)), [*names])
+
+        gain = owed.UNIT_GAIN
+        for times, side_by_side in (
+            ({"test_a": 90}, False), ({"test_a": 90, "test_b": gain - 0.5}, False), ({"test_a": 90, "test_b": gain}, True),
+            ({"test_a": gain, "test_b": gain / 2, "test_c": gain / 2}, True), ({"test_a": 1, "test_b": 1, "test_c": 1}, False),
+        ):
+            with self.subTest(times):
+                self.assertEqual(command(times, *times), " ".join([owed.UNIT_RUN, *times, *([owed.JOBS] if side_by_side else [])]))
+        # What has no record promises no gain, a whole missing table included.
+        self.assertEqual(command({"test_a": 90}, "test_a", "test_new"), f"{owed.UNIT_RUN} test_a test_new")
+        with patch.object(Tree, "read", return_value=None):
+            self.assertEqual(owed.unit_seconds(Tree(str(ROOT))), {})
+        self.assertGreater(owed.unit_seconds(Tree(str(ROOT)))["ludics.tests.test_owed"], gain)
 
     def test_a_whole_launcher_run_is_its_shards(self) -> None:
         """The printed commands, run with a stand-in for run-bash32.sh that lists each shard's sections."""
