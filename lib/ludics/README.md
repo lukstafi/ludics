@@ -101,7 +101,8 @@ prreview/evidence.py       merge's EVIDENCE: a run the PR owes, by its task reco
 prreview/measurement.py    merge's MEASUREMENT INPUTS: active measurements and passing results awaiting their PR hold overlapping changes, a settings-only one until it concludes (#1695, #1741, #1923)
 prreview/fleetpath.py      where this checkout's fleet-worker.sh is, for the modules that run it or load its configuration
 prreview/assignedrun.py    merge's ASSIGNED RUNS: an assigned correctness run holds a merge that would conflict with its commit (#1964)
-prreview/drift.py          warn_base_drift (merge, watch), and read_base_drift's Drift for the merge build
+prreview/drift.py          warn_base_drift (merge, watch), read_base_drift's Drift for the merge build, and
+                           base_advance, the base's commits past merge's --evidence-base (#2288)
 prreview/commentonly.py    whether a change is to comments only (the merge build's comments lines, #861)
 prreview/mergebuild.py     merge's build of the would-be merge commit (.github/ship-pr-merge-build, #611), its plan (#1218) and its post-merge command (#1864)
 prreview/mergeref.py       which merge commit the PR's own CI jobs tested, for leaving their part of that build out (#1726)

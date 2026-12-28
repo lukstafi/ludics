@@ -11,6 +11,9 @@ be completed prints UNKNOWN and is never "not behind" or "none".
 there; this module is the one port of the function both call. ``read_base_drift`` is it with what
 it established handed back (``Drift``), which ``merge``'s build of the would-be merge commit is
 decided on (mergebuild.py, ludics-lite#611).
+
+``base_advance`` is another question of the same base: what it gained past a commit the caller
+names, for ``merge --evidence-base`` (merge.py's EVIDENCE BASE, #2288).
 """
 
 import json
@@ -357,6 +360,90 @@ def read_base_drift(
     sides = (forward_set[1], reverse_set[1]) if not overlap_unknown and forward_set and reverse_set else (None, None)
     rc = 3 if count_unknown or overlap_unknown else 1 if count_warn or dirty_warn or meeting else 0
     return Drift(rc, base, head_sha, base_sha, known, renamed, *sides)
+
+
+@dataclass(frozen=True)
+class Advance:
+    """The base has ``count`` commits past the named one. ``commits`` lists them, oldest first, as
+    (SHA, subject), fewer than ``count`` where a page did not read; ``paths`` is their net change (a
+    path changed and changed back is not in it), None when unread; ``truncated`` when GitHub's file list may have more."""
+
+    count: int
+    commits: list[tuple[str, str]]
+    paths: list[str] | None
+    truncated: bool
+
+
+@dataclass(frozen=True)
+class OffBase:
+    """The named commit is not on the base branch, so it says nothing of whether the base moved."""
+
+    why: str
+
+
+@dataclass(frozen=True)
+class AdvanceUnread:
+    why: str
+
+
+def base_advance(session: GhSession, repo: str, since: str, tip: str) -> Advance | OffBase | AdvanceUnread | None:
+    """What a base branch at ``tip`` has that ``since`` does not; None for nothing. Both are full SHAs.
+
+    Fail-closed: None is exactly ``since == tip``. ``Advance`` needs both counts read, with none of
+    ``since``'s own commits missing from the base; any of those is ``OffBase``, also where the base
+    has nothing past it (a PR head that is up to date). A 404 is ``OffBase``: the tip was just
+    read, so it is ``since`` the repository does not have, or that shares no history with it.
+    Anything else is ``AdvanceUnread``."""
+    if since == tip:
+        return None
+    read = session.retry("read", ["api", f"repos/{repo}/compare/{since}...{tip}?per_page=100"])
+    if not isinstance(read, GhOk):
+        said = session.err_line()
+        if "HTTP 404" in said:
+            return OffBase(f"{repo} has no such commit, or it shares no history with the branch ({said})")
+        return AdvanceUnread(f"the compare call did not answer: {said}")
+    doc = _parse(read.stdout)
+    ahead, behind = _count(doc, "ahead_by"), _count(doc, "behind_by")
+    if ahead is None or behind is None or not (ahead or behind) or not isinstance(doc, dict):
+        return AdvanceUnread("the compare response did not contain valid ahead_by and behind_by counts")
+    if behind:
+        return OffBase(f"it has {behind} commit(s) that are not on the branch")
+    files = compare_file_set(doc)  # GitHub puts the whole file list on the first page
+    commits = _commits(doc)
+    page, more = 1, commits
+    while more and len(commits) < ahead:
+        page += 1
+        read = session.retry("read", ["api", f"repos/{repo}/compare/{since}...{tip}?per_page=100&page={page}"])
+        more = _commits(_parse(read.stdout)) if isinstance(read, GhOk) else []
+        commits += more
+    return Advance(ahead, commits, None if files is None else files[1], files is not None and files[0] >= 300)
+
+
+def _commits(doc: Json) -> list[tuple[str, str]]:
+    """One compare page's commits, as ``Advance`` has them."""
+    listed = doc.get("commits") if isinstance(doc, dict) else None
+    commits: list[tuple[str, str]] = []
+    for entry in listed if isinstance(listed, list) else []:
+        sha = entry.get("sha") if isinstance(entry, dict) else None
+        detail = entry.get("commit") if isinstance(entry, dict) else None
+        message = detail.get("message") if isinstance(detail, dict) else None
+        if isinstance(sha, str):
+            commits.append((sha, message.split("\n")[0] if isinstance(message, str) else ""))
+    return commits
+
+
+def say_advance(branch: str, since: str, tip: str, advance: Advance, *, say: Callable[[str], None] = cli.say) -> None:
+    """The commits and their changed paths, a line each; subjects and paths as JSON strings."""
+    say(f"!!! {branch} at {tip} has {advance.count} commit(s) that are not in {since}:")
+    for sha, subject in advance.commits:
+        say(f"!!!   {sha[:12]} {jq_compact(subject)}")
+    if len(advance.commits) < advance.count:
+        say(f"!!!   and {advance.count - len(advance.commits)} more, UNREAD")
+    if advance.paths is None:
+        say("!!! Their changed paths are UNREAD, which is not 'none'.")
+    else:
+        more = " (GitHub's 300-file cap: there may be more)" if advance.truncated else ""
+        say(f"!!! They change {len(advance.paths)} path(s){more}: {_json_list(advance.paths)}")
 
 
 def _renames(*docs: Json) -> dict[str, list[str]]:

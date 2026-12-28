@@ -67,6 +67,7 @@ NOT_PATHS: frozenset[tuple[str, str]] = frozenset({
     ("leasepreflight.py", "--boxes"),
     ("merge.py", "--allow-no-verdict"), ("merge.py", "--auto"), ("merge.py", "--auto="),
     ("merge.py", "--check"), ("merge.py", "--check="), ("merge.py", "--match-head-commit"),
+    ("merge.py", "--evidence-base"), ("merge.py", "--evidence-base="),
     ("merge.py", "--match-head-commit="), ("merge.py", "--override"), ("merge.py", "--override="),
     ("merge.py", "--over-checkpoint"), ("merge.py", "--over-checkpoint="),
     ("merge.py", "--over-measurement"), ("merge.py", "--over-measurement="),

@@ -234,6 +234,7 @@
 #                           [--rerun-failed-once] [--allow-no-verdict] [--require-green]
 #                           [--over-checkpoint "<why>"] [--over-measurement "<why>"] [-C <clone>]
 #                           [--over-run "<why>"] [--slot-wait <seconds>]
+#                           [--evidence-base <sha>]
 #                                          # (the options may also stand before <pr>, as in
 #                                          # `merge -C <clone> <pr>`, and -C before merge
 #                                          # itself, `-C <clone> merge <pr>`: ludics#1759)
@@ -261,6 +262,13 @@
 #                                          # this merge would conflict with, until its record
 #                                          # concludes; --over-run posts its reason and goes over
 #                                          # it (#1964; prreview/assignedrun.py).
+#                                          # --evidence-base names the base commit the PR's
+#                                          # evidence was measured against: once the base has
+#                                          # commits past it, up to the merge call, this
+#                                          # refuses (1), lists them with their changed paths
+#                                          # and prints the command to run after the
+#                                          # comparison is repeated (#2288; prreview/merge.py's
+#                                          # EVIDENCE BASE).
 #                                          # --override waives exactly the reds of the gate's
 #                                          # FIRST read (by check suite and name), never a check
 #                                          # with no verdict yet: that one is waited for under

@@ -1,15 +1,17 @@
 """What holds a merge before its call, end to end: the review checkpoint, a measurement's inputs, the
-project's evidence list, an assigned run, the branch's tip, and where ``--override`` is announced; and
+project's evidence list, an assigned run, the branch's tip, --evidence-base, and where ``--override`` is announced; and
 checkpoint.py's reading of the posts on their own.
 
 The fixture is merge_harness.MergeCase. test_prreview_merge.py holds the merge call itself. The module
 sorts after test_prreview_mergedry.py, whose shard has room for it (#2160).
 """
 
+import contextlib
 import json
 import os
+import subprocess
 import unittest
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
 
 from ludics.prreview import evidence
 from ludics.prreview.checkpoint import Post, comment_id, headed, heading, hold_of, parse_verdict, post_of
@@ -32,6 +34,225 @@ def hexed(routes: Sequence[Route]) -> list[Route]:
     """``routes`` at the head ``H``: the checkpoint's and the evidence's lines name a full hex SHA."""
     return [(w if isinstance(w, When) else [n.replace("headsha", H) for n in w], rc, out.replace("headsha", H), err)
             for w, rc, out, err in routes]
+
+
+MEASURED, MOVED = "e1" * 20, "f2" * 20  # the base commit the evidence names, and one past it
+MERGE_LINE = ("merge", "o/r#7", "--evidence-base", MEASURED)
+
+
+class EvidenceBase(MergeCase):
+    """merge.py's EVIDENCE BASE (#2288)."""
+
+    GREEN = hexed(GREEN)
+
+    def base(self, tip: str = MEASURED, *, state: str = "OPEN", ahead: int = 2, behind: int = 0,
+             doc: dict[str, object] | None = None, branch: str = H) -> list[Route]:
+        """The base branch at ``tip``, which is ``ahead`` of and ``behind`` the measured commit, and the PR's
+        branch at ``branch``."""
+        full = {"ahead_by": ahead, "behind_by": behind, "files": [{"filename": "src/Num Sort.ml"}, {"filename": "b", "previous_filename": "a"}],
+               "commits": [{"sha": "0a" * 20, "commit": {"message": "Add a test"}},
+                           {"sha": MOVED, "commit": {"message": "Sort numbers\n\nA body line."}}], **(doc or {})}
+        return [(["MergeBuildRefs"], 0, f"{state}\tmain\tmain\t{tip}\t{H}\t{branch}\ttopic\to/r\n", ""),
+                (When(has=(".base.ref",)), 0, "main\n", ""), (["mergeQueue"], 0, "", ""),
+                ([f"compare/{MEASURED}..."], 0, json.dumps(full) + "\n", "")]
+
+    @contextlib.contextmanager
+    def moves_when(self, call: str, then: str = "") -> Generator[None]:
+        """The base stands at MEASURED until the first gh call holding ``call``, and at MOVED after it;
+        ``then`` is what that call does besides (whole lines)."""
+        moved = os.path.join(self.dir, "moved")
+        self.before_gh(f"line, moved = ' '.join(sys.argv[1:]), {moved!r}\n"
+                       f"if 'MergeBuildRefs' in line and not os.path.exists(moved):\n"
+                       f"    print('OPEN\\tmain\\tmain\\t{MEASURED}\\t{H}\\t{H}\\ttopic\\to/r')\n    sys.exit(0)\n"
+                       f"if {call!r} in line and not os.path.exists(moved):\n    open(moved, 'w').close()\n{then}")
+        try:
+            yield
+        finally:  # a second before_gh over this one would exec itself for ever
+            os.replace(os.path.join(self.dir, "gh-plain"), os.path.join(self.dir, "gh"))
+            if os.path.exists(moved):
+                os.remove(moved)
+
+    def merges(self) -> int:
+        return sum(c[:2] == ["pr", "merge"] for c in self.calls())
+
+    def index(self, needle: str) -> int:
+        """The last call holding ``needle``."""
+        return max(i for i, c in enumerate(self.calls()) if needle in " ".join(c))
+
+    def assert_moved(self, done: subprocess.CompletedProcess[str], *words: str) -> None:
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn(f"main has moved 2 commit(s) past --evidence-base {MEASURED}, to {MOVED}", done.stderr)
+        again = " ".join(["merge", "o/r#7", "--evidence-base", MOVED, *words])
+        self.assertTrue(done.stderr.rstrip().endswith(f"Repeat the comparison at {MOVED}, then run: pr-review.sh {again}"), done.stderr)
+        self.assertIn(f'!!!   0a0a0a0a0a0a "Add a test"\n!!!   {MOVED[:12]} "Sort numbers"\n'
+                      '!!! They change 3 path(s): ["a","b","src/Num Sort.ml"]\n', done.stdout)
+
+    def test_without_the_option_nothing_is_read_or_said_and_an_unmoved_base_merges(self) -> None:
+        for entry in self.entries():
+            for wait in ((), ("--wait=30",)):
+                with self.subTest(entry=entry[0], wait=wait):
+                    self.route([*self.base(MOVED), *self.GREEN])
+                    plain, plain_calls = self.run_cmd(entry, "merge", "o/r#7", *wait), self.calls()
+                    self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)
+                    self.assertFalse([c for c in plain_calls if "MergeBuildRefs" in " ".join(c) or MEASURED in " ".join(c)
+                                      or "mergeQueue" in " ".join(c)], "a moved base is not asked about")
+                    self.route([*self.base(), *self.GREEN])
+                    named = self.run_cmd(entry, *MERGE_LINE, *wait)
+                    self.assertEqual((named.returncode, named.stdout, named.stderr), (0, plain.stdout, plain.stderr))
+                    own = [c for c in self.calls() if "MergeBuildRefs" not in " ".join(c) and "mergeQueue" not in " ".join(c)
+                           and ".base.ref" not in c]
+                    self.assertEqual(own, plain_calls, "its own reads are the only difference")
+                    self.assertEqual(self.index("MergeBuildRefs") + 1, self.index("pr merge"), "the last read before the call")
+
+    def test_a_base_that_moved_before_the_merge_refuses_before_the_wait(self) -> None:
+        for entry in self.entries():
+            with self.subTest(entry=entry[0]):
+                self.route([*self.base(MOVED), *self.GREEN])
+                self.assert_moved(self.run_cmd(entry, *MERGE_LINE, "--wait=30"), "--wait=30")
+                self.assertEqual(self.merges(), 0)
+                self.assertFalse(any("check-runs" in " ".join(c) for c in self.calls()), "the gate read nothing")
+        self.route([*self.base(MOVED), *self.GREEN])
+        done = self.run_cmd(self.entries()[0], "merge", f"--evidence-base={MEASURED}", "o/r#7")
+        self.assertTrue(done.stderr.rstrip().endswith(f"merge --evidence-base={MOVED} o/r#7"), done.stderr)
+
+    def test_a_base_that_moves_after_the_first_look_refuses_at_the_last(self) -> None:
+        """The case both workers met: a sibling lands between the start and the call."""
+        self.route([*self.base(MOVED), *self.GREEN])
+        with self.moves_when("issues/7/comments"):
+            done = self.run_cmd(self.entries()[0], *MERGE_LINE)
+        self.assert_moved(done)
+        self.assertEqual(self.merges(), 0)
+        self.assertGreater(self.index("MergeBuildRefs"), self.index("check-runs"), "after the gate")
+
+    def test_a_base_that_moves_during_the_call_is_not_retried_over(self) -> None:
+        """GitHub refuses the call because a sibling landed; without the option the retry merges."""
+        for args, rc, state in ((MERGE_LINE, 1, f"merged=false state=open\t{H}\t-\tfalse\n"),
+                                (MERGE_LINE[:2], 0, f"merged=true state=closed\t{H}\tmc\tfalse\n")):
+            with self.subTest(args=args):
+                self.route([(When(has=('.head.sha // "-"',)), 0, f"{H}\n", ""), (["merged=\\(.merged)"], 0, state, ""),
+                            *self.base(MOVED), *self.GREEN])
+                with self.moves_when("pr merge", "    sys.stderr.write('GraphQL: Base branch was modified. Review and try the"
+                                                 " merge again. (mergePullRequest)\\n')\n    sys.exit(1)\n"):
+                    done = self.run_cmd(self.entries()[0], *args)
+                self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
+                self.assertIn("o/r#7's BASE moved during the merge call", done.stderr)
+                if rc:
+                    self.assert_moved(done)
+
+    def test_a_base_that_moves_during_the_wait_refuses_before_the_build(self) -> None:
+        config: Route = (["contents/.github/ship-pr-merge-build"], 0, "command touch built\ntrigger always\n", "")
+        self.route([config, *self.base(MOVED), *self.GREEN])
+        with self.moves_when("check-runs"):
+            done = self.run_cmd(self.entries()[0], *MERGE_LINE)
+        self.assert_moved(done)
+        self.assertFalse(any("compare/tipsha" in " ".join(c) for c in self.calls()), "the drift a build is decided on is not read")
+
+    def test_a_commit_that_is_not_on_the_base_is_said_to_be_that(self) -> None:
+        missing: Route = ([f"compare/{MEASURED}..."], 1, "", "gh: Not Found (HTTP 404)\n")
+        for case, routes, why in (
+            ("diverged", self.base(MOVED, behind=3), "it has 3 commit(s) that are not on the branch"),
+            ("an up-to-date PR head", self.base(MOVED, ahead=0, behind=3), "it has 3 commit(s) that are not on the branch"),
+            ("unknown", [missing, *self.base(MOVED)], "o/r has no such commit"),
+        ):
+            with self.subTest(case=case):
+                self.route([*routes, *self.GREEN])
+                done = self.run_cmd(self.entries()[0], *MERGE_LINE)
+                self.assertEqual((done.returncode, self.merges()), (1, 0), done.stdout + done.stderr)
+                self.assertIn(f"--evidence-base {MEASURED} is not a commit of main (tip {MOVED}): {why}", done.stderr)
+                self.assertNotIn("moved", done.stdout + done.stderr)
+
+    def test_a_read_that_fails_is_unread_and_only_the_last_one_refuses(self) -> None:
+        down = "gh: Service Unavailable (HTTP 503)\n"
+        for case, routes in (
+            ("refs", [(["MergeBuildRefs"], 1, "", down), *self.base(MOVED)]),
+            ("no base ref", [(["MergeBuildRefs"], 0, f"OPEN\tmain\t-\t-\t{H}\t{H}\ttopic\to/r\n", ""), *self.base(MOVED)]),
+            ("compare", [([f"compare/{MEASURED}..."], 1, "", down), *self.base(MOVED)]),
+            ("counts", self.base(MOVED, doc={"ahead_by": None})),
+            ("no difference", self.base(MOVED, ahead=0)),
+        ):
+            with self.subTest(case=case):
+                self.route([*routes, *self.GREEN])
+                done = self.run_cmd(self.entries()[0], *MERGE_LINE)
+                self.assertEqual((done.returncode, self.merges()), (3, 0), done.stdout + done.stderr)
+                self.assertIn("Going on; the last read before the merge call decides.", done.stderr)
+                self.assertRegex(done.stderr.splitlines()[-1], f"NOT merging o/r#7: whether .* past --evidence-base {MEASURED} is UNREAD")
+                self.assertNotIn("has moved", done.stdout + done.stderr)
+        self.route([*self.base(), *self.GREEN])
+        failed = os.path.join(self.dir, "failed")
+        self.before_gh(f"if 'MergeBuildRefs' in ' '.join(sys.argv) and not os.path.exists({failed!r}):\n"
+                       f"    open({failed!r}, 'w').close()\n    sys.stderr.write({down!r})\n    sys.exit(1)\n")
+        done = self.run_cmd(self.entries()[0], *MERGE_LINE)
+        self.assertEqual((done.returncode, self.merges()), (0, 1), done.stdout + done.stderr)
+        self.assertEqual(done.stderr.count("is UNREAD"), 1)
+
+    def test_a_list_that_could_not_be_read_still_refuses(self) -> None:
+        cases: tuple[tuple[dict[str, object], str], ...] = (
+            ({"files": None}, "Their changed paths are UNREAD, which is not 'none'."),
+            ({"files": [{"filename": f"f{n}"} for n in range(300)]}, "They change 300 path(s) (GitHub's 300-file cap: there may be more)"),
+            ({"commits": None}, "and 2 more, UNREAD"),
+        )
+        for over, said in cases:
+            with self.subTest(said=said):
+                self.route([*self.base(MOVED, doc=over), *self.GREEN])
+                done = self.run_cmd(self.entries()[0], *MERGE_LINE)
+                self.assertEqual((done.returncode, self.merges()), (1, 0), done.stdout + done.stderr)
+                self.assertIn(said, done.stdout)
+
+    def test_every_page_of_commits_is_listed_and_one_that_fails_is_said(self) -> None:
+        old = [{"sha": f"{n:040x}", "commit": {"message": f"Commit {n}"}} for n in range(100)]
+        first = self.base(MOVED, ahead=102, doc={"commits": old})
+        new = {"ahead_by": 102, "behind_by": 0, "files": None,
+               "commits": [{"sha": MOVED, "commit": {"message": m}} for m in ("Last but one", "The newest")]}
+        for rc, out, said in ((0, json.dumps(new) + "\n", '"Last but one"\n!!!   f2f2f2f2f2f2 "The newest"\n!!! They change 3 path(s)'),
+                              (1, "", '"Commit 99"\n!!!   and 2 more, UNREAD\n!!! They change 3 path(s)')):
+            with self.subTest(rc=rc):
+                self.route([([f"compare/{MEASURED}...", "&page=2"], rc, out, "gh: HTTP 503\n" if rc else ""), *first, *self.GREEN])
+                done = self.run_cmd(self.entries()[0], *MERGE_LINE)
+                self.assertEqual((done.returncode, self.merges()), (1, 0), done.stdout + done.stderr)
+                self.assertIn(f"main has moved 102 commit(s) past --evidence-base {MEASURED}", done.stderr)
+                self.assertIn(said, done.stdout)
+                self.assertFalse(any("&page=3" in " ".join(c) for c in self.calls()))
+
+    def test_what_the_option_cannot_judge_is_refused(self) -> None:
+        self.route([*self.base(), *self.GREEN])
+        for args, said in (
+            (["--evidence-base", MEASURED[:12]], f"the evidence was measured against, not {MEASURED[:12]}."),
+            (["--evidence-base", "origin/main"], "not origin/main."),
+            (["--evidence-base"], "not ''."),
+            (["--evidence-base="], "not ''."),
+            (["--evidence-base", MEASURED, f"--evidence-base={MOVED}"], "given twice"),
+            (["--evidence-base", MEASURED, "--", "--auto"], "cannot be combined with --auto"),
+        ):
+            with self.subTest(args=args):
+                done = self.run_cmd(self.entries()[0], "merge", "o/r#7", *args)
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertIn(said, done.stderr)
+                self.assertEqual(self.calls(), [], "and nothing is read")
+        self.route([(["mergeQueue"], 0, "MQ_1\n", ""), *self.base(), *self.GREEN])
+        done = self.run_cmd(self.entries()[0], *MERGE_LINE)
+        self.assertEqual((done.returncode, self.merges()), (1, 0), done.stdout + done.stderr)
+        self.assertIn("main has a merge queue, so `gh pr merge` would ENQUEUE", done.stderr)
+        self.assertIn("a merge with --evidence-base lands the gated head now", done.stderr)
+
+    def test_a_push_the_last_look_shows_the_pr_lagging_is_refused(self) -> None:
+        """Its answer is newer than the branch tip's own last read, which agreed."""
+        self.route([*self.base(branch="d3" * 20), *self.GREEN])
+        done = self.run_cmd(self.entries()[0], *MERGE_LINE)
+        self.assertEqual((done.returncode, self.merges()), (1, 0), done.stdout + done.stderr)
+        self.assertIn(f"{H} is NOT its branch's tip", done.stderr)
+
+    def test_a_merge_github_deferred_is_taken_back(self) -> None:
+        self.route([(["merged=\\(.merged)"], 0, f"merged=false state=open\t{H}\t-\ttrue\n", ""), *self.base(), *self.GREEN])
+        done = self.run_cmd(self.entries()[0], *MERGE_LINE)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("a merge with --evidence-base is never deferred", done.stderr)
+        self.assertEqual([("--disable-auto" in call) for call in self.calls() if call[:2] == ["pr", "merge"]], [False, True])
+
+    def test_a_pr_already_merged_is_confirmed_not_read_as_a_moved_base(self) -> None:
+        self.route([*self.base(MOVED, state="MERGED"), *self.GREEN])
+        done = self.run_cmd(self.entries()[0], *MERGE_LINE)
+        self.assertEqual((done.returncode, self.merges()), (0, 0), done.stdout + done.stderr)
+        self.assertIn("merged=true", done.stdout)
 
 
 class Holds(MergeCase):
