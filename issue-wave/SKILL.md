@@ -927,6 +927,9 @@ The rest is [integration-loop.md](references/integration-loop.md), read when it 
 - **close-out**: the reserved slot's `wave loop <wave.json> <name> --release`, and a GPU backend
   left uncovered, which goes in the wave summary.
 
+**A PR that needs a new version of a library the boxes' checkouts share** takes
+[shared-library.md](references/shared-library.md): its merge and the update are one planned step.
+
 ### A pause is not a halt
 
 When the user pauses the wave (a token budget about to run out),
