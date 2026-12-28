@@ -63,10 +63,10 @@ The notice says it:
 
     <library> is now <new> on <boxes>, for #<PR>, merged as <sha>. A tree without that commit fails
     <tests> there, and nothing else. Bring the main branch in once, before your next run that
-    reaches them: with a run already assigned, do that first and rebind it. If you have already met
-    the failure, it is not your change: do not update the expected output, look for a cause or
-    report a flake, only repeat the run on the new tree. If one of these tests fails on a tree that
-    has the commit, tell the coordinator: the box may have been missed.
+    reaches them. Do not start a run already assigned at a tree without it: bring it in, then rebind
+    the run. If you have already met the failure, it is not your change: do not update the expected
+    output, look for a cause or report a flake, only repeat the run on the new tree. If one of these
+    tests fails on a tree that has the commit, tell the coordinator: the box may have been missed.
 
 A worker that reports one of these tests before the merge waits for the notice: there is nothing to
 bring in yet.
