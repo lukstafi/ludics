@@ -55,7 +55,8 @@ A correctness witness that needs an idle box (a deadline that must fire, say) is
 a `correctness` run shares its box, whatever its `purpose` asks. It owes no timing result: the
 command's exit status is the verdict. Give its `execution_host` (never `needs`) and `"deadline"`, and
 no `--cpu`, `--gpu`, `--wait` or `--wait-window` in `leg_options`. Leave `inputs` out unless the result
-must carry to a later head: assignment then warns `EXACT HEAD ONLY`, and holds no other PR.
+must carry to a later head: with none from the coordinator either, assignment warns `EXACT HEAD
+ONLY` and no other PR is held.
 
 For a native Windows witness, use this separate block instead of an `EXECUTION_REQUEST` for a
 `-win` host. Name `elite-nv-wsl` and `elite-nv-win`: `elite` boots Windows alone, so nothing
