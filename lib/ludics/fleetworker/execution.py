@@ -133,6 +133,27 @@ none bound (unbound, another id or malformed on each), and every refusal of a bo
 read stay refused as before #1063. The file is never trusted for more than this: it names no box,
 no revision and no verdict, and its id is compared, never looked up.
 
+THE HOLD RECORD UNDER IT (ludics#2299). A bg-run.sh directory says nothing of the tree its command ran
+over, but an ``execution hold --record`` inside it does. ``--from-bg-run`` reads that record's
+``dirty`` and still concludes. The last clause of the evidence it composes gives the count of
+uncommitted paths the hold found at launch, and nothing more: that the command started, and that the
+record's ``head`` is the reported revision, are not checked and not claimed. One stderr line (``HOLD
+RECORD DIRTY ...``) names the record and count this call read, which on a retry need not be the
+count that landed. Read, a closed rule: each directory directly in the bg-run directory, no link, not hidden, its name without
+control characters, in the shell's glob order, whose ``held``, ``dirty`` and ``head`` are regular
+files and no links; the first whose ``dirty`` lists a path is the one named. A record deeper, beside the
+directory or named only in the log is not looked for. Where none is found or one cannot be read, nothing is said and nothing refused. A retry
+keeps the clause that landed, or its absence (THE RETRY RULE).
+
+NO RUN RECORD (ludics#2299). ``conclude`` refuses with ``NO_RECORD`` as a stderr line of its own when the
+path is no record of the form asked for: no directory there; for ``--from-run`` none of ``exit``,
+``wt``, ``cmd`` and ``held`` in it; for ``--from-bg-run`` wait's STARTING (no pid) in a directory
+``bg-run.sh new`` did not make (it leaves ``.made``; one it made is a run not started yet), or a hold's
+record itself (refused as one before its ``pid`` reads as a run that DIED, or its ``request``, ``-``
+for a bare hold, as another request's). A record of that form which is
+unfinished, malformed or no evidence for the revision never gets the line. The handoff driver reads
+it to tell a wrong directory from a refused record (wavedrive.py's ``result``), and does not pass it on.
+
 THE PATHS (ludics#756): a path this module's refusals, warnings and usage deaths name -- a checkout,
 a run directory or a file in it, a worktree, a script or payload file -- is printed through
 ``shown`` (``shlex.quote``: bare when it needs no quoting, else one single-quoted shell word), so it
@@ -431,7 +452,8 @@ def record_of(records: list[dict[str, Any]], request: str) -> dict[str, Any] | N
 # Args: run-dir, a commit, the checkout to place that commit in ('' for the record's worktree).
 # Prints, one `key=value` line each and in this order:
 #   dir      1, or 0 (no such directory: nothing else is read);
-#   missing  the first of exit/log/wt/cmd that is no regular file (nothing else is read);
+#   missing  the first of exit/log/wt/cmd that is no regular file (nothing else is read but
+#            `part`, 1 when any of exit/wt/cmd/held is there: a record, if not a whole one);
 #   exit     the first line of `exit`; wt the first line of `wt`; gone 1 when that is no directory;
 #   runner   the exit status of `tools/test-run.sh status <dir>`, the project's authority on
 #            "published and no process remains" (0; 3 still running, 1 died), or `none` when the
@@ -454,7 +476,10 @@ FROM_RUN = r"""dir="$1" sha="$2" co="$3"
 [ -d "$dir" ] || { printf 'dir=0\n'; exit 0; }
 printf 'dir=1\n'
 for f in exit log wt cmd; do
-  [ -f "$dir/$f" ] || { printf 'missing=%s\n' "$f"; exit 0; }
+  [ -f "$dir/$f" ] && continue
+  part=0
+  for g in exit wt cmd held; do [ -e "$dir/$g" ] && part=1; done
+  printf 'missing=%s\npart=%s\n' "$f" "$part"; exit 0
 done
 code=$(head -n1 "$dir/exit"); wt=$(head -n1 "$dir/wt"); gone=1; [ -d "$wt" ] && gone=0
 held=0
@@ -528,6 +553,9 @@ SENTINEL = "([A-Za-z0-9._-]+: )?exit: (0|[1-9][0-9]?|1[0-9][0-9]|2[0-4][0-9]|25[
 #   request   THE RUN'S REQUEST (header): empty when nothing is at `request`; `!` when something
 #             is there but is a link or no regular file; `:<line>` when it is a readable regular
 #             file of exactly one non-empty line and its newline; else `?`. Read on every verdict.
+#   hold      THE HOLD RECORD UNDER IT (header): `self` when the directory is itself a hold's record;
+#             `<count>:<name>` for the first one directly in it whose `dirty` lists a path; else empty.
+#   made      1 when `.made` is there, `bg-run.sh new`'s claim, left for the directory's life; else 0.
 #   said      LAST, the first line of wait's output (stdout and stderr together), as `head -n1`
 #             reads it: one line, its grammar ludics.bgrun's, read on the near side.
 FROM_BG_RUN_HEAD = r"""dir="$1"
@@ -559,6 +587,24 @@ elif [ -e "$f" ]; then
   fi
 fi
 printf 'request=%s\n' "$request"
+hold=
+if [ -f "$dir/held" ] && [ ! -L "$dir/held" ]; then
+  hold=self
+else
+  for h in "$dir"/*/; do
+    h=${h%/}; name=${h##*/}
+    case "$name" in *[[:cntrl:]]*) continue ;; esac
+    [ -L "$h" ] && continue
+    for f in held dirty head; do
+      { [ -f "$h/$f" ] && [ ! -L "$h/$f" ]; } || continue 2
+    done
+    n=$(LC_ALL=C grep -c '' "$h/dirty" 2>/dev/null) || continue  # no line, or unreadable
+    hold=$n:$name
+    break
+  done
+fi
+made=0; [ -e "$dir/.made" ] && made=1
+printf 'hold=%s\nmade=%s\n' "$hold" "$made"
 printf 'said=%s\n' "$said"
 """
 
@@ -610,10 +656,16 @@ class Payload:
 
 @dataclass(frozen=True)
 class Refusal:
-    """No payload: the line(s) to print, and the exit status (1 refused, 4 unreachable)."""
+    """No payload: the line(s) to print, the exit status (1 refused, 4 unreachable), and whether the
+    path is no record of the form asked for (NO RUN RECORD, the header)."""
 
     text: str
     rc: int
+    no_record: bool = False
+
+
+# NO RUN RECORD's stderr line, read whole by the handoff driver.
+NO_RECORD = "NO RUN RECORD: the path is no record this form of conclude reads"
 
 
 class AmbiguousBgRun(Refusal):
@@ -680,8 +732,10 @@ def run_facts(text: str) -> dict[str, str] | None:
     if rows[0] != "dir=1":
         return None
     if not cut:
-        missing = rows[1].removeprefix("missing=") if len(rows) == 2 else ""
-        return {"dir": "1", "missing": missing} if missing in RUN_FILES else None
+        missing = rows[1].removeprefix("missing=") if len(rows) == 3 else ""
+        if missing not in RUN_FILES or rows[2] not in ("part=0", "part=1"):
+            return None
+        return {"dir": "1", "missing": missing, "part": rows[2].removeprefix("part=")}
     if len(rows) != 1 + len(RUN_KEYS) or not all(row.startswith(key + "=") for key, row in zip(RUN_KEYS, rows[1:])):
         return None
     facts = {key: row[len(key) + 1 :] for key, row in zip(RUN_KEYS, rows[1:])}
@@ -753,6 +807,7 @@ def run_unfinished(facts: dict[str, str], run_dir: str, box: str) -> Refusal | N
     """What every form refuses of a test-run.sh record: no verdict to read yet (no directory, a
     record file missing, an exit that is no status, a run still going) or a malformed record."""
     pair, launched = facts.get("pair"), facts.get("launched", "")
+    no_record = facts["dir"] == "0" or facts.get("part") == "0"
     if facts["dir"] == "0":
         why = f"no run directory {shown(run_dir)} on {box}"
     elif "missing" in facts:
@@ -786,7 +841,7 @@ def run_unfinished(facts: dict[str, str], run_dir: str, box: str) -> Refusal | N
         why = f"{shown(run_dir + '/head')} holds '{launched}', not one commit ID: a malformed record"
     else:
         return None
-    return Refusal(f"FROM-RUN REFUSED: {why}", 1)
+    return Refusal(f"FROM-RUN REFUSED: {why}", 1, no_record)
 
 
 def from_run_refusal(facts: dict[str, str], run_dir: str, box: str, sha: str) -> Refusal | None:
@@ -865,7 +920,7 @@ def conclude_from_run(cfg: Config, run_dir: str, request: str, box: str, sha: st
     )
 
 
-BG_RUN_KEYS = ("wait", "log", "sentinel", "refusal", "request")
+BG_RUN_KEYS = ("wait", "log", "sentinel", "refusal", "request", "hold", "made")
 
 
 def bg_run_facts(text: str) -> dict[str, str] | None:
@@ -884,7 +939,7 @@ def bg_run_facts(text: str) -> dict[str, str] | None:
         return None
     facts = {key: row[len(key) + 1 :] for key, row in zip(BG_RUN_KEYS, rows[1:])}
     sentinel = facts["sentinel"]
-    if not (re.fullmatch(r"0|[1-9][0-9]*", facts["wait"]) and facts["log"] in ("0", "1")
+    if not (re.fullmatch(r"0|[1-9][0-9]*", facts["wait"]) and facts["log"] in ("0", "1") and facts["made"] in ("0", "1")
             and (sentinel == "" or (facts["wait"] == "0" and facts["log"] == "1"
                                     and re.fullmatch(SENTINEL, sentinel) is not None))):  # fmt: skip
         return None
@@ -893,6 +948,8 @@ def bg_run_facts(text: str) -> dict[str, str] | None:
         return None
     if facts["request"] not in ("", "!", "?") and not re.fullmatch(r":.+", facts["request"]):
         return None
+    if not re.fullmatch(r"(self|[1-9][0-9]*:.+)?", facts["hold"]):
+        facts["hold"] = ""  # a note on the evidence, never a refusal (THE HOLD RECORD UNDER IT)
     facts.update(dir="1", said=said)
     return facts
 
@@ -928,24 +985,56 @@ def request_refusal(facts: dict[str, str], run_dir: str, box: str, request: str)
     return Refusal(f"FROM-BG-RUN REFUSED: {why}; nothing concluded", 1)
 
 
+def dirty_hold(facts: dict[str, str]) -> tuple[str, str] | None:
+    """THE HOLD RECORD UNDER IT's reading: the record's name and the count its ``dirty`` lists."""
+    count, found, name = facts.get("hold", "").partition(":")
+    return (name, count) if found else None
+
+
+# The clause, as a retry finds it in the evidence that landed: no text of the record's is in it.
+DIRTY_HOLD = re.compile(r"; a hold record in it lists [0-9]+ uncommitted path\(s\) at launch")
+
+
+def dirty_hold_clause(facts: dict[str, str], evidence: str, record: dict[str, Any] | None) -> str:
+    """The clause THE HOLD RECORD UNDER IT adds after ``evidence``, or nothing. Of a concluded
+    ``record`` whose evidence opens with ``evidence``, what landed there stands (THE RETRY RULE)."""
+    landed = None if record is None else retried(record, evidence=lambda said: said.startswith(evidence))
+    if landed is not None:
+        kept = DIRTY_HOLD.match(cast(str, landed["evidence"]), len(evidence))
+        return kept.group() if kept else ""
+    found = dirty_hold(facts)
+    return f"; a hold record in it lists {found[1]} uncommitted path(s) at launch" if found else ""
+
+
+def hold_record_refusal(facts: dict[str, str], run_dir: str) -> Refusal | None:
+    """The refusal of a directory that is a hold's own record, asked before anything a bg-run.sh
+    directory's files would mean in it. One wait reads as ended (0, 7) concludes as it always did."""
+    if facts.get("hold") != "self" or facts["wait"] in ("0", "7"):
+        return None
+    return Refusal(f"FROM-BG-RUN REFUSED: {shown(run_dir)} is an `execution hold --record` record, not a bg-run.sh directory:"
+                   " --from-run reads it", 1, True)
+
+
 def bg_run_verdict(facts: dict[str, str], run_dir: str, box: str) -> bgrun.Verdict | Refusal:
     """What ``--from-bg-run`` makes of FROM_BG_RUN's facts: wait's verdict when it concludes (an rc
     with a log, or STOPPED), else the refusal -- no directory, no scratch file, a line that states
     no verdict or not the exit's, RUNNING, STARTING, DIED, an rc with no log."""
     if facts["dir"] == "0":
-        return Refusal(f"FROM-BG-RUN REFUSED: no run directory {run_dir} on {box}", 1)
+        return Refusal(f"FROM-BG-RUN REFUSED: no run directory {run_dir} on {box}", 1, True)
     if "scratch" in facts:
         return Refusal(f"FROM-BG-RUN REFUSED: cannot create a scratch file on {box}", 1)
     wrc, said = facts["wait"], facts["said"]
     # The line is read by the one grammar (ludics.bgrun): its first word, which must be the exit's,
     # so a run long finished reads `rc=<n> (finished earlier, at ...)` as rc=<n>.
     verdict = bgrun.parse(said, int(wrc))
+    no_record = False
     if verdict is None:
         why = f"bg-run.sh wait exit {wrc}: {said}"
     elif verdict.word is bgrun.Word.RUNNING:
         why = f"bg-run.sh wait: RUNNING -- {run_dir} has no rc and its task or command is alive; conclude once it finishes"
     elif verdict.word is bgrun.Word.STARTING:
         why = f"bg-run.sh wait: STARTING -- no task has published a pid in {run_dir} (never started, or not yet)"
+        no_record = facts["made"] == "0"
     elif verdict.word is bgrun.Word.DIED:
         # DIED is never a conclusion: bg-run.sh's header names a window where it is wrong (a wrapper
         # killed alone before its command published `cpid`), and no pause bounds how late the
@@ -962,7 +1051,7 @@ def bg_run_verdict(facts: dict[str, str], run_dir: str, box: str) -> bgrun.Verdi
         # yet published cpid included, and wait reads it only once no member of that group is left.
         # What it cannot see is a process that left the group itself (bg-run.sh's header, on stop).
         return verdict
-    return Refusal(f"FROM-BG-RUN REFUSED: {why}", 1)
+    return Refusal(f"FROM-BG-RUN REFUSED: {why}", 1, no_record)
 
 
 def bg_run_boxes(cfg: Config, record: dict[str, Any], host: str, named: str) -> tuple[str, ...]:
@@ -1032,7 +1121,7 @@ def locate_bg_run(
                                   " then retry board close"), 1)
         return Refusal(f"{diagnostic}; --box <box> names the one whose run it is; nothing concluded", 1)
     if not found:
-        return Refusal(f"FROM-BG-RUN REFUSED: no run directory {run_dir} on {' or '.join(boxes)}", 1)
+        return Refusal(f"FROM-BG-RUN REFUSED: no run directory {run_dir} on {' or '.join(boxes)}", 1, True)
     return found[0][0], found[0][1], ""
 
 
@@ -1050,6 +1139,7 @@ def conclude_from_bg_run(
     *,
     also: str = "",
     require_bound: bool = False,
+    record: dict[str, Any] | None = None,
 ) -> Conclusion:
     """The conclude payload read off a bg-run.sh directory. The verdict mapping:
       - the code is the runner's own sentinel when the log carries one and it is nonzero, else rc --
@@ -1066,13 +1156,14 @@ def conclude_from_bg_run(
     both do, the one THE RUN'S REQUEST binds to ``request``. A directory whose ``request`` file is
     malformed or names another request is refused (``request_refusal``) before its verdict is read.
     Board close sets ``require_bound`` to require both a unique location and a request file naming
-    its standing record. The binding and verdict come from the same reading."""
+    its standing record. The binding and verdict come from the same reading. ``record`` is the
+    request's, for a caller that may be retrying a conclusion that landed."""
     boxes = (box, also) if also and also != box else (box,)
     located = locate_bg_run(cfg, run_dir, boxes, bgrun_path, request, require_unique=require_bound)
     if isinstance(located, Refusal):
         return located
     box, facts, beside = located
-    unbound = request_refusal(facts, run_dir, box, request)
+    unbound = hold_record_refusal(facts, run_dir) or request_refusal(facts, run_dir, box, request)
     if unbound is not None:
         return unbound
     # Absent directories and scratch failures keep bg_run_verdict's own diagnostics.
@@ -1113,6 +1204,11 @@ def conclude_from_bg_run(
         evidence += f"; no --box: looked for on {' and '.join(boxes)}, found on both, concluded from {box}, the one bound to it, not from {beside}"
     elif len(boxes) > 1:
         evidence += f"; no --box: looked for on {' and '.join(boxes)}, found on {box} alone"
+    clause = dirty_hold_clause(facts, evidence, record)
+    evidence += clause
+    if clause and (found := dirty_hold(facts)):
+        aside(f"HOLD RECORD DIRTY {request}: {shown(f'{run_dir}/{found[0]}')} on {box} lists {found[1]} uncommitted path(s)"
+              " at launch")
     return Payload(
         compact(
             {
@@ -2125,7 +2221,7 @@ def from_bg_run_payload(cfg: Config, args: list[str]) -> str:
     return concluded(
         conclude_from_bg_run(
             cfg, run_dir, request, boxes[0], host, sha, checkout, values.get("--evidence", ""), bgrun, source,
-            also=boxes[1] if len(boxes) > 1 else "",
+            also=boxes[1] if len(boxes) > 1 else "", record=record,
         )
     )
 
@@ -2217,6 +2313,8 @@ def concluded(conclusion: Conclusion) -> str:
             return conclusion.json
         case Refusal():
             cli.say(conclusion.text)
+            if conclusion.no_record:
+                aside(NO_RECORD)
             raise cli.Exit(conclusion.rc)
         case _:
             assert_never(conclusion)

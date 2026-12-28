@@ -5048,6 +5048,26 @@ grep -q "FROM-RUN REFUSED: .*h-open' has no exit (the run is unfinished" "$hruns
 "$FW" execution list | jq -e '[.[] | select(.request_id == "run-hold-open") | .state] == ["launching"]' >/dev/null &&
   ok "...and left the assignment dispatched" || ko "the refusal of a running hold's record changed it"
 fixture_done run-hold-open
+# ludics#2299: a bg-run.sh run of a hold whose record is inside the run's directory, over a tree with
+# an uncommitted path. Its record is refused for that; the run's directory concludes, saying so on
+# stderr and in the evidence, its stdout still one JSON object (a retry's, which meets the same payload).
+bgsh="$TMP/dispatcher/issue-wave/scripts/bg-run.sh"
+outer=$(bash "$bgsh" new "$TMP/hold bg") || ko "could not make the outer run directory (setup)"
+: > "$hwt/partial-results"
+setup_step "the hold under bg-run.sh failed (setup; its log is $outer/log)" sh -c 'cd "$1" && shift && exec "$@"' x "$hwt" \
+  bash "$bgsh" start "$outer" -- "${FWX[@]}" execution hold --record "$outer/confirmation" -- true
+rm -f "$hwt/partial-results"
+setup_step "could not reserve run-hold-in (setup)" "${FWX[@]}" execution run "$(reqjson run-hold-in)"
+expect "a hold's record over an uncommitted path is refused for it" 1 "FROM-RUN REFUSED: '$outer/confirmation/dirty' lists 1 uncommitted path" -- \
+  "${FWX[@]}" execution conclude --from-run "$outer/confirmation" --request run-hold-in --sha "$hran"
+expect "...and is no bg-run.sh directory, never a run that DIED" 1 "'$outer/confirmation' is an .execution hold --record. record, not a bg-run.sh directory" -- \
+  "${FWX[@]}" execution conclude --from-bg-run "$outer/confirmation" --request run-hold-in --sha "$hran"
+expect "...while the bg-run.sh directory around it concludes, naming the record's dirty tree on stderr" 0 \
+  "^HOLD RECORD DIRTY run-hold-in: '$outer/confirmation' on testbox lists 1 uncommitted path" -- \
+  "${FWX[@]}" execution conclude --from-bg-run "$outer" --request run-hold-in --sha "$hran"
+"${FWX[@]}" execution conclude --from-bg-run "$outer" --request run-hold-in --sha "$hran" 2>/dev/null |
+  jq -se 'length == 1 and .[0].verdict == "pass" and (.[0].history[-1].data.evidence | contains("; a hold record in it lists 1 uncommitted path(s) at launch"))' >/dev/null &&
+  ok "...and in the evidence, stdout one JSON object" || ko "the conclusion's stdout is not one JSON object with the clause"
 expect "a record directory a hold already claimed is refused, nothing started" 2 "is not empty" -- held h-pass -- false
 expect "a record inside the hold's checkout is refused, nothing started" 2 "inside the work tree" -- \
   sh -c 'cd "$1" && shift && exec "$@"' x "$hwt" "${FWX[@]}" execution hold --record "$hwt/r" -- false
