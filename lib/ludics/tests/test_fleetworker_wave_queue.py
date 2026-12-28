@@ -454,7 +454,8 @@ class Queue(DriveCase):
                  "--wave-file", self.path, "--task", "t50"]], "PAIRED PLANNING: the planner starts on the launched sha")
             self.assertLess(next(i for i, c in enumerate(self.calls) if c[:2] == ["wave", "launch"]),
                             next(i for i, c in enumerate(self.calls) if c[0] == "peer-plan.sh"), "after the worker launched")
-            self.assertEqual(self.attention(), [], "a started planner is no coordinator's turn")
+            self.assertEqual([why[:28] for why in self.attention()], ["its entry gives issue 777, w"],
+                             "a started planner is no coordinator's turn: t51's issue is told (A TAKEN NAME), and it launches")
             self.assertIn(f"its peer planner started on {B[:12]} in {plans}/runs/run-1", out)
             self.assertEqual(self.launched(), [
                 ["wave", "prep", self.path, "t50", "--base", B, "--profile", "sol", "--host", "far", "--legs", "gpu-box", "--mode", "paired",
@@ -2819,6 +2820,79 @@ class Queue(DriveCase):
             self.rows = [row("t50", state="merged"), row("t53")]
             self.assertNotIn("unknown key", self.tick(driver), "a launched entry's keys govern nothing")
             self.assertEqual([c[3] for c in self.launched()], ["t51", "t51"])
+
+    def test_entries_that_share_an_issues_name_are_held_and_the_rest_goes_on(self) -> None:
+        """A TAKEN NAME (wavedrive.py, ludics#2312): a tracker's number given as ``issue`` in several entries."""
+        def entry(task: str, **more: Any) -> dict[str, Any]:
+            return {"task": task, "profile": "sol", "host": "far", **more}
+
+        def prepared() -> list[str]:
+            return [c[3] for c in self.launched() if c[1] == "prep"]
+
+        self.state = "RUNNING"
+        for made in ("logs", "msgs"):
+            os.makedirs(os.path.join(self.wavedir, made), exist_ok=True)
+        driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+        rows, right = [entry("g1", issue="2666"), entry("g2", issue="2666")], [entry("t51"), entry("t2666")]
+        with self.world():
+            self.queue(*rows, right[0], entry("t52", after=["g1"]), capacity={"far": 9})
+            out = self.tick(driver)
+            self.assertEqual(prepared(), ["t51"], "neither row is prepared: the first would have run as the tracker's own task")
+            for task, other in (("g1", "g2"), ("g2", "g1")):
+                self.assertIn(f"DRIVE ATTENTION {task} launch: its worker would be w1-2666, also that of the queued {other}, and wave prep"
+                              " refuses a second task of that name.", out)
+            self.assertIn("Give source in place of issue if its PR does not close issue 2666", out)
+            self.assertEqual(out.count("ATTENTION"), 2)
+            self.rows = [row("t51", state="merged")]
+            self.assertEqual((self.tick(driver), prepared()), ("", []), "told once, and it is not final")
+            # Corrected to what the coordinator meant: both launch on the next tick, with nothing more to say.
+            self.queue(*[{"task": q["task"], "profile": "sol", "host": "far", "source": "2666"} for q in rows], capacity={"far": 9})
+            self.assertNotIn("ATTENTION", self.tick(driver))
+            self.assertEqual(prepared(), ["g1", "g2"])
+            # The issue's own task keeps its place beside a row that took its number, which its row then holds too.
+            os.remove(os.path.join(self.wavedir, "logs", "drive.jsonl"))
+            self.queue(rows[0], right[1], capacity={"far": 9})
+            self.assertIn("ATTENTION g1 launch: its worker would be w1-2666, also that of the queued t2666,", self.tick(driver))
+            self.assertEqual(prepared(), ["t2666"])
+            self.rows = [row("t2666", worker="W1-2666", state="merged")]
+            self.assertIn("ATTENTION g1 launch: its worker would be w1-2666, task t2666's on the board,", self.tick(driver))
+            self.assertEqual(prepared(), [])
+
+    def test_a_queue_that_prep_takes_is_not_held_for_its_issue_numbers(self) -> None:
+        """A TAKEN NAME's other side (ludics#2312): stages, sources, an entry past its launch and one the coordinator prepares."""
+        def entry(task: str, **more: Any) -> dict[str, Any]:
+            return {"task": task, "profile": "sol", "host": "far", **more}
+
+        self.state = "RUNNING"
+        for made in ("logs", "msgs"):
+            os.makedirs(os.path.join(self.wavedir, made), exist_ok=True)
+        refused = {"task": "g0", "worker": "", "session": "", "turn": wavedrive.LAUNCH, "kind": "launch", "status": "attention", "note": "x"}
+        with open(os.path.join(self.wavedir, "logs", "drive.jsonl"), "w") as f:
+            f.write(json.dumps(refused) + "\n")
+        driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+        with self.world():
+            # g0's prep was refused, so it has no row and will not be prepared again: r9, its second try, is free to go.
+            self.queue(entry("g0", issue="9"), entry("r9", issue="9"), entry("t147"), entry("t147b", issue="147", stage="b"),
+                       entry("p1", source="147"), entry("p2", source="147"), {"task": "t50", "profile": "opus"},
+                       entry("n50", issue="50", stage="x"), entry("q1", issue="147", triage="red"), capacity={"far": 9})
+            out = self.tick(driver)
+            self.assertEqual([c[3] for c in self.launched() if c[1] == "prep"], ["r9", "t147", "t147b", "p1", "p2", "n50"])
+            self.assertNotIn("its worker would be", out)
+            self.assertNotIn("its id does not name", out)
+
+    def test_an_issue_the_tasks_id_does_not_name_is_told_once_and_launched(self) -> None:
+        self.state = "RUNNING"
+        for made in ("logs", "msgs"):
+            os.makedirs(os.path.join(self.wavedir, made), exist_ok=True)
+        driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+        self.queue({"task": "g24", "profile": "sol", "host": "far", "issue": "2666"}, capacity={"far": 9})
+        with self.world():
+            self.rc["halted"] = 1
+            self.assertIn("ATTENTION g24 launch: its entry gives issue 2666, which its id does not name", self.tick(driver))
+            self.assertNotIn("does not name", self.tick(driver), "once a task")
+            self.rc["halted"] = 0
+            self.tick(driver)
+            self.assertEqual([c[1] for c in self.launched()], ["prep", "launch"], "a warning holds nothing")
 
     def test_a_native_entry_with_a_key_it_does_not_take_is_held_and_never_cued(self) -> None:
         self.queue({"task": "t50", "profile": "opus", "host": "far"}, {"task": "t51", "legs": ["gpu-box"]}, {"task": "t52", "profile": "opus"})

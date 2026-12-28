@@ -474,9 +474,20 @@ class ShippedTemplate(unittest.TestCase):
                             rules = " ".join(brief.split("## The task")[1].split("## Running tests")[0].split())
                             self.assertIn("the project's recorded test-run for that checkout or wrap the whole final"
                                           " verification batch in `bg-run.sh`", rules)
-                            self.assertIn(f"""For a local slot, add `--request "{prep.standing_id(prep.host)}"` before the slot's `--`,"""
-                                          " and either give the slot `--bg <parent>` or make it the direct command of"
-                                          " a fresh `bg-run.sh` run", rules)
+                            self.assertIn("For a local slot, use the `--request` form at the end of *Running tests*.", rules)
+                            # A kind's bound form fits the form its batches take: --bg, or a run of its own (ludics#2312).
+                            running = brief.split("## Running tests")[1].split("## Requests")[0]
+                            asked = f'--request "{prep.standing_id(prep.host)}"'
+                            self.assertEqual(running.count(asked), 1)
+                            if prep.kind == "claude":
+                                self.assertIn(f"add `{asked}` to the `--bg` form above, before its `--`", " ".join(running.split()))
+                            else:
+                                bound = next(line for line in running.split("\n") if asked in line)
+                                self.assertRegex(bound, r'bg-run\.sh start "\$D" -- \S+/fleet-worker\.sh execution slot --request ')
+                                self.assertNotIn(">", bound.replace("<batch>", ""), "a redirected slot is no run's direct command")
+                            requests = " ".join(brief.split("## Requests")[1].split("## Blocking rule")[0].split())
+                            self.assertIn("A correctness witness that needs an idle box (a deadline that must fire, say) is a"
+                                          " `measurement` too", requests)
                             self.assertIn("In a no-PR hand-back message, give each standing reservation you used exactly"
                                           " one plain `RUN <absolute run directory>` line naming its final verification", rules)
                             self.assertIn('"purpose":"<what the run is for, in one line>"', brief)
@@ -514,7 +525,7 @@ class ShippedTemplate(unittest.TestCase):
                                 self.assertIn(f'> "/srv/scratch/wave-x-ludics/{task}/runs/<label>.log" 2>&1; echo "exit=$?"', brief)
                                 self.assertIn("run in the\nforeground of your turn", brief)
                                 own = brief.split("## Startup")[0] + brief.split("## Running tests")[1].split("## Requests")[0]
-                                for word in ("bg-run.sh", "Claude Code", "subagent"):
+                                for word in ("bg-run.sh spawn", "Claude Code", "subagent"):
                                     self.assertNotIn(word, own, "a Codex CLI worker's own parts speak of its own runtime")
                             else:
                                 self.assertIn("You are a native worker (a Claude Code subagent)", brief)

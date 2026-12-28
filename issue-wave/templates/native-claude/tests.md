@@ -51,3 +51,5 @@ Your standing reservation `@@WAVE@@-@@T@@-@@HOST@@-iterate` (kind correctness, e
 `@@HOST@@`, checkout your worktree) covers these targeted batches, with no per-batch request.
 Report each batch by its run directory, with its command, wall time and exit status, in your
 messages. Whether a green from before a rebase still counts is *Landing*'s rule.
+To bind a batch's run to that reservation, add `--request "@@WAVE@@-@@T@@-@@HOST@@-iterate"` to the `--bg` form
+above, before its `--`.
