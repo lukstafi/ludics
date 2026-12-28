@@ -8,17 +8,25 @@ directory, to paste, and writes ``MISSING <fact>: <why>`` for each fact the dire
 never fills one in from somewhere else (the checkout, git, GitHub), and it posts nothing.
 
 THE DIRECTORIES IT READS -- the boundary, a closed list. A bg-run.sh run directory (its files ``log`` and
-``cpid``, and no ``held``, which marks an ``execution hold --record``):
+``cpid``, and no ``held``):
 
+- whose whole run was one slot batch or one leg, as its files ``argv`` and ``batch`` show together
+  (fleetworker/runfacts.py): every fact is read there, and the exit status in ``rc``. A leg's is the runner's,
+  which its box reported, with ``rc`` beside it where they differ. The far side of a leg leaves no such
+  directory: the one to give is on the box the leg was started from;
 - of a merged-tree check: the log's last line is ``merge-build --recheck-only``'s own (THE CLOSING LINE);
-- of any other run, a slot batch and a leg included: its exit status, ``rc``, is printed, and its command,
-  commit, tree at start and box are missing, for the worker to supply.
+- of any other run (a script that takes a slot, one from an older launcher or wrapper): its exit status is
+  printed, and its command, commit, tree at start and box are missing, for the worker to supply.
 
-Any other path is named as not read.
+And an ``execution hold --record`` directory (fleetworker/holdrecord.py; its ``held`` says so), one hold's by its
+claim. One from before ludics#2291 lacks its box.
 
-WHY A SLOT'S AND A LEG'S FACTS ARE MISSING. Their log has them, beside the command's own text and output, which
-may quote any line of the wrapper's, and nothing marks which is which; nor does anything in the directory
-tell whether one batch was the whole run. A fact read there could be another run's.
+Any other path is named as not read, a project's own test-runner record too: only that runner can say that its run
+is over (``conclude --from-run`` asks it), and this command runs no project code. The run directory of the slot
+batch around it has the facts.
+
+THE LOG IS NO SOURCE of a slot's or a leg's facts: it has them beside the command's own text and output, which may
+quote any line of the wrapper's, and nothing marks which is which.
 
 THE CLOSING LINE. ``merge-build --recheck-only`` ends its output with it once both revisions are resolved,
 whatever the verdict (``MergedTree``, written by mergedry.py and read back here). The run directory it
@@ -38,9 +46,12 @@ import shlex
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from ludics import cli
+from ludics.fleetworker import holdrecord, runfacts
 from ludics.prreview.core import GhSession, die, shell_quote
+from ludics.shellquote import shell_line
 
 SHA = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
 TAIL = 1 << 16  # bytes of a log's end, far over THE CLOSING LINE's length
@@ -127,6 +138,69 @@ def exit_status(directory: str) -> str:
                                   " (`bg-run.sh wait <dir> --within 0` says which)")
 
 
+def tree_facts(commit: object, tree: object, why: str) -> list[str]:
+    """The commit and the tree's state, or that they are missing: ``why``."""
+    if not isinstance(commit, str) or not re.fullmatch(SHA, commit) or not isinstance(tree, str):
+        return [missing("commit and tree at start", why)]
+    if tree == "clean":
+        return [f"commit {commit}", "tree clean at start"]
+    if tree.startswith("not clean: "):
+        return [f"commit {commit}", f"tree NOT CLEAN at start ({plain(tree.removeprefix('not clean: '))})"]
+    return [f"commit {commit}", missing("tree at start", "git could not read the whole worktree")]
+
+
+def box_fact(box: object) -> str:
+    return f"on {plain(box)}" if isinstance(box, str) and box else missing("box", "the record does not name it")
+
+
+def batch_facts(batch: Mapping[str, Any], status: str) -> list[str]:
+    """What the slot batch or the leg that was the whole run left (runfacts.py)."""
+    facts = [span(shell_line(batch["command"]))]
+    if batch["kind"] == "slot":
+        return [*facts, status, *tree_facts(batch.get("commit"), batch.get("tree"), str(batch.get("untold"))), box_fact(batch.get("box"))]
+    if shipped := batch.get("file"):
+        script, name = batch.get("script"), f"--file {span(shell_line([str(shipped)]))}"
+        facts.append(f"{{file}} is {name}, holding {span(shell_line([script]))}" if isinstance(script, str) else
+                     missing("what {file} ran", f"{name} is no text of at most {runfacts.SCRIPT_MAX} bytes"))
+    code = batch.get("exit")
+    ran = f"exit {code}" if type(code) is int and 0 <= code <= 255 else missing("the runner's exit status", "not in the leg's report")
+    facts.append(ran)
+    if status != ran:
+        facts.append(f"the leg's own {status}" if status.startswith("exit ") else status)
+    if control := batch.get("control"):
+        facts.append(f"--control {span(shell_line([str(control)]))} asked for: the log says whether it ran, and its verdict")
+    return [*facts, *tree_facts(batch.get("commit"), batch.get("tree"), "not in the leg's report"), box_fact(batch.get("box"))]
+
+
+def text_of(directory: str, name: str) -> str | None:
+    path = os.path.join(directory, name)
+    if os.path.isfile(path):
+        # newline="": a carriage return in a hold's command is the command's.
+        with contextlib.suppress(OSError), open(path, encoding="utf-8", errors="replace", newline="") as handle:
+            return handle.read()
+    return None
+
+
+def hold_facts(directory: str) -> list[str]:
+    """An ``execution hold --record`` directory's (holdrecord.py)."""
+    try:
+        command = shlex.split(text_of(directory, "cmd") or "")
+    except ValueError:
+        command = []
+    code, how = (text_of(directory, "exit") or "").strip(), (text_of(directory, "outcome") or "").strip()
+    if not re.fullmatch(r"[0-9]+", code):
+        status = missing("exit status", "no readable exit: the hold has not finished, or could not say that it had")
+    else:
+        status = f"exit {code}" if how == "exited" else f"exit {code} ({plain(how) or 'how it ended is not recorded'})"
+    dirty = text_of(directory, "dirty")
+    paths = [line[3:] for line in (dirty or "").splitlines()]
+    tree = None if dirty is None else "clean" if not dirty else (
+        f"not clean: {len(paths)} uncommitted path(s): {', '.join(paths[:3])}{', ...' if len(paths) > 3 else ''}")
+    return [span(shell_line(command)) if command else missing("command", "no readable cmd"), status,
+            *tree_facts((text_of(directory, "head") or "").strip(), tree, "the hold recorded no launch source"),
+            box_fact((text_of(directory, "box") or "").strip())]
+
+
 def last_line(path: str) -> str:
     with open(path, "rb") as handle:
         handle.seek(max(0, os.fstat(handle.fileno()).st_size - TAIL))
@@ -139,25 +213,36 @@ def evidence(directory: str) -> tuple[str, bool]:
     directory = os.path.join(os.getcwd(), directory)
     log = os.path.join(directory, "log")
     not_read = f"NOT READ {shell_quote(directory)}: "
+    where = f"run directory {span(directory)}"
+    if text_of(directory, "held") == holdrecord.KIND + "\n":
+        return joined([*hold_facts(directory), where])
     if os.path.lexists(os.path.join(directory, "held")) or not all(map(os.path.isfile, (log, os.path.join(directory, "cpid")))):
-        return not_read + "no bg-run.sh run directory (one has the files log and cpid, and no held)", False
+        return not_read + ("no bg-run.sh run directory (one has the files log and cpid, and no held) and no `execution hold"
+                           " --record` one; for a project's own test-run record, give the run directory of the batch"
+                           " that ran it"), False
     status = exit_status(directory)
     try:
         closing = _CLOSING.fullmatch(last_line(log))
     except OSError as exc:
         return not_read + f"its log could not be read ({exc.strerror})", False
-    if closing:
-        facts = merged_facts(closing, status, directory)
-    else:
-        facts = [missing(FACTS, "no file of the run directory states them, and the log cannot show which of its lines are"
-                                " the wrapper's"), status, f"run directory {span(directory)}"]
+    batch = runfacts.whole_run(directory)
+    facts = merged_facts(closing, status, directory) if closing else []
+    if batch is not None:
+        facts += [*batch_facts(batch, status), where]
+    elif not closing:
+        facts = [missing(FACTS, "no files of the run directory show that one slot batch or one leg was the whole run,"
+                                " and the log cannot show which of its lines are the wrapper's"), status, where]
+    return joined(facts)
+
+
+def joined(facts: list[str]) -> tuple[str, bool]:
     return "; ".join(facts), not any(fact.startswith(MISSING) for fact in facts)
 
 
 def run(session: GhSession, args: list[str]) -> int:
     del session  # it asks GitHub nothing
     if not args or any(arg.startswith("-") or not arg for arg in args):
-        die("run-evidence: usage: run-evidence <run dir>... (each a bg-run.sh run directory; it takes no option)")
+        die("run-evidence: usage: run-evidence <run dir>... (each a bg-run.sh run directory or an `execution hold --record` one; it takes no option)")
     whole = True
     for directory in args:
         line, complete = evidence(directory)

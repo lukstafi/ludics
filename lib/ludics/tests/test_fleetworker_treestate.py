@@ -136,6 +136,14 @@ class Batch(Fixture):
         rc, log = self.batch("echo", "ran")
         self.assertEqual((rc, log), (0, "EXECUTION SLOT testbox: slot 1 of 1 held for: echo ran\nran\n"))
 
+    def test_the_held_line_is_the_command_as_a_shell_reads_it_on_one_line(self) -> None:
+        command = ["printf", "%s|", "a b", "it's; $HOME `x` \\", "two\nlines\tend", "", "caf\u00e9", "*", "nul-free \x01"]
+        rc, log = self.batch(*command)
+        self.assertEqual(rc, 0, log)
+        said = log.splitlines()[0].partition(" held for: ")[2]
+        read = subprocess.run(["bash", "-c", f"set -- {said}; printf '%s\\0' \"$@\""], capture_output=True, text=True, check=True)
+        self.assertEqual(read.stdout.split("\0")[:-1], command)
+
     def test_a_deadlines_end_is_read_and_a_signalled_batchs_is_not(self) -> None:
         rc, log = self.batch("sleep", "30", own=self.wt, flags=("--deadline", "1"))
         self.assertEqual(rc, 124, log)

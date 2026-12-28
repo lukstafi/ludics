@@ -204,6 +204,29 @@ BG_RUN_DIR=/elsewhere bg_start "$d" sh -c 'printf "%s %s\n" "$BG_RUN_DIR" "$$"'
 expect "a run's command sees BG_RUN_DIR" 0 'rc=0' -- "$BG" wait "$d" --within 20
 [ "$(cat "$d/log")" = "$d $(head -n 1 "$d/cpid")" ] && ok "...naming its own directory, whose cpid is the command's pid" \
   || ko "the command saw /$(cat "$d/log")/, want /$d $(head -n 1 "$d/cpid")/"
+# ludics#2291: a slot's or a leg's own words are kept in `argv`, NUL-ended, and no other command's; one that
+# cannot be written changes nothing.
+mkdir "$TMP/fw"
+# shellcheck disable=SC2016 # the stub's own words
+printf '%s\n' '#!/bin/sh' 'echo "ran $#"' 'exit 5' > "$TMP/fw/fleet-worker.sh"; chmod +x "$TMP/fw/fleet-worker.sh"
+fresh argv
+words=("$TMP/fw/fleet-worker.sh" execution slot -- "a b" "" $'c\nd' "it's")
+printf '%s\0' "${words[@]}" > "$TMP/argv.want"
+bg_start "$d" "${words[@]}"
+expect "a slot runs as any command" 0 'rc=5' -- "$BG" wait "$d" --within 20
+cmp -s "$d/argv" "$TMP/argv.want" && [ "$(ls -A "$d" | tr '\n' ' ')" = ".made argv cpid log pid rc " ] \
+  && ok "...its words kept in argv" || ko "argv holds: $(od -c "$d/argv" 2>&1 | head -5); the directory: $(ls -A "$d" | tr '\n' ' ')"
+fresh argv_other
+bg_start "$d" "$TMP/fw/fleet-worker.sh" execution hold -- true
+expect "another verb runs" 0 'rc=5' -- "$BG" wait "$d" --within 20
+[ ! -e "$d/argv" ] && ok "...and leaves no argv" || ko "argv was written for execution hold"
+fresh argv_refused
+mkdir "$d/argv" # where the rename would then put it, which takes no file
+chmod 555 "$d/argv"
+bg_start "$d" "${words[@]}"
+expect "a slot whose argv cannot be written runs all the same" 0 'rc=5' -- "$BG" wait "$d" --within 20
+[ "$(cat "$d/log")" = "ran 7" ] && ok "...saying nothing of it" || ko "its log: $(cat "$d/log")"
+chmod 755 "$d/argv"
 # ludics-lite#816: a wait whose first read already finds the rc says the run finished before it,
 # with the rc's publication time, and exits 0 as ever; a wait that saw the run live prints the
 # bare line.

@@ -7981,6 +7981,20 @@ grep -Fq "runner sentinel 'execution-leg: exit: 0'" <<<"$out" && grep -Fq "\"obs
 [ "$(cat "$lbg/request" 2>/dev/null)" = leg-d ] && [ -z "$(find "$lbg" -name '.request.*')" ] &&
   ok "...the leg having written its request into the directory" || ko "the leg's directory names no request: $(ls -A "$lbg")"
 grep -Fq "its request file binds $lbg on testbox to leg-d" <<<"$out" && ok "...which binds the conclusion" || ko "the conclusion is not bound: $out"
+# ludics#2291, THE RUN'S FACTS: a leg that is itself the run's command, no `env` before it, leaves what its box
+# reported, the runner's status beside a control verdict of its own; the leg above started with `env`.
+[ ! -e "$lbg/argv" ] && ok "...and no argv, for a run that starts with env" || ko "bg-run.sh wrote an argv for: $(tr '\0' ' ' < "$lbg/argv")"
+lreq leg-2291
+printf 'one\ntwo\n' > "$TMP/leg facts.txt"
+lfacts=$(bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" new "$TMP/leg runs") || ko "could not allocate a bg-run directory (setup)"
+"${FWL_ENV[@]}" bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" start "$lfacts" -- "$FW" execution leg --request leg-2291 \
+  --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/break.patch" --file "$TMP/leg facts.txt" -- tools/check.sh "a b" '{file}' >/dev/null 2>&1
+facts=$("$HERE/../../scripts/py" -c 'import sys; from ludics.fleetworker import runfacts
+f = runfacts.whole_run(sys.argv[1]) or {}
+print(*(f.get(k) for k in ("kind", "command", "exit", "commit", "tree", "box", "control", "file")), repr(f.get("script")), sep="|")' "$lfacts")
+[ "$facts" = "leg|['tools/check.sh', 'a b', '{file}']|0|$lb|clean|testbox|$TMP/break.patch|$TMP/leg facts.txt|'one\ntwo\n'" ] && [ "$(cat "$lfacts/rc")" = 0 ] &&
+  ok "a leg that is the run's own command leaves its facts there" || ko "the leg's facts: $facts; $(ls -A "$lfacts"); $(cat "$lfacts/log")"
+fixture_done leg-2291
 lreq leg-1063
 expect "the directory read for another request is refused, naming both" 1 \
   "^FROM-BG-RUN REFUSED: '$lbg' on testbox is request leg-d's run (its request file names it), not leg-1063's; nothing concluded$" -- \
@@ -9895,7 +9909,7 @@ expect "on a host with systemd-inhibit a slot's batch runs under a sleep:idle bl
   "${FWI[@]}" execution slot -- sh -c 'exit 3'
 grep -Fxq -- "--what=sleep:idle --mode=block --who=fleet-worker --why=testbox slot 1 of 1: sh -c exit 3 $HELPER_ARGV" "$INHIBIT_LOG" &&
   ok "...as systemd-inhibit --mode=block, never block-weak, which the caller's own uid would ignore" || ko "the batch did not run under the block inhibitor: $(cat "$INHIBIT_LOG")"
-grep -q "slot 1 of 1 held for: sh -c exit 3" <<<"$out" && ok "...inside the slot, which it still holds" || ko "the inhibited batch lost its slot line: $out"
+grep -q "slot 1 of 1 held for: sh -c 'exit 3'" <<<"$out" && ok "...inside the slot, which it still holds" || ko "the inhibited batch lost its slot line: $out"
 gone "$INHIBIT_PID" && ok "...and the inhibitor is released when the batch ends" || ko "the inhibitor helper outlived the batch"
 # The inhibitor is held BESIDE the batch, never around it (PR #323 review, round 1: under a
 # systemd-inhibit wrapper the pid a caller holds was systemd-inhibit's). That pid is the slot's

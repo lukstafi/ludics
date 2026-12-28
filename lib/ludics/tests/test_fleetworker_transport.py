@@ -483,7 +483,9 @@ esac
         done, err = self.far("unnamed")
         self.assertEqual((done, err), (Done(255, "", unresolved=self.WHY), f"ssh: {self.WHY}\n"))
         self.assertEqual(put_file(self.cfg, "unnamed", source, "$HOME/x").unresolved, self.WHY)
-        self.assertEqual(put_file(self.cfg, "asleep", source, "$HOME/x"), self.far("asleep")[0])
+        sent: list[bytes] = []
+        self.assertEqual(put_file(self.cfg, "asleep", source, "$HOME/x", sent.append), self.far("asleep")[0])
+        self.assertEqual(sent, [b"x"])
 
     def test_everything_else_that_ends_255_is_a_box_that_did_not_answer_with_sshs_last_message(self) -> None:
         for box, past, why in (("asleep", True, "ssh: connect to host asleep port 22: Operation timed out"),

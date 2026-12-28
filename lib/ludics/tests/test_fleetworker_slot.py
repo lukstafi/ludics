@@ -23,7 +23,7 @@ from typing import Any
 from unittest import mock
 
 from ludics import cli
-from ludics.fleetworker import batchlog, holders, leg, slot, slotrecord
+from ludics.fleetworker import batchlog, holders, leg, runfacts, slot, slotrecord
 from ludics.fleetworker.config import box_correctness_slots, box_cpu_on_tokens, box_gpu_tokens, load_config
 from ludics.fleetworker.slot import (
     Covered,
@@ -1842,7 +1842,7 @@ class ReservedSlot(unittest.TestCase):
         os.symlink("nowhere", bound)
         self.assertEqual(ask("w-t1")[0], 1, "a dangling link is something there")
         os.unlink(bound)
-        with mock.patch.object(leg, "place_run_file", side_effect=OSError(28, "No space left on device")):
+        with mock.patch.object(runfacts, "place_run_file", side_effect=OSError(28, "No space left on device")):
             rc, out = ask("w-t1")
         self.assertEqual(rc, 1)
         self.assertIn(f"--request w-t1 cannot be recorded in {shlex.quote(run)}: ", out)

@@ -50,7 +50,7 @@ class Stream(unittest.TestCase):
     """The leg's status is the sentinel's when it came, else the far side's own, and ssh's 255 with
     no sentinel is UNREACHABLE (4), since a runner's 255 always comes with one."""
 
-    def run_far(self, script: str, *, local: bool) -> tuple[int | leg.Held, str, str]:
+    def run_far(self, script: str, *, local: bool, ran: mock.Mock | None = None) -> tuple[int | leg.Held, str, str]:
         out, said, err = io.BytesIO(), io.StringIO(), io.StringIO()
 
         class Out:
@@ -66,7 +66,7 @@ class Stream(unittest.TestCase):
 
         bash = shutil.which("bash") or "/bin/bash"
         with contextlib.redirect_stderr(err), mock.patch.object(leg.sys, "stdout", Out()):
-            rc = leg.stream([bash, "-s"], script, "box", "t0k", local=local)
+            rc = leg.stream([bash, "-s"], script, "box", "t0k", local=local, ran=ran)
         return rc, out.getvalue().decode(), said.getvalue() + err.getvalue()
 
     def test_the_sentinel_is_the_status_and_every_line_passes_through(self) -> None:
@@ -76,6 +76,20 @@ class Stream(unittest.TestCase):
     def test_a_sentinel_after_output_with_no_newline_gets_a_line_of_its_own(self) -> None:
         rc, out, _ = self.run_far("printf partial; printf 'execution-leg t0k: exit: 255\\n'; exit 255\n", local=False)
         self.assertEqual((rc, out), (255, "partial\nexecution-leg: exit: 255\n"))
+
+    def test_what_the_status_line_says_of_the_runner_is_told_and_never_costs_the_status(self) -> None:
+        # THE RUN'S FACTS (ludics#2291).
+        sha, long = "a" * 40, "b" * 64
+        for suffix, want in (("", []), (f" 0 {sha} clean", [(0, sha, "clean")]), (f" 255 {long} UNREAD", [(255, long, "UNREAD")]),
+                             (f" 0 {sha} cle", []), (f" 0 {sha[:7]} clean", []), (" ", []), (f" 0 {sha} clean more", [])):
+            with self.subTest(suffix=suffix):
+                line = f"execution-leg {'0' * 16}: exit: 255{suffix}"
+                self.assertLess(len(line) + 2, leg.HELD_BACK)
+                ran = mock.Mock()
+                rc, out, _ = self.run_far(f"printf partial; printf 'execution-leg f00: exit: 0 0 {sha} clean\\n'\n"
+                                          f"printf 'execution-leg t0k: exit: 3{suffix}\\n'\n", local=False, ran=ran)
+                self.assertEqual((rc, out), (3, f"partialexecution-leg f00: exit: 0 0 {sha} clean\nexecution-leg: exit: 3\n"))
+                self.assertEqual([call.args for call in ran.call_args_list], want)
 
     def test_output_with_no_newline_passes_through_as_it_comes(self) -> None:
         rc, out, _ = self.run_far("head -c 300000 /dev/zero | tr '\\0' 'z'; echo 'execution-leg t0k: exit: 3'\n", local=True)

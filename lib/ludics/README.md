@@ -108,7 +108,7 @@ prreview/mergebuild.py     merge's build of the would-be merge commit (.github/s
 prreview/mergeref.py       which merge commit the PR's own CI jobs tested, for leaving their part of that build out (#1726)
 prreview/scratchspace.py   whether the merge build's scratch can be written, and what fills its volume or quota (#1751)
 prreview/mergedry.py       merge-build, that build alone as a dry run for two revisions (#751)
-prreview/runevidence.py    run-evidence, the line a PR owes for each run, from its run directory (#2275)
+prreview/runevidence.py    run-evidence, the line a PR owes for each run, from its run directory (#2275, #2291)
 prreview/buildhistory.py   what a repository's merge build has taken on this box, for an overrun's advice (#982), and
                            the candidate a re-armed merge need not build again (#1723)
 prreview/localreview.py    local-review, the local Codex review before a PR opens (#750)
@@ -143,6 +143,8 @@ fleetworker/holdrecord.py  THE RUN RECORD: `execution hold --record <dir>`'s Run
                            `conclude --from-run` reads (execution.py's FROM_RUN), and its boundary
 fleetworker/treestate.py   THE TREE LINES: an `execution slot --own-checkout` batch's commit and tree state
                            in its log, at its start and end (ludics#2028)
+fleetworker/runfacts.py    THE RUN'S FACTS: a slot batch's or a leg's command, commit, tree state and box, in files
+                           of its run directory, which `pr-review.sh run-evidence` reads (ludics#2291)
 fleetworker/batchlog.py    THE BATCH LOG: one JSON line per `execution slot` batch of a box, its grammar and
                            its reader (execution.py's THE BATCH EVIDENCE lists a worker's; ludics#181)
 fleetworker/wavetimes.py   `board times`: a wave's slot waiting, idle slot time per box and launch-to-merge
@@ -483,6 +485,7 @@ issue-wave/scripts/bg-run.sh
     lib/ludics/tests/test_fleetworker_wavecritiques.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
+    lib/ludics/tests/test_prreview_runevidence.py
     lib/ludics/tests/test_unstick_turnlock.py
 
 issue-wave/scripts/cache-misses.py
@@ -797,6 +800,7 @@ shellquote.py
     issue-wave/scripts/test-fleet-worker.sh load "prs (" sibling-scan "execution leg" "wave kit"
     scripts/test-preflight.sh
     issue-wave/scripts/test-cache-misses.py
+    lib/ludics/tests/test_fleetworker_treestate.py
     lib/ludics/tests/test_prreview_parity.py
     lib/ludics/tests/test_prreview_core.py
     lib/ludics/tests/test_checkprompts_cli.py
@@ -1612,6 +1616,7 @@ fleetworker/leg.py
     lib/ludics/tests/test_fleetworker_slot.py
     lib/ludics/tests/test_fleetworker_tiprun.py
     lib/ludics/tests/test_fleetworker_wave_queue.py
+    lib/ludics/tests/test_prreview_runevidence.py
 
 fleetworker/slot.py
     issue-wave/scripts/test-fleet-worker.sh "execution slot" "execution leg" tip-run preflight board "prs (" "launch /" "gemini workers" "execution assign" "the real checkout" "execution conclude --from-bg-run" "execution run and conclude --from-run" "execution conclude --standing-handback"
@@ -1631,6 +1636,7 @@ fleetworker/slot.py
     lib/ludics/tests/test_fleetworker_treestate.py
     lib/ludics/tests/test_fleetworker_wave_loop.py
     lib/ludics/tests/test_fleetworker_wave_stall.py
+    lib/ludics/tests/test_prreview_runevidence.py
 
 fleetworker/holders.py fleetworker/group.py fleetworker/slotrecord.py
 fleetworker/graces.py
@@ -1659,6 +1665,18 @@ fleetworker/treestate.py
     lib/ludics/tests/test_prreview_mergebuild.py
     lib/ludics/tests/test_fleetworker_batchlog.py
     lib/ludics/tests/test_fleetworker_treestate.py
+    lib/ludics/tests/test_prreview_runevidence.py
+
+fleetworker/runfacts.py
+    issue-wave/scripts/test-fleet-worker.sh "execution slot" "execution leg" "execution conclude --from-bg-run" tip-run "gemini workers"
+    issue-wave/scripts/test-cache-misses.py
+    ship-pr/scripts/test-pr-review-merge.sh
+    ship-pr/scripts/test-pr-review-watch.sh
+    lib/ludics/tests/test_fleetworker_leg.py
+    lib/ludics/tests/test_fleetworker_slot.py
+    lib/ludics/tests/test_fleetworker_treestate.py
+    lib/ludics/tests/test_prreview_mergedry.py
+    lib/ludics/tests/test_prreview_runevidence.py
 
 fleetworker/batchlog.py
     issue-wave/scripts/test-fleet-worker.sh "execution slot" "execution leg" "execution conclude --standing-handback" "wave kit" board "prs (" "gemini workers" "execution assign" "execution tip-run" "execution conclude --from-bg-run" "execution run and conclude --from-run"
@@ -1676,6 +1694,7 @@ fleetworker/holdrecord.py
     issue-wave/scripts/test-fleet-worker.sh "execution run and conclude --from-run"
     issue-wave/scripts/test-cache-misses.py
     lib/ludics/tests/test_fleetworker_holdrecord.py
+    lib/ludics/tests/test_prreview_runevidence.py
 
 fleetworker/farsideclose.py
     issue-wave/scripts/test-fleet-worker.sh "execution leg" "wave kit" "execution conclude --standing-handback"
