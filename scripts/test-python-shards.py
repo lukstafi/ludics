@@ -1233,6 +1233,8 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                             "    @unittest.expectedFailure\n    def test_expected(self):\n        self.fail()\n",
             test_fixture=case + "    @classmethod\n    def setUpClass(cls):\n        raise OSError\n    def test_a(self):\n        pass\n",
             test_import="import no_such_module\n",
+            test_module="import unittest\ndef setUpModule():\n    raise OSError\n"
+                        + "".join(f"class {name}(unittest.TestCase):\n    def test_a(self):\n        pass\n" for name in "TU"),
             test_ok=case + "    def test_a(self):\n        pass\n    @unittest.skip('why')\n    def test_b(self):\n        pass\n")
 
         def report(*argv: str) -> tuple[int, int, str, Counter[str]]:
@@ -1254,18 +1256,23 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                                    r"(\n failing test: .+){5}\n\Z")
         self.assertEqual(report(*names, "--jobs", "2"), alone)
         self.assertEqual(report("test_ok", "--jobs", "1"), report("test_ok"))
-        self.assertEqual(report("test_ok.T.test_a", "test_ok.T.test_b", "--jobs", "2"), report("test_ok"))
+        # Names that share a fixture: it runs, and here fails, once for those that follow each other.
+        names = ("test_fixture.T", "test_fixture.T.test_a", "test_module.T", "test_module.U", "test_ok", "test_fixture.T")
+        alone = report(*names)
+        self.assertEqual(alone[:2], (1, 3))
+        self.assertEqual(report(*names, "--jobs", "2"), alone)
 
     def test_a_share_that_dies_or_reports_nothing_is_a_failure(self):
         case = "import atexit, os, signal, unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        "
         root = self.modules_tree(test_ok=case + "pass\n", test_silent=case + "os._exit(0)\n", test_red=case + "os._exit(1)\n",
-                                 test_late=case + "atexit.register(os._exit, 5)\n")
+                                 test_late=case + "atexit.register(os._exit, 5)\n",
+                                 test_mute=case + "atexit.register(os.ftruncate, 2, 0)\n")
         for name, why in (("silent", "status 0 before it reported"), ("red", "status 1 before it reported"),
-                          ("late", "status 5 after its report")):
+                          ("late", "status 5 after its report"), ("mute", "status 0 after its report, with an empty log")):
             with self.subTest(name):
                 rc, log = self.run_tree(root, "--modules", f"test_{name}", "test_ok", "--jobs", "2")
                 self.assertEqual(rc, 1, log)
-                self.assertRegex(log, rf"(?s)\nRan {2 if name == 'late' else 1} tests? in \S+\n\nFAILED \(errors=1\)\n\n"
+                self.assertRegex(log, rf"(?s)\nRan {2 if 'after' in why else 1} tests? in \S+\n\nFAILED \(errors=1\)\n\n"
                                       rf"run-python-tests.py: unittest run \w+ failing test: ERROR - test_{name} \(its process ended "
                                       rf"with exit {why}\)\nrun-python-tests.py: unittest run \w+ ends: 1 failing\n\Z")
 
@@ -1284,14 +1291,15 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
             with lock:
                 running -= 1
             self.assertIn("--foreign-env", cmd)
+            kwargs["stdout"].write(b"ran\n")
             Path(cmd[cmd.index("--outcomes") + 1]).write_text(json.dumps(
                 {**dict.fromkeys(shards.PAIRS, []), "testsRun": 3, "failing": [], "unexpectedSuccesses": []}), encoding="utf-8")
             return subprocess.CompletedProcess(cmd, 0)
 
         names = ["ludics.tests.test_new", "ludics.tests.test_b.Case", "ludics.tests.test_ba", "ludics.tests.test_c"]
         with mock.patch.object(shards, "MODULE_TIMINGS", {"ludics.tests.test_b": 9.0, "ludics.tests.test_ba": 1.0, "ludics.tests.test_c": 60.0}), \
-                contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()):
-            result = shards.run_modules(names, shares=shards.Shares(names, 2, foreign=True, runner=run))
+                contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.TextIOWrapper(io.BytesIO())):
+            result = shards.run_modules(names, shares=shards.Shares([[name] for name in names], 2, foreign=True, runner=run))
         order = ["ludics.tests.test_c", "ludics.tests.test_b.Case", "ludics.tests.test_new", "ludics.tests.test_ba"]
         self.assertEqual([Counter(started[:2]), Counter(started[2:])], [Counter(order[:2]), Counter(order[2:])])
         self.assertEqual(re.findall(r"(?m)^Python share (\d/4: \S+), run [0-9a-f]{16}$", stdout.getvalue()),

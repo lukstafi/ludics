@@ -35,16 +35,16 @@ watchdog.
 With --token (the children of --all and of --jobs) the names are the list the parent validated and
 froze, and are run as given, without reading lib/ again.
 
---modules with --jobs N (#2279) runs each name in a child process of its own, N at once, the longest
-first by MODULE_TIMINGS. So each has its own watchdog, and names that share a module do not share its
-fixtures. A slot has room for --print-jobs of them. The parent's report is that of one process: one run
+--modules with --jobs N (#2279) runs each module in a child process of its own, N at once, the longest
+first by MODULE_TIMINGS. So each has its own watchdog. Names of one module that follow each other stay
+together, as they share its fixtures in one process. A slot has room for --print-jobs children. The parent's report is that of one process: one run
 under one token, with one count of tests, every failure's traceback, the failing-test summary and exit
 status 0 or 1. Each child's whole output comes before it on stderr, under a header:
-  Python share <i>/<n>: <name>, run <token>
+  Python share <i>/<n>: <name>..., run <token>
 A child hands its outcomes over in a file in a fresh directory of the parent's (--outcomes, of a regular
-file the child creates; anything already there is an error). A child that leaves none, or whose exit
-status is not the one they call for, is one more failure, an ERROR that names it. So a child that dies
-or exits 0 before its tests end is red.
+file the child creates; anything already there is an error). A child that leaves none, whose exit
+status is not the one they call for, or whose log is empty is one more failure, an ERROR that names it.
+So a child that dies or exits 0 before its tests end is red.
 
 Every run (--shard without --list, --all, --modules) refuses a temp directory inside a checkout (a
 .git entry in it or above it, links resolved), exit 2 with one line and nothing loaded (#2117):
@@ -123,6 +123,7 @@ from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
+from itertools import groupby
 import json
 import math
 import os
@@ -750,29 +751,29 @@ class Described(str):
 
 
 class Shares(unittest.TestSuite):
-    """The names, each run by a child of this script, their outcomes added to the one result."""
+    """The names, those of each part run by a child of this script, their outcomes added to the one result."""
 
-    def __init__(self, names: list[str], jobs: int, *, foreign: bool = False,
+    def __init__(self, parts: list[list[str]], jobs: int, *, foreign: bool = False,
                  runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run):
         super().__init__()
-        self.names = sorted(names, key=recorded_seconds, reverse=True)
+        self.parts = sorted(parts, key=lambda names: recorded_seconds(names[0]), reverse=True)
         self.jobs = jobs
         self.foreign = foreign
         self.runner = runner
 
     def run(self, result, debug=False):
         with tempfile.TemporaryDirectory(prefix="ludics-tests-shares.") as directory:
-            paths = [os.path.join(directory, str(index)) for index in range(len(self.names))]
-            argvs = [["--outcomes", path, "--modules", name] for path, name in zip(paths, self.names, strict=True)]
+            paths = [os.path.join(directory, str(index)) for index in range(len(self.parts))]
+            argvs = [["--outcomes", path, "--modules", *names] for path, names in zip(paths, self.parts, strict=True)]
             children = run_children(argvs, self.jobs, runner=self.runner, foreign=self.foreign)
             for index, (token, rc, log, size) in enumerate(children):
-                name, share = self.names[index], f"share {index + 1}/{len(self.names)}"
-                record(f"Python {share}: {name}, run {token}")
+                names, share = " ".join(self.parts[index]), f"share {index + 1}/{len(self.parts)}"
+                record(f"Python {share}: {names}, run {token}")
                 _replay(log, size, share)
-                self._add(result, name, rc, paths[index])
+                self._add(result, names, rc, size, paths[index])
         return result
 
-    def _add(self, result: _Outcomes, name: str, rc: int, path: str) -> None:
+    def _add(self, result: _Outcomes, names: str, rc: int, size: int, path: str) -> None:
         try:
             said = json.loads(Path(path).read_bytes())
         except (OSError, ValueError):
@@ -783,11 +784,20 @@ class Shares(unittest.TestSuite):
             for kind in PAIRS:
                 getattr(result, kind).extend((Described(test), text) for test, text in said[kind])
             result.unexpectedSuccesses.extend(map(Described, said["unexpectedSuccesses"]))
-            if rc == (1 if said["failing"] else 0):
+            if size and rc == (1 if said["failing"] else 0):
                 return
         why = f"its process ended with exit status {rc} " + ("before it reported" if said is None else "after its report")
-        result.failing.append(f"ERROR - {name} ({why})")
-        result.errors.append((Described(name), why + "\n"))
+        why += "" if size else ", with an empty log"
+        result.failing.append(f"ERROR - {names} ({why})")
+        result.errors.append((Described(names), why + "\n"))
+
+
+def by_module(names: list[str], all_modules: list[str]) -> list[list[str]]:
+    """The resolved names, with those of one module that follow each other together."""
+    def module(name: str) -> str:
+        return next(module for module in all_modules if f"{name}.".startswith(f"{module}."))
+
+    return [list(part) for _, part in groupby(names, module)]
 
 
 def recorded_seconds(name: str) -> float:
@@ -877,13 +887,15 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(__file__).resolve().parent.parent / "lib"
     if args.modules is not None:
         try:
-            selected = args.modules if args.token is not None else resolve_modules(args.modules, modules(root))
+            known = [] if args.token is not None else modules(root)
+            selected = args.modules if args.token is not None else resolve_modules(args.modules, known)
         except ValueError as error:
             parser.error(str(error))
         sys.path.insert(0, str(root))
         if args.jobs is not None:
+            shares = Shares(by_module(selected, known), args.jobs, foreign=args.foreign_env)
             with kept_bytecode(root):
-                return 0 if run_modules(selected, shares=Shares(selected, args.jobs, foreign=args.foreign_env)).wasSuccessful() else 1
+                return 0 if run_modules(selected, shares=shares).wasSuccessful() else 1
         # The parent has filled the one its children, which carry a token, inherit.
         with kept_bytecode(root) if args.token is None else nullcontext(), \
                 foreign_env() if args.foreign_env else nullcontext():
