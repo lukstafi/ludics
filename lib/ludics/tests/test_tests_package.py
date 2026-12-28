@@ -177,7 +177,8 @@ class BoxGit(unittest.TestCase):
         for isolated in (False, True):
             with self.subTest(isolated=isolated):
                 trace = Path(self.tmp, f"trace-{isolated}")
-                self.child(isolated, {**self.base, "GIT_TRACE2_EVENT": str(trace)})
+                # A commit that failed would start none either.
+                self.assertEqual(self.child(isolated, {**self.base, "GIT_TRACE2_EVENT": str(trace)}), CLEAN)
                 events = [json.loads(line) for line in trace.read_text().splitlines()]
                 started = [event["argv"][1] for event in events if event["event"] == "child_start"]
                 self.assertEqual("maintenance" in started, not isolated, started)
