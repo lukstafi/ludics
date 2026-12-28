@@ -1027,7 +1027,8 @@ class NotReached(unittest.TestCase):
 
     def test_status_and_log_give_sshs_reason(self) -> None:
         for cmd, args, label in ((workers.cmd_status, ["box", "w1"], "STATUS"), (workers.cmd_log, ["box", "w1"], "LOG"),
-                                  (workers.cmd_log, ["box", "w1", "--last-result"], "LOG")):
+                                  (workers.cmd_log, ["box", "w1", "--last-result"], "LOG"),
+                                  (workers.cmd_log, ["box", "w1", "--results-since-message"], "LOG")):
             with self.subTest(label=label, args=args):
                 self.assertEqual(self.verb(cmd, args, self.ASLEEP)[:2], (4, [f"{label} UNREACHABLE box/w1"]))
                 rc, said, _ = self.verb(cmd, args, self.UNNAMED)

@@ -137,6 +137,9 @@
 #   fleet-worker.sh log <box> <name> --last-result  # the latest ended turn's final message, whole
 #                          # and alone (no -n): claude's last `result`, codex's last agent_message
 #                          # of its last ended turn; none yet is `NO RESULT <box>/<name>: <why>`, exit 1
+#   fleet-worker.sh log <box> <name> --results-since-message  # claude only: the final message of each turn
+#                          # ended since the worker read the latest message sent, as one JSON array, oldest first
+#                          # (null: a failed turn or no text); wave drive's THE BURIED MARKER (#2311)
 #   fleet-worker.sh stream <box> [--archives] [--] <name> [<name> ...]   # each worker's stream.jsonl whole,
 #                          # read-only, one JSON record per stream (--archives: and each record
 #                          # `launch --replace` archived); lib/ludics/fleetworker/stream.py

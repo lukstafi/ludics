@@ -2021,6 +2021,139 @@ class DriveClaude(DriveCase):
         self.assertEqual(self.tagged(), [(1, "results", "review", "reviewing"), (2, "results", "turn", "attention"),
                                          (1, "results", "review", "answered")])
 
+    # THE BURIED MARKER (the header, ludics#2311).
+    LATE = "That notification was a leftover wait on `run-1`.\n\nNothing changes: the `PLAN_READY` block in my previous message is my handoff.\n"
+    LAST, SINCE = ["log", "far", "w1-42", "--last-result"], ["log", "far", "w1-42", "--results-since-message"]
+
+    def bury(self, *earlier: str | None, late: str = LATE) -> None:
+        """Turn 3 returned with ``late``, after ``earlier`` turns and no message to the worker between."""
+        self.results, self.message, self.since = 3, late, [*earlier, late.rstrip("\n")]
+
+    def kept(self, suffix: str) -> str:
+        with open(f"{self.wavedir}/msgs/t42.w1-42.0199-a.3.{suffix}") as f:
+            return f.read()
+
+    def test_t2311_a_marker_a_late_notice_buried_is_answered_in_the_returned_turn(self) -> None:
+        cases = ((self.REQUEST, "request answered"), (f"REVIEW_REQUEST 7 {A}\n", "review reviewing"),
+                 (f"CONFIRM_REQUEST 7 {A}\n", "confirm reviewing"), ("HANDBACK t42\nDone: https://github.com/o/staging/pull/7\n", "handback answered"))
+        for late in (self.LATE, "\n"):
+            for marker, answer in cases:
+                with self.subTest(answer=answer, late=late), self.world():
+                    self.bury(marker.rstrip("\n"), late=late)
+                    out = self.once()[1]
+                    self.assertEqual(self.calls[:2], [self.LAST, self.SINCE])
+                    self.assertIn(f"DRIVE t42 turn 3: no marker in its message ({self.wavedir}/msgs/t42.w1-42.0199-a.3.late.md);"
+                                  " reading turn 2's, the only one since the last message sent", out)
+                    self.assertIn(f"DRIVE t42 turn 3: {answer}", out)
+                    self.assertEqual((self.kept("md"), self.kept("late.md")), (marker, late))
+                    self.assertEqual({turn for turn, *_ in self.tagged()}, {3})
+                self.assertEqual(self.attention(), [])
+                os.unlink(os.path.join(self.wavedir, "logs", "drive.jsonl"))
+
+    def test_t2311_a_buried_plan_is_read_as_a_plan(self) -> None:
+        self.rows = [row("t42", kind="claude", plan_gate="waiting")]
+        self.bury("PLAN_READY\n## Approach\nA.\nEND_PLAN_READY")
+        with self.world():
+            self.assertIn("the worker waits for GO", self.once()[1])
+        self.assertEqual(self.tagged(), [(3, "results", "plan", "attention")])
+        self.assertEqual(self.kept("md"), "PLAN_READY\n## Approach\nA.\nEND_PLAN_READY\n")
+
+    def test_t2311_a_buried_handoff_of_the_coordinators_is_handed_up(self) -> None:
+        self.bury("PLAN_ESCALATION\nA or B?")
+        with self.world():
+            self.assertIn("the last line starts 'A' ", self.once()[1])
+        self.assertEqual((self.tagged(), self.kept("md")), ([(3, "results", "turn", "attention")], "PLAN_ESCALATION\nA or B?\n"))
+
+    def test_t2311_without_exactly_one_marker_since_the_message_the_turn_is_attention(self) -> None:
+        plain = "no marker this driver answers; the last line starts 'Nothing'"
+        unread = "; the turns since the last message sent were not read ("
+        cases: tuple[tuple[str, list[str | None] | None, str], ...] = (
+            ("none", ["Still at it.", None, self.LATE], plain),
+            ("a marker from before the last message: the stream's list starts after it", [self.LATE], plain),
+            ("two", [self.REQUEST, f"REVIEW_REQUEST 7 {A}", self.LATE], plain + "; turn 1, turn 2 each had one, with no message sent between"),
+            ("the stream does not say", None, plain + unread + "NO RESULT far/w1-42: the CLI has not echoed the latest message sent)"),
+            ("no turn at all", [], plain + unread + "[])"),
+            ("more turns than the count", [self.REQUEST, None, None, self.LATE], plain + unread))
+        for what, since, why in cases:
+            with self.subTest(what), self.world():
+                self.bury()
+                self.since = since
+                self.once()
+                self.assertEqual(self.calls, [self.LAST, self.SINCE])
+                self.assertEqual(self.tagged(), [(3, "results", "turn", "attention")])
+                [said] = self.attention()
+                (self.assertIn if why.endswith("(") else self.assertEqual)(why, said)
+                self.assertEqual(self.kept("md"), self.LATE)
+            for log in ("drive.jsonl", "attention.jsonl"):
+                os.unlink(os.path.join(self.wavedir, "logs", log))
+
+    def test_t2311_a_marked_message_and_a_codex_one_are_read_as_before(self) -> None:
+        self.bury(f"REVIEW_REQUEST 7 {A}", late=self.REQUEST)
+        with self.world():
+            self.assertIn("DRIVE t42 turn 3: request answered", self.once()[1])
+            self.assertNotIn(self.SINCE, self.calls)
+            self.bury(self.REQUEST, late="NEEDS_DESIGN 7 the reader")
+            self.session = "0199-b"
+            self.assertIn("DRIVE ATTENTION t42 turn 3", self.once()[1], "a handoff line the driver does not answer is still the last word")
+            self.assertNotIn(self.SINCE, self.calls)
+            self.rows, self.results, self.resumes, self.state = [row("t42")], None, 3, "EXITED(0)"
+            self.out.pop("attach")
+            self.message = self.LATE
+            self.assertIn("DRIVE ATTENTION t42 turn 3", self.once()[1])
+            self.assertEqual(self.calls, [self.LAST])
+
+    def test_t2311_a_marker_the_driver_has_taken_up_is_never_answered_again(self) -> None:
+        """An attention sends nothing, so the earlier turn is still since the last message."""
+        asked = f"REVIEW_REQUEST https://github.com/o/other/pull/7 {A}\n"
+        self.results, self.message = 2, asked
+        with self.world():
+            self.assertIn("no review started", self.once()[1])
+            self.bury(asked)
+            self.assertIn("turn 2 had one, and this driver has already taken it up", self.once()[1])
+            self.assertEqual(self.calls, [self.LAST, self.SINCE])
+            self.results, self.since = 4, [asked, self.LATE, self.LATE]
+            self.assertIn("turn 2 had one, and this driver has already taken it up", self.once()[1])
+        self.assertEqual([(turn, status) for turn, _, _, status in self.tagged()], [(2, "attention"), (3, "attention"), (4, "attention")])
+
+    def test_t2311_a_buried_marker_answered_at_a_later_turn_is_not_answered_at_the_next(self) -> None:
+        """Turn 2's hand-back is answered as turn 3's: turn 2 itself has no ledger line."""
+        handback = "HANDBACK t42\nDone.\n"
+        self.bury(handback)
+        with self.world():
+            self.assertIn("DRIVE ATTENTION t42 turn 3", self.once()[1], "a hand-back with no PR and no run line is attention")
+            self.assertEqual(self.tagged(), [(3, "results", "handback", "attention")])
+            self.results, self.since = 4, [handback, self.LATE, self.LATE]
+            self.assertIn("turn 2 had one, and this driver has already taken it up", self.once()[1])
+            self.assertEqual(self.calls, [self.LAST, self.SINCE])
+
+    def test_t2311_a_running_review_of_the_buried_marker_is_a_review_outrun(self) -> None:
+        self.bury(f"REVIEW_REQUEST 7 {A}\n")
+        with self.world():
+            self.assertIn("DRIVE t42 turn 3: review reviewing", self.once()[1])
+            self.rc["bg-run.sh wait"], self.out["bg-run.sh wait"] = 3, "RUNNING after 1 s of --within 1\n"
+            self.results, self.since = 4, [f"REVIEW_REQUEST 7 {A}", self.LATE, self.LATE]
+            self.assertIn("turn 4 ended while the review turn 3 asked for still runs", self.once()[1])
+            self.assertEqual([c[0] for c in self.calls], ["log", "bg-run.sh"], "one review, collected")
+
+    def test_t2311_a_retried_request_is_read_again_and_said_once(self) -> None:
+        self.bury(self.REQUEST)
+        self.rc["execution assign"], self.out["execution assign"] = 1, ""
+        with self.world():
+            self.assertIn("reading turn 2's", self.once()[1])
+            self.assertEqual(self.tagged(), [(3, "results", "request", "retry")])
+            self.clock += wavedrive.RETRY + 1
+            self.rc["execution assign"], self.out["execution assign"] = 0, "EXECUTION_ASSIGNED x\n"
+            out = self.once()[1]
+            self.assertIn("DRIVE t42 turn 3: request answered", out)
+            self.assertNotIn("reading turn 2's", out)
+
+    def test_t2311_a_second_reading_the_re_read_does_not_confirm_is_the_next_ticks(self) -> None:
+        self.bury(self.REQUEST)
+        with self.world():
+            self.statuses = [self.status_line(), self.status_line(), self.status_line(results=4)]
+            self.assertEqual((self.once()[1], self.calls), ("", [self.LAST, self.SINCE]))
+            self.assertIn("DRIVE t42 turn 3: request answered", self.once()[1])
+
     def test_a_restarted_driver_answers_nothing_twice(self) -> None:
         real = wavedrive.append_line
 

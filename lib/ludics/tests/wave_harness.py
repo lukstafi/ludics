@@ -203,6 +203,7 @@ class DriveCase(WaveDirCase):
         self.runs = os.path.join(self.wavedir, "logs", "drive-runs", "run-1")
         self.results: int | str | None = None  # a Claude worker's results= (None: a Codex worker's status line)
         self.unread = 0
+        self.since: list[str | None] | None = None  # log --results-since-message's turns (None: the stream does not say)
         self.statuses: list[str] = []  # status lines answered first, one a read, before the scripted one
         self.status_reads = 0
         # execution assign's --status file (assign.py, THE STATUS): these fields over one derived from its
@@ -242,6 +243,9 @@ class DriveCase(WaveDirCase):
             if self.statuses:
                 return rc, self.statuses.pop(0), ""
             return rc, self.out.get(key, self.status_line()), ""
+        if key == "log" and "--results-since-message" in args:
+            unsaid = "NO RESULT far/w1-42: the CLI has not echoed the latest message sent\n"
+            return (1, unsaid, "") if self.since is None else (0, json.dumps(self.since) + "\n", "")
         if key == "log":
             return rc, self.message if rc == 0 else "NO RESULT far/w1-42: latest turn ended turn.failed\n", ""
         if key == "bg-run.sh spawn":

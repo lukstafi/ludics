@@ -34,7 +34,7 @@ composition the near side does around it:
   LAUNCH_EXISTS, LAUNCH_FETCH, LAUNCH (after ghprobe); --standing's LAUNCH_PREPARE, then
                LAUNCH_STANDING_WORKTREE + LAUNCH_STANDING_START (exit LAUNCH_NOT_STARTED)
   VERDICT      the verdict of a finished worker, for ATTACH and CLOSE
-  ATTACH, STATUS, LOG, LOG_LAST_RESULT, UNSTICK (after ghprobe), CLOSE, LS
+  ATTACH, STATUS, LOG, LOG_LAST_RESULT, LOG_SINCE_MESSAGE, UNSTICK (after ghprobe), CLOSE, LS
   STATUS_TREE, STATUS_SLOTS  ``status --tree`` / ``--slots``'s lines, each before STATUS (ludics#1745)
   HOLDERS_READ the box's ``execution slot --holders`` listing, for STATUS_SLOTS and OWN_HOLDS
   OWN_HOLDS    the slots held for a worker's own checkout, for UNSTICK's gemini interrupt (ludics#1756)
@@ -2462,6 +2462,34 @@ got=$(jq -Rcn "$prog" "$d/stream.jsonl" 2>&1) || { echo "NO RESULT $BOX/$name: c
 why=$(printf '%s' "$got" | jq -r '.why // empty')
 [ -z "$why" ] || { echo "NO RESULT $BOX/$name: $why"; exit 1; }
 printf '%s' "$got" | jq -r '.text'
+"""
+
+
+# `log --results-since-message` (ludics#2311). Args: name. One JSON array on one line: the final
+# message of each turn a claude worker ended since it read the latest message sent to it, oldest
+# first, for wavedrive.py's THE BURIED MARKER. A turn attach would not report as good (`is_error`
+# not false) or with no text is null, so the array is as long as the turns are many. The boundary is
+# the CLI's echo of the message meta `awaiting` names (awaiting_of): the CLI writes it when it takes
+# the message up, not when it is queued, so every result after it answers a turn that had read it.
+# Its last echo counts, and a result already seen (by uuid, as claude_results counts) is not a new
+# turn, so a stream that repeats itself only shortens the array. No such message, no echo of it, or
+# another kind of worker is `NO RESULT <box>/<name>: <why>`, exit 1: never the whole stream instead.
+LOG_SINCE_MESSAGE = r"""name="$1"; d="$WORKERS/$name"
+[ -f "$d/meta" ] || { echo "UNKNOWN $BOX/$name: never launched here"; exit 3; }
+kind=$(meta_get "$d" kind)
+[ "$kind" = claude ] || { echo "NO RESULT $BOX/$name: only a claude worker's stream shows which message a turn had read, not kind '$kind'"; exit 1; }
+sent=$(awaiting_of "$name")
+[ -n "$sent" ] || { echo "NO RESULT $BOX/$name: the record names no message sent to it"; exit 1; }
+[ -r "$d/stream.jsonl" ] || { echo "NO RESULT $BOX/$name: no stream yet"; exit 1; }
+got=$(jq -Rcn --arg u "$sent" 'reduce (inputs | fromjson? | select(type == "object")) as $e ({read: false, seen: {}, since: []};
+    if $e.type == "user" and $e.uuid == $u then .read = true | .since = []
+    elif $e.type == "result" and ($e.uuid == null or .seen[$e.uuid | tostring] == null) then
+      (if $e.uuid != null then .seen[$e.uuid | tostring] = true else . end)
+      | .since += [if $e.is_error == false and ($e.result | type) == "string" then $e.result else null end]
+    else . end)
+  | if .read then .since else "unread" end' "$d/stream.jsonl" 2>&1) || { echo "NO RESULT $BOX/$name: cannot read the stream: $(printf '%s' "$got" | head -n 1)"; exit 1; }
+[ "$got" != '"unread"' ] || { echo "NO RESULT $BOX/$name: the CLI has not echoed the latest message sent"; exit 1; }
+printf '%s\n' "$got"
 """
 
 

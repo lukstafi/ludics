@@ -62,6 +62,25 @@ terminal event, a failed turn), the states ``ORPHANED``, ``VANISHED`` and ``UNKN
 with no final message are attention. A box that does not answer, and a status line this driver cannot read, are tried again
 next tick and recorded nowhere: only a state the worker is really in ends a turn's reading.
 
+THE BURIED MARKER (ludics#2311). A background task's late notice can wake a Claude worker for one more
+short turn after the one that ended with its marker, and the driver then reads only the later. So
+when a Claude turn's message is empty or has no handoff line at all, the driver reads the turns the
+worker ended since it read the latest message sent to it, under THE RE-READ too. When exactly one
+of the earlier ones holds a handoff line, that message is answered in the returned turn's place: it
+becomes the turn's ``.md`` file, the later message is kept as ``.late.md``, and the ledger's lines
+and the resume guards stay the returned turn's. A handoff line only the coordinator answers is
+handed up the same way. WHICH RECORD says "since the last message": the worker's stream, by its
+CLI's echo of the message the record names as the latest sent (farside.LOG_SINCE_MESSAGE), not this
+ledger, which knows nothing of a message the coordinator sent by hand, nor ``resumes``, which does
+not move for a live worker. Where the stream does not say, where none or several of the turns hold a
+handoff line, the turn is attention, as any with no marker. NEVER TWICE: an answer sent is a message, so the turn it
+answered is no longer since the last one. A step that sent nothing (an attention, a hand-back, a
+retry) left a ledger line: when the earlier turn, or one between it and this, has any line, the
+driver has taken that marker up, and the turn is attention. A review or a relay still running
+for it is A REVIEW OUTRUN, read before this. BOUNDARY: the later message is not judged: one that
+takes the marker back in prose alone does not stop the answer. A Codex or Gemini turn is one process,
+which no notice wakes, and is read as before.
+
 THE MARKERS, a fail-closed allowlist over the final message's non-blank lines. The scan begins
 after ``log --last-result`` selects the text. Gemini step selection (farside.LOG_LAST_RESULT)
 reads earlier steps with this list's fence forms, so a fenced example there is no marker. The closed list
@@ -1514,6 +1533,11 @@ def workers_of(doc: dict[str, Any]) -> list[Worker]:
     return out
 
 
+def unmarked(message: str) -> bool:
+    """THE BURIED MARKER (the header): an empty message, or one with no handoff line."""
+    return not message.strip() or classify(message).markerless
+
+
 def waits_for_go(worker: Worker) -> bool:
     """A PLAN GATE (the header): the row says that the worker has no GO yet."""
     return worker.fields.get("plan_gate") == PLAN_GATE_WAITING
@@ -1885,6 +1909,21 @@ class Driver:
             return self.attention(worker, turn, "turn", f"the turn ended with no final message ({substitution(read_log.out)[-200:]})")
         write_atomically(message, read_log.out)
         what = classify(read_log.out)
+        if worker.count == "results" and turn > 1 and unmarked(read_log.out):
+            found = self.buried(worker, turn)
+            if found is None:
+                return
+            earlier_turn, text = found
+            if earlier_turn:
+                late = self.turn_file(worker, turn, "late.md")
+                write_atomically(late, read_log.out)
+                write_atomically(message, text)
+                what = classify(text)
+                if last is None:  # said once, not at each retry
+                    self.say(f"DRIVE {worker.task} {label(turn)}: no marker in its message ({late}); reading {label(earlier_turn)}'s,"
+                             " the only one since the last message sent")
+            else:
+                what = replace(what, why=what.why + text)
         match what.kind:
             case "windows":
                 self.attention(worker, turn, "windows", "Windows witness needs the coordinator; no execution assign attempted", message)
@@ -2137,10 +2176,10 @@ class Driver:
         chan = CHANNEL.search(read.string) if read is not None else None
         return chan is not None and chan.groups() == ("ended", "0", "0")
 
-    def confirmed(self, worker: Worker, turn: int) -> Done | None:
-        """``log --last-result`` of a Claude worker's turn, kept only when THE RE-READ (the header)
+    def confirmed(self, worker: Worker, turn: int, which: str = "--last-result") -> Done | None:
+        """``log`` (``which`` of its readings) of a Claude worker's turn, kept only when THE RE-READ (the header)
         still shows that turn returned; None when it does not, or the box did not answer."""
-        read_log = self.call("log", worker.box, worker.name, "--last-result")
+        read_log = self.call("log", worker.box, worker.name, which)
         if read_log.rc == 4:
             return None
         again = self.reading(worker)
@@ -2148,6 +2187,30 @@ class Driver:
                 again[0] == "IDLE" and not self.replied(again[3])):
             return None
         return read_log
+
+    def buried(self, worker: Worker, turn: int) -> tuple[int, str] | None:
+        """THE BURIED MARKER (the header): the earlier turn to answer in this one's place and its message,
+        or 0 and what the attention line adds; None when THE RE-READ leaves it to the next tick."""
+        read = self.confirmed(worker, turn, "--results-since-message")
+        if read is None:
+            return None
+        try:
+            parsed: Any = json.loads(read.out) if read.rc == 0 else None
+        except ValueError:
+            parsed = None
+        since = cast(list[Any], parsed) if isinstance(parsed, list) else []
+        # The last is this turn's own; more turns than the count would number an earlier one wrongly.
+        if not 0 < len(since) <= turn or not all(text is None or isinstance(text, str) for text in since):
+            return 0, f"; the turns since the last message sent were not read ({substitution(read.out)[-200:]})"
+        first = turn - len(since) + 1
+        marked = [(k, text + "\n") for k, text in enumerate(since[:-1], first) if text is not None and not unmarked(text)]
+        if not marked:
+            return 0, ""
+        if len(marked) > 1:
+            return 0, f"; {', '.join(label(k) for k, _ in marked)} each had one, with no message sent between"
+        if any(self.turn_lines(worker, k) for k in range(marked[0][0], turn)):
+            return 0, f"; {label(marked[0][0])} had one, and this driver has already taken it up"
+        return marked[0]
 
     def resume(self, worker: Worker, turn: int, kind: str, message: str, text: str, guard: Sequence[str] = (), **more: Any) -> bool:
         done = self.call(*unstick_argv(worker, message, guard), gated=True)
