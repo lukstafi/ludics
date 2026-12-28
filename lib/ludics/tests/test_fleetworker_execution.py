@@ -203,7 +203,7 @@ def run_record(**over: str) -> dict[str, str]:
 
 def bg_text(**over: str) -> str:
     """FROM_BG_RUN's output for a run whose command returned 0, ``over`` replacing facts."""
-    base = {"wait": "0", "log": "1", "sentinel": "", "refusal": "", "request": "", "said": "rc=0"}
+    base = {"wait": "0", "log": "1", "sentinel": "", "refusal": "", "request": "", "hold": "", "said": "rc=0"}
     base.update(over)
     return "dir=1\n" + "\n".join(f"{k}={v}" for k, v in base.items())
 
@@ -236,7 +236,7 @@ class FromBgRunFacts(unittest.TestCase):
     def test_the_facts_read_key_by_key(self) -> None:
         facts = execution.bg_run_facts(bg_text(sentinel="tests: exit: 3", said="rc=3 (finished earlier, at T)"))
         self.assertEqual(facts, {"dir": "1", "wait": "0", "log": "1", "sentinel": "tests: exit: 3", "refusal": "",
-                                 "request": "", "said": "rc=3 (finished earlier, at T)"})
+                                 "request": "", "hold": "", "said": "rc=3 (finished earlier, at T)"})
         self.assertEqual(execution.bg_run_facts("dir=0"), {"dir": "0"})
         self.assertEqual(execution.bg_run_facts("dir=1\nscratch=0"), {"dir": "1", "scratch": "0"})
         # said is last and whole: what follows its `=` is the line, a `said=` inside it included.
@@ -308,6 +308,60 @@ class FromBgRunFacts(unittest.TestCase):
         unreachable = bg_conclude("", rc=UNREACHABLE)
         assert isinstance(unreachable, Refusal)
         self.assertEqual((unreachable.text, unreachable.rc), ("FROM-BG-RUN UNREACHABLE testbox: nothing concluded", 4))
+
+
+class FromBgRunHoldRecord(unittest.TestCase):
+    """#2299, THE HOLD RECORD UNDER IT: a dirty tree the hold's record lists is named in the evidence
+    and on stderr, and the conclusion stands."""
+
+    CLAUSE = "; its hold record confirmation lists 1 uncommitted path(s) at launch: the run tested its commit plus those edits"
+
+    def test_a_dirty_hold_record_is_named_and_the_run_still_concludes(self) -> None:
+        for over, verdict in (({}, "pass"), ({"said": "rc=1"}, "fail"), ({"wait": "7", "said": "STOPPED"}, "cancelled"),
+                              ({"request": ":req-1"}, "pass")):
+            with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()) as out:
+                noted, plain = bg_payload(bg_text(hold="1:confirmation", **over)), bg_payload(bg_text(**over))
+            self.assertEqual(noted, plain | {"evidence": plain["evidence"] + self.CLAUSE}, over)
+            self.assertEqual((noted["verdict"], out.getvalue()), (verdict, ""))
+            self.assertEqual(err.getvalue(), f"HOLD RECORD DIRTY req-1: /runs/run-3 on testbox{self.CLAUSE}; the evidence says so\n")
+
+    def test_a_reading_that_names_none_or_is_malformed_says_nothing(self) -> None:
+        for hold in ("", "self", "0:x", "1:", "x:y", "1"):
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(bg_payload(bg_text(hold=hold)), bg_payload(bg_text()), hold)
+            self.assertEqual(err.getvalue(), "", hold)
+        with contextlib.redirect_stderr(io.StringIO()) as err:  # a refused slot ran nothing over any tree
+            bg_payload(bg_text(hold="1:x", said="rc=1", refusal="EXECUTION SLOT REFUSED testbox: x"))
+        self.assertEqual(err.getvalue(), "")
+
+    def test_a_retry_keeps_what_landed(self) -> None:
+        """The clause depends on files that may change, and a conclusion may have landed before #2299."""
+        def record(evidence: str) -> dict[str, Any]:
+            return {"state": "concluded", "history": [{"data": {"evidence": evidence}}]}
+        now = execution.bg_run_facts(bg_text(hold="1:confirmation"))
+        gone = execution.bg_run_facts(bg_text())
+        assert now is not None and gone is not None
+        for facts in (now, gone):
+            self.assertEqual(execution.dirty_hold_clause(facts, "green", record("green")), "")
+            self.assertEqual(execution.dirty_hold_clause(facts, "green", record("green; GPU co-tenants on rog (x)")), "")
+            self.assertEqual(execution.dirty_hold_clause(facts, "green", record(f"green{self.CLAUSE}; GPU co-tenants on rog (x)")), self.CLAUSE)
+        self.assertEqual(execution.dirty_hold_clause(now, "green", {"state": "launching", "history": []}), self.CLAUSE)
+
+    def test_only_a_path_that_is_no_record_of_the_form_says_so(self) -> None:
+        for out, want in (("dir=0", True), (bg_text(wait="4", said="STARTING"), True), (bg_text(wait="5", said="DIED", hold="self", request=":-"), True),
+                          (bg_text(wait="5", said="DIED"), False), (bg_text(wait="3", said="RUNNING"), False),
+                          ("dir=1\nscratch=0", False), (bg_text(log="0"), False), (bg_text(request="!"), False)):
+            done = bg_conclude(out)
+            assert isinstance(done, Refusal), out
+            self.assertEqual(done.no_record, want, out)
+            with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()) as said, \
+                    self.assertRaises(cli.Exit) as raised:
+                execution.concluded(done)
+            self.assertEqual((raised.exception.rc, said.getvalue()), (1, done.text + "\n"))
+            self.assertEqual(err.getvalue(), execution.NO_RECORD + "\n" if want else "", out)
+        for binding in ("", ":-", ":req-1", ":req-2", "?"):  # whatever request the hold ran under
+            self.assertEqual("FROM-BG-RUN REFUSED: /runs/run-3 is an `execution hold --record` record, not a bg-run.sh directory:"
+                             " --from-run reads it", bg_refusal(bg_text(wait="5", said="DIED", hold="self", request=binding)))
 
 
 class FromBgRunRequest(unittest.TestCase):
@@ -871,6 +925,53 @@ class FromBgRunFarSide(unittest.TestCase):
             self.assertIn(want, bg_refusal(self.far(**files)), files)
         self.assertEqual(self.far_at("/nonexistent/ludics-from-bg-run"), "dir=0\n")
 
+    def test_the_hold_record_directly_under_it(self) -> None:
+        """#2299: the closed rule of THE HOLD RECORD UNDER IT, over real directories."""
+        root = os.path.realpath(tempfile.mkdtemp(prefix="ludics-from-bg-run."))
+        self.addCleanup(shutil.rmtree, root)
+        for name, text in (("rc", "0\n"), ("log", "")):
+            Path(root, name).write_text(text)
+
+        def hold(at: str, dirty: str = "?? left\n") -> str:
+            path = os.path.join(root, at)
+            os.makedirs(path)
+            for name, text in (("held", "execution hold\n"), ("dirty", dirty), ("head", "b" * 40 + "\n")):
+                Path(path, name).write_text(text)
+            return path
+
+        def read() -> str:
+            facts = execution.bg_run_facts(execution.substitution(self.far_at(root)))
+            assert facts is not None
+            self.assertEqual((facts["wait"], facts["said"].partition(" ")[0]), ("0", "rc=0"))
+            return facts["hold"]
+
+        self.assertEqual(read(), "")
+        hold("a clean", "")
+        hold("deep/er")
+        hold(".hidden")
+        hold("line\nbreak")
+        for name in ("held", "dirty", "head"):
+            os.unlink(os.path.join(hold(f"b-no-{name}"), name))
+        linked = hold("c-link")
+        os.rename(os.path.join(linked, "dirty"), os.path.join(root, "d"))
+        os.symlink(os.path.join(root, "d"), os.path.join(linked, "dirty"))
+        os.symlink(os.path.join(root, "deep", "er"), os.path.join(root, "c-linked"))
+        os.mkfifo(os.path.join(root, "c-fifo"))
+        self.assertEqual(read(), "")
+        if os.getuid():
+            closed = os.path.join(hold("d-closed"), "dirty")
+            os.chmod(closed, 0)
+            self.assertEqual(read(), "")
+        hold("e two", "?? x\n M y\n")
+        hold("f")
+        self.assertEqual(read(), "2:e two")
+        # A hold's record itself: its pid is the wrapper's, which bg-run.sh reads as a run that DIED.
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        Path(root, "f", "pid").write_text(f"{dead.pid}\n")
+        Path(root, "f", "request").write_text("-\n")
+        self.assertIn("not a bg-run.sh directory: --from-run reads it", bg_refusal(self.far_at(os.path.join(root, "f"))))
+
 
 class RunFacts(unittest.TestCase):
     """#657: FROM_RUN prints a test-run.sh record's facts and refuses nothing; the reading is fail-closed."""
@@ -880,11 +981,33 @@ class RunFacts(unittest.TestCase):
         self.assertEqual((facts["dir"], facts["exit"], facts["wt"], facts["pair"], facts["launched"]),
                          ("1", "0", "/w t", "both", "b" * 40))
         self.assertEqual(execution.run_facts("dir=0"), {"dir": "0"})
-        self.assertEqual(execution.run_facts("dir=1\nmissing=exit"), {"dir": "1", "missing": "exit"})
+        self.assertEqual(execution.run_facts("dir=1\nmissing=exit\npart=0"), {"dir": "1", "missing": "exit", "part": "0"})
+
+    def test_a_directory_with_none_of_a_records_files_is_no_record(self) -> None:
+        """#2299: the far side tells a plain log directory from a record that is not whole."""
+        root = os.path.realpath(tempfile.mkdtemp(prefix="ludics-from-run."))
+        self.addCleanup(shutil.rmtree, root)
+
+        def refused(path: str) -> Refusal:
+            done = subprocess.run(["bash", "-c", execution.FROM_RUN, "far", path, "b" * 40, ""], capture_output=True, text=True, check=False)
+            facts = execution.run_facts(execution.substitution(done.stdout))
+            assert facts is not None, done
+            refusal = execution.run_unfinished(facts, "/r", "box")
+            assert refusal is not None, facts
+            return refusal
+
+        self.assertTrue(refused(os.path.join(root, "nope")).no_record)
+        Path(root, "log").write_text("exit: 0\n")
+        self.assertTrue(refused(root).no_record)
+        for name in ("held", "wt", "cmd", "exit"):
+            Path(root, name).write_text("0\n")
+            got = refused(root)
+            self.assertEqual((got.no_record, "/r has no " in got.text), (False, True), name)
+            os.unlink(os.path.join(root, name))
 
     def test_anything_but_its_own_shape_is_unreadable(self) -> None:
         full = run_text()
-        for text in ("", "dir=2", "dir=1\nmissing=pid", "dir=1\nmissing=exit\nexit=0", "dir=0\nexit=0",
+        for text in ("", "dir=2", "dir=1\nmissing=pid\npart=0", "dir=1\nmissing=exit", "dir=1\nmissing=exit\npart=2", "dir=0\nexit=0",
                      full.replace("gone=0\nrunner", "runner"), full.replace("\nwt=", "\nwt=x\nwt="),
                      full.replace("exit=0\nwt", "wt=/w t\nexit=0\nwt"), "junk\n" + full):
             self.assertIsNone(execution.run_facts(text), text)

@@ -204,6 +204,11 @@ THE ANSWERS:
             ``--from-bg-run`` (a refused conclusion concludes nothing, so trying both reads is
             safe). The worker is resumed with one ``EXECUTION_CONCLUDED <id> <verdict>`` line per
             result. A line that cannot be read or concluded is attention, and the worker waits.
+            Where neither read concludes, the attention's ``why`` carries each one's exit status and
+            own refusal: its stdout's lines, else the last line of its stderr (the registry's), made
+            one line of at most ``REFUSAL_WIDTH`` characters. It advises on which directory to
+            report only when both say the path is no record of theirs (execution.py's NO RUN
+            RECORD); any other refusal is of the record, not the path (ludics#2299).
             One shape is read otherwise: an integer ``exit`` 4 with ``observed_sha`` absent or null
             (THE RECOVERY BOUNDARY below).
   review,   ``wave review ... --kind at-open|confirm`` as a ``bg-run.sh spawn`` under
@@ -885,7 +890,7 @@ from ludics.fleetworker.registry import (ASSIGN_ACTION_REQUIRED, as_object, box_
 from ludics.fleetworker.takeover import DONE_STATES, REQUEST_ID, board_document, state_word
 from ludics.fleetworker.tally import said, suffix
 from ludics.fleetworker.transport import Done, substitution
-from ludics.fleetworker.execution import field, listing, record_list
+from ludics.fleetworker.execution import NO_RECORD, field, listing, record_list
 # THE HANDOFF GRAMMAR, the one farside.LOG_LAST_RESULT's gemini prefix guard is generated from (#1760).
 from ludics.fleetworker.handoff import FENCE_TAIL, MARKER_FENCE, MARKER_QUOTE, MARKER_TOKENS, handoff_token
 from ludics.fleetworker.stalltree import Hold, Tree, busy_for, busy_step, in_slot, load_busy, own_hold, parse_slots, parse_tree, save_busy
@@ -906,6 +911,18 @@ from ludics.prreview.evidence import names_problem
 
 sleep: Callable[[float], None] = time.sleep  # the tests' seam, as waveloop's
 now: Callable[[], float] = time.time
+
+
+REFUSAL_WIDTH = 500  # a refusal with two long paths and two full commit IDs, whole
+
+
+def refusal_of(out: str, err: str) -> str:
+    """What a refused ``conclude`` said, as an attention line carries it (the header's ``result``)."""
+    lines = [line for line in out.splitlines() if line.strip()]
+    if not lines:
+        lines = [line for line in err.splitlines() if line.strip() and line != NO_RECORD][-1:]
+    text = one_line(" ".join(lines)) or "it said nothing"
+    return text if len(text) <= REFUSAL_WIDTH else text[:REFUSAL_WIDTH - 3] + "..."
 
 
 def execute(argv: Sequence[str], timeout: float | None = None) -> tuple[int, str, str]:
@@ -939,7 +956,8 @@ def execute(argv: Sequence[str], timeout: float | None = None) -> tuple[int, str
 
 
 def stderr_lines(child: subprocess.Popen[bytes], deadline: float | None) -> Iterator[str]:
-    """The child's stderr by whole lines, each written to ours before it is yielded. ``deadline`` (monotonic)
+    """The child's stderr by whole lines, each written to ours before it is yielded, but for execution.py's
+    NO RUN RECORD, a word to this driver that would read as a fault where the next read concludes. ``deadline`` (monotonic)
     bounds the reads themselves, since a grandchild can hold the pipe open past the child's end."""
     assert child.stderr is not None
     fd, held = child.stderr.fileno(), list[bytes]()  # held: the last line's pieces, no newline among them
@@ -952,7 +970,7 @@ def stderr_lines(child: subprocess.Popen[bytes], deadline: float | None) -> Iter
         if end or not chunk:
             text = b"".join([*held, chunk[:end]]).decode("utf-8", "replace")
             held.clear()
-            sys.stderr.write(text)
+            sys.stderr.write(text.replace(NO_RECORD + "\n", ""))
             sys.stderr.flush()
             yield text
         if not chunk:
@@ -2400,6 +2418,8 @@ class Driver:
                 return self.attention(worker, turn, "result", "an EXECUTION_RESULT line names no request_id, absolute run and"
                                                               " 40-hex observed_sha; nothing more concluded", message)
             verdict = ""
+            refusals: list[str] = []
+            no_record = True
             for form in ("--from-run", "--from-bg-run"):
                 done = self.call("execution", "conclude", form, where, "--request", request, "--sha", sha, gated=True)
                 if done.rc == 0:
@@ -2408,15 +2428,18 @@ class Driver:
                     except ValueError:
                         record = None
                     verdict = str(cast(dict[str, Any], record).get("verdict", "")) if isinstance(record, dict) else ""
+                refusals.append(f"{form} exit {done.rc}: {refusal_of(done.out, self.err)}")
+                no_record = no_record and NO_RECORD in self.err.splitlines()
+                if done.rc == 0:
                     break
             if not verdict:
-                return self.attention(worker, turn, "result", f"{request} could not be concluded off {where} (neither run record"
-                                                              " reads); worker was NOT resumed: reconcile this completed run and conclude it by hand,"
-                                                              " then relay to the worker: run future assigned commands under bg-run.sh new/start"
-                                                              " (a Claude worker: spawn/wait) and report that record's directory as run, not its runs/"
-                                                              " parent or a plain log directory; the run-record rule beside EXECUTION_RESULT in Requests also allows"
-                                                              " tools/test-run.sh paths run last when the assignment itself is the project runner;"
-                                                              " do not rerun this completed command", message)
+                relay = (", then relay to the worker: run future assigned commands under bg-run.sh new/start"
+                         " (a Claude worker: spawn/wait) and report that record's directory as run, not its runs/"
+                         " parent or a plain log directory; the run-record rule beside EXECUTION_RESULT in Requests also allows"
+                         " tools/test-run.sh paths run last when the assignment itself is the project runner" if no_record else "")
+                return self.attention(worker, turn, "result", f"{request} could not be concluded off {where} ({'; '.join(refusals)});"
+                                                              " worker was NOT resumed: reconcile this completed run and conclude it by hand"
+                                                              f"{relay}; do not rerun this completed command", message)
             lines.append(f"EXECUTION_CONCLUDED {request} {verdict}")
         out = self.turn_file(worker, turn, "concluded.md")
         again = ("\n\nA not-launched request ran nothing: if you still need its run, send a new EXECUTION_REQUEST"
