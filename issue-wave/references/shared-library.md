@@ -20,15 +20,16 @@ merge first and update afterwards. Only when both fail do you need the steps bel
    `merge` builds there. Where another project's checkouts read the library too, its coordinator
    agrees first. If the PR's merge plan counts on a live loop (`merge-build --plan-only` says what
    it owes), get that run on record now: step 2 stops the loops.
-2. **Quiet the boxes.** `touch <wave dir>/loops.stop` ends every loop's driver and leaves its run
-   running. `fleet-worker.sh halt "<library> <old> to <new> for #<PR>, <merging box> first"` keeps
-   new tasks from launching and new runs from being assigned, and tells an adopter what is under
-   way. It stops no merge, loop or running batch. Then let the runs in progress on the merging box
-   end: the loop's (`execution tip-run --wait <id>`, the id in its driver's last line; settle a red
-   before you go on) and the assigned ones (`execution list --active --host <box>`). If one is too
-   long to wait for, its worker stops it, you conclude it `cancelled`, and it is asked for again
-   after step 6. Always wait out a measurement. A worker's short batch may straddle the update; the
-   notice below tells its owner to repeat it.
+2. **Quiet the boxes.** Start only when `fleet-worker.sh halted` shows no halt: a second `halt`
+   would only reword the standing one, and step 6 would lift it. `touch <wave dir>/loops.stop` ends
+   every loop's driver and leaves its run running. `fleet-worker.sh halt "<library> <old> to <new>
+   for #<PR>, <merging box> first"` keeps new tasks from launching and new runs from being assigned,
+   and tells an adopter what is under way. It stops no merge, loop or running batch. Then let the
+   runs in progress on the merging box end: the loop's (`execution tip-run --wait <id>`, the id in
+   its driver's last line; settle a red before you go on) and the assigned ones (`execution list
+   --active --host <box>`). If one is too long to wait for, its worker stops it, you conclude it
+   `cancelled`, and it is asked for again after step 6. Always wait out a measurement. A worker's
+   short batch may straddle the update; the notice below tells its owner to repeat it.
 3. **Give the PR the next merge.** Post this on every other open PR of the repository, and on any
    opened before step 6, with `pr-review.sh comment <pr> --body-file <file>`, and keep the comment
    ids:
@@ -42,8 +43,9 @@ merge first and update afterwards. Only when both fail do you need the steps bel
    `merge` reads that first line before every call, at any head, and no option goes over it, so it
    also stops a merge that is already waiting. A message to the workers is not enough: a cleared PR
    merges without asking, and `wave deliver` reaches only a worker whose turn has ended. Web merges
-   and direct pushes read no comment, so make none. Then read the tip once more, since a merge past
-   its last read lands within moments.
+   and direct pushes read no comment, so make none, and an auto-merge already armed is taken back
+   with `gh pr merge <pr> --disable-auto`. A merge past its last read lands within moments: give it a
+   minute, then read the tip.
 4. **Update the merging box**, check which version is installed there, and resume the PR's worker to
    merge now. The base stands still, so `merge` builds once, with the new version.
 5. **When GitHub shows the PR merged, update the other boxes**, each once its own runs have ended
@@ -51,31 +53,33 @@ merge first and update afterwards. Only when both fail do you need the steps bel
 6. **Let go.** Post the notice below on every open PR and put it in the `note` of each one's
    `reserve/<task>-base.json`, which every later assignment prints. Delete the hold comments
    (`gh api -X DELETE repos/<owner/repo>/issues/comments/<id>`) and answer the workers they stopped.
-   Run `resume-launches`, remove `loops.stop` and start each `wave loop` again. From now on, assign a
-   run only at a head that contains the merge: an older one fails on an updated box however much
-   later it runs.
+   Run `resume-launches`, remove `loops.stop` and start each `wave loop` again. A head without the
+   merge fails on an updated box however much later it runs, and the driver assigns such a run
+   without looking, so the note stays until every branch cut before the merge has landed.
 
 ## What a worker does when it meets the failure
 
 The notice says it:
 
     <library> is now <new> on <boxes>, for #<PR>, merged as <sha>. A tree without that commit fails
-    <tests> there, and nothing else. If that is what you see, it is not your change: do not update
-    the expected output, look for a cause or report a flake. Bring the main branch in once and
-    repeat the run. If your tree has the commit, or another test fails, this does not explain it:
-    where it is one of these tests, tell the coordinator that the box may have been missed.
+    <tests> there, and nothing else. Bring the main branch in once, before your next run that
+    reaches them: with a run already assigned, do that first and rebind it. If you have already met
+    the failure, it is not your change: do not update the expected output, look for a cause or
+    report a flake, only repeat the run on the new tree. If one of these tests fails on a tree that
+    has the commit, tell the coordinator: the box may have been missed.
 
 A worker that reports one of these tests before the merge waits for the notice: there is nothing to
 bring in yet.
 
 ## If the PR does not merge
 
-Read the PR on GitHub first. `merge` can exit without knowing whether it landed, and while you do not
-know, restore nothing. An adopter who finds the step half done starts with the same read, and goes on
-at step 5 when the PR has merged. If its worker can clear the refusal within minutes, it merges again under the
-same holds. Otherwise restore the old version on the merging box, the only one changed so far, and
-check that a listed test passes there at the main branch's tip. Then do step 6 without the notice. The
-next attempt starts again at step 1.
+Read the PR on GitHub first. `merge` can exit without knowing whether it landed, and while you do
+not know, restore nothing. An adopter who finds the step half done starts with the same read, and
+goes on at step 5 when the PR has merged. If its worker can clear the refusal within minutes, it
+merges again under the same holds. Otherwise take back an auto-merge if one is armed, then restore
+the old version on the merging box, the only one changed so far, and check that a listed test passes
+there at the main branch's tip. Then do step 6 without the notice. The next attempt starts again at
+step 1.
 
 Once the PR has merged, the way back is a PR that reverts it, which is this same procedure with the
 versions exchanged.
