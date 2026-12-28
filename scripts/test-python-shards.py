@@ -1206,7 +1206,9 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
 
     def modules_tree(self, **modules: str) -> Path:
         """A checkout of the runner alone, over these test modules."""
-        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="python-shards-shares-"))).resolve()
+        temporary = tempfile.TemporaryDirectory(prefix="python-shards-shares-")
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
         for name in ("scripts", "lib", "tmp"):
             (root / name).mkdir()
         shutil.copy(ROOT / "scripts/run-python-tests.py", root / "scripts")
@@ -1217,7 +1219,7 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
     def run_tree(self, root: Path, *argv: str) -> tuple[int, str]:
         done = subprocess.run([sys.executable, "-B", str(root / "scripts/run-python-tests.py"), *argv], check=False,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
-                              env={**os.environ, "TMPDIR": str(root / "tmp")})
+                              env={**os.environ, "TMPDIR": str(root / "tmp"), "PYTHON_COLORS": "0"})
         self.assertEqual(os.listdir(root / "tmp"), [])
         return done.returncode, done.stdout
 

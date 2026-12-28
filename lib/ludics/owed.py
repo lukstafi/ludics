@@ -755,10 +755,14 @@ def batches(chosen: list[str], times: dict[str, int]) -> list[list[str]]:
 
 
 def unit_seconds(tree: Tree) -> dict[str, float]:
-    """The seconds the unit runner records for each module, by its dotted name."""
-    for node in ast.parse(tree.read(UNIT_RUNNER) or "").body:
-        if isinstance(node, ast.AnnAssign) and ast.unparse(node.target) == "MODULE_TIMINGS" and node.value:
-            return ast.literal_eval(node.value)
+    """The seconds the unit runner records for each module, by its dotted name. None where its table is
+    no literal or it does not parse, as in the middle of an edit: the other commands do not need it."""
+    try:
+        for node in ast.parse(tree.read(UNIT_RUNNER) or "").body:
+            if isinstance(node, ast.AnnAssign) and ast.unparse(node.target) == "MODULE_TIMINGS" and node.value:
+                return ast.literal_eval(node.value)
+    except (SyntaxError, ValueError):
+        pass
     return {}
 
 

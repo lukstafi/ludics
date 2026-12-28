@@ -290,8 +290,9 @@ class Selections(unittest.TestCase):
                 self.assertEqual(command(times, *times), " ".join([owed.UNIT_RUN, *times, *([owed.JOBS] if side_by_side else [])]))
         # What has no record promises no gain, a whole missing table included.
         self.assertEqual(command({"test_a": 90}, "test_a", "test_new"), f"{owed.UNIT_RUN} test_a test_new")
-        with patch.object(Tree, "read", return_value=None):
-            self.assertEqual(owed.unit_seconds(Tree(str(ROOT))), {})
+        for source in (None, "MODULE_TIMINGS: dict[str, float] = {", "MODULE_TIMINGS: dict[str, float] = {'a': f()}"):
+            with self.subTest(source), patch.object(Tree, "read", return_value=source):
+                self.assertEqual(owed.unit_seconds(Tree(str(ROOT))), {})
         self.assertGreater(owed.unit_seconds(Tree(str(ROOT)))["ludics.tests.test_owed"], gain)
 
     def test_a_whole_launcher_run_is_its_shards(self) -> None:
