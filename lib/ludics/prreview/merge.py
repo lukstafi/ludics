@@ -92,8 +92,8 @@ It looks before the wait, before a merge build (once the merge lease is held), a
 and resend, after a build's own base check and before a rebuild on a moved base. ``--auto`` and a base
 with a merge queue are refused, and an auto-merge found armed after the call is disabled as under
 ``--require-green``, since each lands the PR later, on a base this did not read. The paths listed are the
-commits' net change. Whether one of them is an input of the comparison is the caller's to judge: the
-command does not know what the evidence reads. A base that moves between the last look and GitHub's
+commits' net change, for the reader: the command does not know what the evidence reads, so it always
+asks for the comparison again. A base that moves between the last look and GitHub's
 write is the integration loop's to catch, as for every read here.
 
 MERGE LEASE (#1269). ``lease fleet`` with ``trigger always`` in the default-branch merge-build
@@ -1468,13 +1468,10 @@ class Merge:
                 )
             case Advance(count=count):
                 say_advance(branch, since, tip, found)
-                whole = found.paths is not None and not found.truncated
-                waiver = ", or record on the PR why none of those paths is an input of it" if whole else ""
                 fail(
                     1,
                     f"REFUSING to merge {repo}#{pr}: {branch} has moved {count} commit(s) past --evidence-base",
-                    f"{since}, to {tip} (listed above with their changed paths). Repeat the comparison at {tip}{waiver};",
-                    "then run:",
+                    f"{since}, to {tip} (listed above with their changed paths). Repeat the comparison at {tip}, then run:",
                     self.again(evidence_base=tip),
                 )
 

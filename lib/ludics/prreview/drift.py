@@ -364,9 +364,9 @@ def read_base_drift(
 
 @dataclass(frozen=True)
 class Advance:
-    """The base has ``count`` commits past the named one. ``commits`` are the oldest of them, as
-    (SHA, subject); ``paths`` is their net change (a path changed and changed back is not in it),
-    None when unread; ``truncated`` when GitHub's file list may have more."""
+    """The base has ``count`` commits past the named one. ``commits`` lists them, oldest first, as
+    (SHA, subject), fewer than ``count`` where a page did not read; ``paths`` is their net change (a
+    path changed and changed back is not in it), None when unread; ``truncated`` when GitHub's file list may have more."""
 
     count: int
     commits: list[tuple[str, str]]
@@ -408,8 +408,20 @@ def base_advance(session: GhSession, repo: str, since: str, tip: str) -> Advance
         return AdvanceUnread("the compare response did not contain valid ahead_by and behind_by counts")
     if behind:
         return OffBase(f"it has {behind} commit(s) that are not on the branch")
-    files = compare_file_set(doc)
-    listed = doc.get("commits")
+    files = compare_file_set(doc)  # GitHub puts the whole file list on the first page
+    commits = _commits(doc)
+    page, more = 1, commits
+    while more and len(commits) < ahead:
+        page += 1
+        read = session.retry("read", ["api", f"repos/{repo}/compare/{since}...{tip}?per_page=100&page={page}"])
+        more = _commits(_parse(read.stdout)) if isinstance(read, GhOk) else []
+        commits += more
+    return Advance(ahead, commits, None if files is None else files[1], files is not None and files[0] >= 300)
+
+
+def _commits(doc: Json) -> list[tuple[str, str]]:
+    """One compare page's commits, as ``Advance`` has them."""
+    listed = doc.get("commits") if isinstance(doc, dict) else None
     commits: list[tuple[str, str]] = []
     for entry in listed if isinstance(listed, list) else []:
         sha = entry.get("sha") if isinstance(entry, dict) else None
@@ -417,7 +429,7 @@ def base_advance(session: GhSession, repo: str, since: str, tip: str) -> Advance
         message = detail.get("message") if isinstance(detail, dict) else None
         if isinstance(sha, str):
             commits.append((sha, message.split("\n")[0] if isinstance(message, str) else ""))
-    return Advance(ahead, commits, None if files is None else files[1], files is not None and files[0] >= 300)
+    return commits
 
 
 def say_advance(branch: str, since: str, tip: str, advance: Advance, *, say: Callable[[str], None] = cli.say) -> None:
@@ -426,7 +438,7 @@ def say_advance(branch: str, since: str, tip: str, advance: Advance, *, say: Cal
     for sha, subject in advance.commits:
         say(f"!!!   {sha[:12]} {jq_compact(subject)}")
     if len(advance.commits) < advance.count:
-        say(f"!!!   and {advance.count - len(advance.commits)} more, not listed")
+        say(f"!!!   and {advance.count - len(advance.commits)} more, UNREAD")
     if advance.paths is None:
         say("!!! Their changed paths are UNREAD, which is not 'none'.")
     else:

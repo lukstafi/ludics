@@ -50,7 +50,8 @@ class EvidenceBase(MergeCase):
         """The base branch at ``tip``, which is ``ahead`` of and ``behind`` the measured commit, and the PR's
         branch at ``branch``."""
         full = {"ahead_by": ahead, "behind_by": behind, "files": [{"filename": "src/Num Sort.ml"}, {"filename": "b", "previous_filename": "a"}],
-               "commits": [{"sha": MOVED, "commit": {"message": "Sort numbers\n\nA body line."}}], **(doc or {})}
+               "commits": [{"sha": "0a" * 20, "commit": {"message": "Add a test"}},
+                           {"sha": MOVED, "commit": {"message": "Sort numbers\n\nA body line."}}], **(doc or {})}
         return [(["MergeBuildRefs"], 0, f"{state}\tmain\tmain\t{tip}\t{H}\t{branch}\ttopic\to/r\n", ""),
                 (When(has=(".base.ref",)), 0, "main\n", ""), (["mergeQueue"], 0, "", ""),
                 ([f"compare/{MEASURED}..."], 0, json.dumps(full) + "\n", "")]
@@ -82,8 +83,8 @@ class EvidenceBase(MergeCase):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn(f"main has moved 2 commit(s) past --evidence-base {MEASURED}, to {MOVED}", done.stderr)
         again = " ".join(["merge", "o/r#7", "--evidence-base", MOVED, *words])
-        self.assertTrue(done.stderr.rstrip().endswith(f"then run: pr-review.sh {again}"), done.stderr)
-        self.assertIn(f'!!!   {MOVED[:12]} "Sort numbers"\n!!!   and 1 more, not listed\n'
+        self.assertTrue(done.stderr.rstrip().endswith(f"Repeat the comparison at {MOVED}, then run: pr-review.sh {again}"), done.stderr)
+        self.assertIn(f'!!!   0a0a0a0a0a0a "Add a test"\n!!!   {MOVED[:12]} "Sort numbers"\n'
                       '!!! They change 3 path(s): ["a","b","src/Num Sort.ml"]\n', done.stdout)
 
     def test_without_the_option_nothing_is_read_or_said_and_an_unmoved_base_merges(self) -> None:
@@ -188,7 +189,7 @@ class EvidenceBase(MergeCase):
         cases: tuple[tuple[dict[str, object], str], ...] = (
             ({"files": None}, "Their changed paths are UNREAD, which is not 'none'."),
             ({"files": [{"filename": f"f{n}"} for n in range(300)]}, "They change 300 path(s) (GitHub's 300-file cap: there may be more)"),
-            ({"commits": None}, "and 2 more, not listed"),
+            ({"commits": None}, "and 2 more, UNREAD"),
         )
         for over, said in cases:
             with self.subTest(said=said):
@@ -196,8 +197,21 @@ class EvidenceBase(MergeCase):
                 done = self.run_cmd(self.entries()[0], *MERGE_LINE)
                 self.assertEqual((done.returncode, self.merges()), (1, 0), done.stdout + done.stderr)
                 self.assertIn(said, done.stdout)
-                self.assertEqual("record on the PR why none of those paths" in done.stderr, "files" not in over,
-                                 "a list that may lack a path is no reason to skip the comparison")
+
+    def test_every_page_of_commits_is_listed_and_one_that_fails_is_said(self) -> None:
+        old = [{"sha": f"{n:040x}", "commit": {"message": f"Commit {n}"}} for n in range(100)]
+        first = self.base(MOVED, ahead=102, doc={"commits": old})
+        new = {"ahead_by": 102, "behind_by": 0, "files": None,
+               "commits": [{"sha": MOVED, "commit": {"message": m}} for m in ("Last but one", "The newest")]}
+        for rc, out, said in ((0, json.dumps(new) + "\n", '"Last but one"\n!!!   f2f2f2f2f2f2 "The newest"\n!!! They change 3 path(s)'),
+                              (1, "", '"Commit 99"\n!!!   and 2 more, UNREAD\n!!! They change 3 path(s)')):
+            with self.subTest(rc=rc):
+                self.route([([f"compare/{MEASURED}...", "&page=2"], rc, out, "gh: HTTP 503\n" if rc else ""), *first, *self.GREEN])
+                done = self.run_cmd(self.entries()[0], *MERGE_LINE)
+                self.assertEqual((done.returncode, self.merges()), (1, 0), done.stdout + done.stderr)
+                self.assertIn(f"main has moved 102 commit(s) past --evidence-base {MEASURED}", done.stderr)
+                self.assertIn(said, done.stdout)
+                self.assertFalse(any("&page=3" in " ".join(c) for c in self.calls()))
 
     def test_what_the_option_cannot_judge_is_refused(self) -> None:
         self.route([*self.base(), *self.GREEN])
