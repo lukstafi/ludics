@@ -99,14 +99,14 @@ class TurnLock(unittest.TestCase):
         self.addCleanup(proc.kill)
         return proc
 
-    def group(self, *argv: str, **env: str) -> subprocess.Popen[bytes]:
+    def group(self, *argv: str, cwd: str | None = None, **env: str) -> subprocess.Popen[bytes]:
         """A ``sleeper`` that leads a process group, for one whose children must end with it."""
         def end() -> None:
             if proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
 
-        proc = subprocess.Popen(argv, env={**os.environ, **env}, start_new_session=True)
+        proc = subprocess.Popen(argv, env={**os.environ, **env}, cwd=cwd, start_new_session=True)
         self.addCleanup(end)
         return proc
 
@@ -320,6 +320,11 @@ class TurnLock(unittest.TestCase):
                 self.record(*events, **meta)
                 self.assertEqual(self.resumed(kind, no_scan), (0, ""))
                 self.assertFalse(os.path.lexists(self.marker))
+        for kind, finished in (("codex", (self.STARTED, self.ENDED)), ("claude", (self.INIT, self.RESULT))):
+            with self.subTest(kind=kind, what="a read that failed before the turn's end"):
+                self.record(*finished)
+                self.assertEqual(self.resumed(kind, no_scan + "\ntail() { command tail \"$@\" | head -n 1; return 1; }"), (0, ""))
+                self.assertFalse(os.path.lexists(self.marker))
         for kind in self.SESSION:
             with self.subTest(kind=kind, what="an unreadable stream"):
                 self.record(*self.OPEN[kind])
@@ -371,17 +376,22 @@ class TurnLock(unittest.TestCase):
         run = self.bg_run(*self.NAP)
         command = self.pid_of(run, "cpid")
         wait = ("bash", self.BG_RUN, "wait", run, "--within", "300")
+        scripts = os.path.dirname(os.path.realpath(self.BG_RUN))
+        os.symlink(scripts, os.path.join(self.dir, "my scripts"))
         for kind, sign in self.SESSION.items():
             with self.subTest(kind=kind):
                 self.record(*self.OPEN[kind])
-                waiter = self.group(*wait, **{sign: self.sid})
+                waiters = [self.group("bash", script, *wait[2:], cwd=scripts, **{sign: self.sid})
+                           for script in (self.BG_RUN, os.path.join(self.dir, "my scripts/bg-run.sh"), "bg-run.sh")]
                 time.sleep(1)  # past its start, into its own sleep
                 self.assertEqual(self.resumed(kind), (0, ""))
                 rc, said = self.stopped("codex", "turn_mark\nturn_clear\n")
                 self.assertEqual((rc, f"pid {command} (" in said), (1, True), f"a codex turn that was stopped, as before: {said}")
                 os.unlink(self.marker)
-                os.killpg(waiter.pid, signal.SIGKILL)  # its own sleep with it
-                waiter.wait()
+                for waiter in waiters:
+                    self.assertIsNone(waiter.poll(), "a wait that had ended shows nothing")
+                    os.killpg(waiter.pid, signal.SIGKILL)  # its own sleep with it
+                    waiter.wait()
                 # What called a wait goes on to its next command, so it counts, and so does a tool beside the run.
                 caller = self.group(sys.executable, "-c", "import subprocess, sys; subprocess.call(sys.argv[1:])", *wait, **{sign: self.sid})
                 self.record(*self.OPEN[kind])

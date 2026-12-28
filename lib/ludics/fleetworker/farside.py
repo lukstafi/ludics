@@ -486,8 +486,9 @@ awaiting_of() {
   local d="$WORKERS/$1" u; u=$(meta_get "$d" awaiting)
   [ -n "$u" ] && grep -qF -- "\"uuid\":\"$u\"" "$d/input.jsonl" 2>/dev/null && printf '%s' "$u"
 }
+# Its status is the read's: a stream that failed part-way still prints what came before.
 turn_state() {
-  local d="$WORKERS/$1" poff toff out
+  local d="$WORKERS/$1" poff toff out rc
   poff=$(meta_num "$d" proc_offset); toff=$(meta_num "$d" turn_offset)
   [ "$toff" -ge "$poff" ] || toff=$poff
   out=$(tail -n +"$((poff + 1))" "$d/stream.jsonl" 2>/dev/null | jq -Rrn --argjson rel "$((toff - poff))" --arg u "$(awaiting_of "$1")" '
@@ -500,8 +501,9 @@ turn_state() {
         elif $e.type == "system" and $e.subtype == "background_tasks_changed" then
           (($e.tasks // []) | length) as $nb | (if .bg > 0 and $nb == 0 then .t = "working" else . end) | .bg = $nb
         else . end)
-    | "\(.t) \(.bg) \(.res)"' 2>/dev/null)
+    | "\(.t) \(.bg) \(.res)"' 2>/dev/null); rc=$?
   printf '%s' "${out:-none 0 0}"
+  return "$rc"
 }
 # first_unread <name> <lines>: the first line of input.jsonl, among the current process's
 # (input_from on) up to <lines>, whose message that process never echoed -- so a resume feeds a
@@ -2158,8 +2160,9 @@ OWN_HOLDS = HOLDERS_READ + r"""own_holds() {
 # with every turn, so asking every ended CLI would hold an ordinary answer behind whatever a worker left running
 # on purpose. turn_crash writes the marker then, with a line `crash`, and turn_clear asks the environment's sign
 # (nothing listed the tree before the CLI died). Beside THE WORKER'S OWN RUN, here a codex worker's too, one more
-# thing is no sign: a `bash <path>/bg-run.sh wait <dir>`, which writes nothing, and what is below it. The shell
-# that called it counts, since it goes on to its next command when the wait ends.
+# thing is no sign: a bg-run.sh wait, which writes nothing, and what is below it. It is known by its arguments,
+# each whole: bash, a script of that name at any path, `wait`, a directory. The shell that called it counts, since
+# it goes on to its next command when the wait ends.
 # meta's `asked` is the `resumes` of the CLI last asked about, so the `rm` a refusal prints holds: the stream
 # still shows the turn open after it. An explicit stop records it too, and a line `stop` in a crash's marker, whose
 # question is then the stop's. A question that came back clear is asked again if the resume then fails.
@@ -2187,16 +2190,18 @@ marker_made() {
 }
 # Unwritten, it costs one more question after the `rm`, so it refuses nothing.
 turn_asked() { meta_set "$d" asked "${1-$(meta_num "$d" resumes)}" || :; }
-# turn_open: THE CRASH's evidence, status 0 only when the stream shows it. A line that does not parse is no event.
+# turn_open: THE CRASH's evidence, status 0 only when the stream shows it. A line that does not parse is no event;
+# a read that failed shows nothing, since the turn's end may stand in what it did not reach.
 turn_open() {
-  local off key=turn_offset; [ "$kind" != claude ] || key=proc_offset
+  local off last key=turn_offset; [ "$kind" != claude ] || key=proc_offset
   off=$(meta_get "$d" "$key"); case "$off" in ''|*[!0-9]*) return 1 ;; esac
   case "$kind" in
-    claude) case "$(turn_state "$name")" in "working "*) return 0 ;; esac ;;
-    codex) [ "$(tail -n +"$((off + 1))" "$d/stream.jsonl" 2>/dev/null | jq -Rrn 'reduce (inputs | fromjson? | objects | .type
-      | select(. == "turn.started" or . == "turn.completed" or . == "turn.failed")) as $t (""; $t)' 2>/dev/null)" = turn.started ] && return 0 ;;
-  esac
-  return 1
+    claude) last=$(turn_state "$name") ;;
+    codex) last=$(tail -n +"$((off + 1))" "$d/stream.jsonl" 2>/dev/null | jq -Rrn 'reduce (inputs | fromjson? | objects | .type
+      | select(. == "turn.started" or . == "turn.completed" or . == "turn.failed")) as $t (""; $t)' 2>/dev/null) ;;
+    *) return 1 ;;
+  esac || return 1
+  case "$last" in "working "*|turn.started) return 0 ;; *) return 1 ;; esac
 }
 # turn_crash: called once no CLI of the worker runs. A marker already there keeps its own question.
 turn_crash() {
@@ -2268,7 +2273,7 @@ turn_procs() {
     defined $listed or exit 1;
     my %left;
     for (split /\n/, $listed) { my ($p, $at) = split / /, $_, 2; $left{$p} = 1 if defined $start{$p} && $start{$p} eq $at }
-    my $block = "\0" x (1 << 20);
+    my ($block, %argv) = ("\0" x (1 << 20));
     PROC: for my $p (keys %start) {
       my $env;
       if ($linux) {
@@ -2295,6 +2300,7 @@ turn_procs() {
         $end >= 0 && $begin <= length $strings && substr($strings, $end, $begin - $end) !~ /[^\0]/ or exit 1;
         my @words = split /\0/, substr($strings, $begin), -1;
         @words > $argc or exit 1;
+        $argv{$p} = [@words[0 .. ($argc < 4 ? $argc : 4) - 1]] if $crash;
         $env = join "\0", @words[$argc .. $#words];
       }
       $left{$p} = 1 if grep { $sign{$_} } split /\0/, $env;
@@ -2302,12 +2308,17 @@ turn_procs() {
     # Anything here that does not read leaves the process counted.
     my %run;
     for (my $q = $$; exists $start{$q} && !defined $run{$q}; $q = $parent{$q}) { $run{$q} = 0 }
+    sub is_wait {
+      my ($p) = @_;
+      my @is = $linux ? split /\0/, slurp("/proc/$p/cmdline") // "" : @{$argv{$p} || []};
+      return @is >= 4 && $is[0] =~ m{^(?:.*/)?bash\z}s && $is[1] =~ m{^(?:.*/)?bg-run\.sh\z}s && $is[2] eq "wait";
+    }
     sub is_run {
       my ($p) = @_;
       return $run{$p} if defined $run{$p};
+      return $run{$p} = 1 if $crash && is_wait($p);
       my ($args, $pid, $at) = ("", "", "");
       if (open(my $ps, "-|", "ps", "-ww", "-o", "args=", "-p", $p)) { local $/; $args = <$ps> // ""; close($ps) }
-      return $run{$p} = 1 if $crash && $args =~ m{^(?:\S*/)?bash \S*/bg-run\.sh wait /};
       if ($args =~ m{bg-run\.sh start (/.*?) -- }s && -f "$1/pid" && open(my $f, "<", "$1/pid")) { ($pid, $at) = map { $_ // "" } scalar <$f>, scalar <$f> }
       chomp($pid, $at);
       (my $ours = $start{$p}) =~ tr/ //d;   # bg-run.sh records an lstart without its blanks
