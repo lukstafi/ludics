@@ -2767,6 +2767,23 @@ class DrivePaired(DriveCase):
                                                          "--expect-resumes", "1", "--expect-results", "3", "--message", ready])
         self.assertEqual(self.sent(), [])
 
+    def test_t2311_a_buried_plan_is_saved_and_its_peer_plan_relayed_once(self) -> None:
+        """The sighting: a paired worker's PLAN_READY, then a late notice's turn with no marker."""
+        self.rows = [row("t42", kind="claude", planning="paired", plan_dir=self.plans)]
+        self.state, self.results, self.message = "IDLE", 2, "Nothing changes: the `PLAN_READY` block in my previous message stands.\n"
+        self.since = [self.PLAN.rstrip("\n"), self.message.rstrip("\n")]
+        with self.world():
+            self.once()
+            self.assertEqual(self.peer(), [["peer-plan.sh", "save-plan", "--from-file", self.msg(2)]])
+            with open(os.path.join(self.plans, "claude-plan.md")) as f:
+                self.assertEqual(f.read(), self.PLAN, "turn 1's plan, under the returned turn's name")
+            self.finish(self.plan_run, "peer-plan.md", "Peer.\n")
+            self.once()
+            self.assertEqual(self.peer(), [["peer-plan.sh", "clean"], ["unstick", "far", "--expect-session", "0199-a", "--expect-resumes", "0",
+                                                                       "--expect-results", "2", "--message", self.calls[-1][-1]]])
+            self.assertEqual(self.sent(), ["PEER_PLAN\n\nPeer.\n"])
+            self.assertEqual((self.attention(), self.once()[1], self.calls), ([], "", []), "relayed once")
+
     def test_a_failure_never_instructs_a_resume_of_a_later_or_unsettled_turn(self) -> None:
         self.rows = [row("t42", kind="claude", planning="paired", plan_dir=self.plans)]
         for case in ("wakeup", "unread", "running", "unreachable", "missing resumes"):
