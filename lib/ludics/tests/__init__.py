@@ -8,7 +8,7 @@ which would send every scratch repository's ``git init``/``add`` into the caller
 index (#1437); ``test_tests_package`` pins both, and ``scripts/check-scratch-dirs.sh`` refuses a
 module runnable by path that does not import this package above its guard (#1538).
 
-The box's Git does not reach a fixture either (#502): ``GIT_BOX_ENV`` shuts out the system and global
+The box's Git does not reach a fixture either (#502): ``GIT_BOX_ENV`` shuts out the system
 configuration and the ignore and attributes files (Git reads those under ``XDG_CONFIG_HOME``
 whatever ``GIT_CONFIG_GLOBAL`` names), and keeps messages untranslated. ``LANGUAGE`` does the last,
 not ``LC_ALL``, which would change the character set too; sort order stays the box's.
@@ -18,6 +18,11 @@ with one in its name gets no ceiling: a checkout around such a directory is stil
 The ceiling stops Git alone. ``pr-review.sh base --advisory-red`` looks for a ``.git`` above its file
 by itself, so the modules that drive it still need a temp directory outside every checkout:
 ``run-python-tests.py`` refuses any other (#2117), and ``-m unittest`` does not.
+
+``GIT_CONFIG_GLOBAL`` names a file of the suite's own in place of the user's. It turns Git's automatic
+maintenance off (#2290): a commit into 100 or more loose objects otherwise starts a detached repack that
+outlives it, and a clone of that repository by hard links, a copy or its removal then meets files that
+change under it. A fixture that names another ``GIT_CONFIG_GLOBAL`` has maintenance on again.
 
 The box's polling state does not reach a case either (#2117): ``SHIP_PR_STATE_DIR`` and
 ``XDG_STATE_HOME`` name a fresh directory under the temp directory, removed as the interpreter exits
@@ -67,8 +72,7 @@ for _name in GIT_LOCAL_ENV:
     os.environ.pop(_name, None)
 
 GIT_BOX_ENV = {
-    "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
-    "XDG_CONFIG_HOME": os.devnull, "LANGUAGE": "C",
+    "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1", "XDG_CONFIG_HOME": os.devnull, "LANGUAGE": "C",
 }
 os.environ.update(GIT_BOX_ENV)
 os.environ.pop("GIT_CEILING_DIRECTORIES", None)
@@ -79,7 +83,10 @@ if os.pathsep not in tempfile.gettempdir():
 # directory is the one XDG_STATE_HOME gives too.
 _STATE = tempfile.TemporaryDirectory(prefix="ludics-tests-state.", ignore_cleanup_errors=True)
 _state_home = os.path.realpath(_STATE.name)
-os.environ.update(XDG_STATE_HOME=_state_home, SHIP_PR_STATE_DIR=os.path.join(_state_home, "ship-pr"))
+os.environ.update(XDG_STATE_HOME=_state_home, SHIP_PR_STATE_DIR=os.path.join(_state_home, "ship-pr"),
+                  GIT_CONFIG_GLOBAL=os.path.join(_state_home, "gitconfig"))
+with open(os.environ["GIT_CONFIG_GLOBAL"], "w", encoding="utf-8") as _config:
+    _config.write("[maintenance]\n\tauto = false\n")
 
 _WATCHDOG_SECONDS = float(os.environ.get("LUDICS_TEST_WATCHDOG", "600"))
 if _WATCHDOG_SECONDS > 0:

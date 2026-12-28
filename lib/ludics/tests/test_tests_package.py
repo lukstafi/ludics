@@ -170,6 +170,18 @@ class BoxGit(unittest.TestCase):
                 self.assertEqual(self.child(False, {**self.base, **env}), reached, "the plant does not reach Git")
                 self.assertEqual(self.child(True, {**self.base, **env}), CLEAN)
 
+    def test_a_fixture_commit_starts_no_maintenance(self) -> None:
+        # #2290: a detached repack of the fixture outlives the commit that started it. In the control it
+        # stays in the foreground, so none is left to race this case's own cleanup.
+        self.write("[maintenance]\n\tautoDetach = false\n", "home", ".gitconfig")
+        for isolated in (False, True):
+            with self.subTest(isolated=isolated):
+                trace = Path(self.tmp, f"trace-{isolated}")
+                self.child(isolated, {**self.base, "GIT_TRACE2_EVENT": str(trace)})
+                events = [json.loads(line) for line in trace.read_text().splitlines()]
+                started = [event["argv"][1] for event in events if event["event"] == "child_start"]
+                self.assertEqual("maintenance" in started, not isolated, started)
+
     def test_a_checkout_around_the_temp_directory_is_not_found(self) -> None:
         if os.pathsep in self.tmp:
             self.skipTest("a ceiling cannot name a directory under this temp directory")
