@@ -324,7 +324,7 @@ class FromBgRunHoldRecord(unittest.TestCase):
             self.assertEqual(noted, plain | {"evidence": plain["evidence"] + self.CLAUSE}, over)
             self.assertEqual((noted["verdict"], out.getvalue()), (verdict, ""))
             self.assertEqual(err.getvalue(), "HOLD RECORD DIRTY req-1: /runs/run-3/confirmation on testbox lists 1 uncommitted"
-                                             " path(s) at launch; the conclusion's evidence gives the count\n")
+                                             " path(s) at launch\n")
 
     def test_a_reading_that_names_none_or_is_malformed_says_nothing(self) -> None:
         for hold in ("", "self", "0:x", "1:", "x:y", "1"):
@@ -353,6 +353,24 @@ class FromBgRunHoldRecord(unittest.TestCase):
         landed = execution.dirty_hold_clause(named, "green", None)
         self.assertEqual(landed, self.CLAUSE.replace("1", "2"))
         self.assertEqual(execution.dirty_hold_clause(named, "green", record(f"green{landed}; GPU co-tenants on rog (x)")), landed)
+
+    def test_a_retry_that_reads_another_record_says_what_it_read_and_records_what_landed(self) -> None:
+        """Two records, and the one that landed can no longer be read: stderr is of this read alone."""
+        cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", {}, host="testbox")
+
+        def conclude(hold: str, record: dict[str, Any] | None) -> tuple[dict[str, str], str]:
+            with tempfile.NamedTemporaryFile("w", suffix=".sh") as bgrun, contextlib.redirect_stderr(io.StringIO()) as err, \
+                    mock.patch.object(execution, "run_on", return_value=Done(0, bg_text(hold=hold))):
+                done = execution.conclude_from_bg_run(cfg, "/runs/run-3", "req-1", "testbox", "testbox", SHA, "", "", bgrun.name, record=record)
+            assert isinstance(done, Payload), done
+            return json.loads(done.json), err.getvalue()
+
+        first, said = conclude("2:e two", None)
+        self.assertEqual(said, "HOLD RECORD DIRTY req-1: '/runs/run-3/e two' on testbox lists 2 uncommitted path(s) at launch\n")
+        again, said = conclude("1:f", {"state": "concluded", "history": [{"data": first}]})
+        self.assertEqual(again, first)
+        self.assertIn("lists 2 uncommitted path(s) at launch", again["evidence"])
+        self.assertEqual(said, "HOLD RECORD DIRTY req-1: /runs/run-3/f on testbox lists 1 uncommitted path(s) at launch\n")
 
     def test_only_a_path_that_is_no_record_of_the_form_says_so(self) -> None:
         for out, want in (("dir=0", True), (bg_text(wait="4", said="STARTING", made="0"), True),

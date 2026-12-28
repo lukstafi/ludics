@@ -138,7 +138,8 @@ over, but an ``execution hold --record`` inside it does. ``--from-bg-run`` reads
 ``dirty`` and still concludes. The last clause of the evidence it composes gives the count of
 uncommitted paths the hold found at launch, and nothing more: that the command started, and that the
 record's ``head`` is the reported revision, are not checked and not claimed. One stderr line (``HOLD
-RECORD DIRTY ...``) names the record too. Read, a closed rule: each directory directly in the bg-run directory, no link, not hidden, its name without
+RECORD DIRTY ...``) names the record and count this call read, which on a retry need not be the
+count that landed. Read, a closed rule: each directory directly in the bg-run directory, no link, not hidden, its name without
 control characters, in the shell's glob order, whose ``held``, ``dirty`` and ``head`` are regular
 files and no links; the first whose ``dirty`` lists a path is the one named. A record deeper, beside the
 directory or named only in the log is not looked for. Where none is found or one cannot be read, nothing is said and nothing refused. A retry
@@ -1207,7 +1208,7 @@ def conclude_from_bg_run(
     evidence += clause
     if clause and (found := dirty_hold(facts)):
         aside(f"HOLD RECORD DIRTY {request}: {shown(f'{run_dir}/{found[0]}')} on {box} lists {found[1]} uncommitted path(s)"
-              " at launch; the conclusion's evidence gives the count")
+              " at launch")
     return Payload(
         compact(
             {
