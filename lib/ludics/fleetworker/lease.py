@@ -53,6 +53,21 @@ cannot be read, or a relevant lease naming no machine, refuses. Boundary: it rea
 lease scan and nothing else (no plan, board or registry); it applies to the launch verbs only, not
 to the lifecycle of a launched wave (deliver, unstick, close ...); a hand merge holds no lease and
 is not covered.
+
+THE HALT'S SCOPE (ludics#807). A halt of either scope refuses new workers (``launch``, ``gate``, ``wave
+prep``, the driver's queue). ``all`` also refuses runs, as registry.py's WHAT A HALT ADMITS says;
+``launches`` refuses none, for a red no run depends on, which the reason must explain (``halt`` cannot
+check that it does). A marker is ``<stamp> id=<id> <reason>``, and only the exact word ``scope=launches``
+between the id and the reason makes it ``launches``: a marker with no id, no scope word or another word
+there is ``all``. So an older copy, which takes the word for the reason's first, reads a full halt, and
+an older copy's update, which drops it, widens the halt. ``halt`` writes no word for ``all``, except
+``scope=all`` before a reason that itself begins with ``scope=``. The boundary: a reason that an
+older copy writes beginning with the exact word ``scope=launches`` is read as that scope.
+  - Over a standing halt, ``halt`` keeps the id and the wider scope, whichever was asked first; only
+    ``resume-launches`` and a new halt narrow it.
+  - Where the fleet-wide halt and the wave's own both stand, the wider is the one read, the
+    fleet-wide one on a tie: a fleet-wide ``launches`` neither hides the wave's ``all`` nor stops the
+    runs of its triage owner. That owner's launch still waits for the fleet-wide halt's end.
 """
 
 import os
@@ -217,8 +232,11 @@ lease_line() { lease_find "$1" && fact_line; }
 
 # ``read_halt <dir>`` reads ``<dir>/HALT``: only no entry in a searchable directory is no halt, and a
 # marker that is there must be a readable regular file (links to such files work); anything else is
-# unread, returned at once. ``standing_halt <lease dir, or empty>`` reads the halt that stops that
-# caller: the fleet-wide one, else its own wave's (``halt_scope`` says which).
+# unread, returned at once. ``launches_only`` is true of a ``halt_text`` whose scope is ``launches``
+# (THE HALT'S SCOPE; registry.py's LAUNCHES_ONLY reads the same). ``standing_halt <lease dir, or
+# empty>`` reads the halt that stops that caller: the wider of the fleet-wide one and its own wave's,
+# the fleet-wide one on a tie (``halt_scope`` says which it is; ``halt_passed`` is the text of a
+# fleet-wide ``launches`` that the wave's own ``all`` was read past).
 HALT_STATE = r"""read_halt() {
   halt_present=0 halt_text=
   f="$1/HALT"
@@ -228,18 +246,30 @@ HALT_STATE = r"""read_halt() {
   halt_text=$(cat "$f" 2>/dev/null) || return 1
   halt_present=1
 }
+launches_only() {
+  [ -n "$(printf '%s\n' "$halt_text" | sed -n '1s/^[^ ][^ ]* id=[^ ][^ ]* scope=launches .*$/yes/p')" ]
+}
 standing_halt() {
-  halt_scope=" fleet-wide"
+  halt_scope=" fleet-wide" halt_passed=
   read_halt "$ANCHOR_STATE" || return 1
-  if [ "$halt_present" = 0 ] && [ -n "$1" ]; then halt_scope=; read_halt "$1" || return 1; fi
+  [ -n "$1" ] || return 0
+  if [ "$halt_present" = 1 ]; then
+    launches_only || return 0
+    halt_passed=$halt_text
+  fi
+  read_halt "$1" || return 1
+  if [ -z "$halt_passed" ]; then halt_scope=; return 0; fi
+  if [ "$halt_present" = 1 ] && ! launches_only; then halt_scope=; return 0; fi
+  halt_present=1 halt_text=$halt_passed halt_passed=
 }
 # ``caller_halt <token>``: ``standing_halt`` for the caller named by its token (after LEASES). The
-# fleet-wide halt stops every caller, so it is read first; only past it must the caller's lease be
-# known (``caller_lease``): 2 when it is not, 1 a halt that cannot be read.
+# fleet-wide halt stops every caller, so it is read first; only past an ``all`` one must the caller's
+# lease be known (``caller_lease``): 2 when it is not and no fleet-wide halt stands, 1 a halt that
+# cannot be read.
 caller_halt() {
   standing_halt "" || return 1
-  [ "$halt_present" = 0 ] || return 0
-  caller_lease "${1:-}" || return 2
+  if [ "$halt_present" = 1 ] && ! launches_only; then return 0; fi
+  if ! caller_lease "${1:-}"; then [ "$halt_present" = 1 ] || return 2; return 0; fi
   standing_halt "$lease_mine"
 }
 """
@@ -250,7 +280,7 @@ caller_halt() {
 # every lease was read (an entry that was not may be the caller's own, so its loss is unproven: exit
 # 1). A repository outside the caller's set is an ordinary refusal: its lease stands. A triage halt
 # (registry.py's THE APPOINTED TRIAGE: the generation a triage owner was appointed under) admits past
-# a standing halt of that generation only; no force lifts the halt for it. ``strict`` (1) also
+# a standing halt of that generation only, and past no fleet-wide one beside it; no force lifts the halt for it. ``strict`` (1) also
 # refuses when no halt stands: a launch admitted on that halt's red-base override starts under it or
 # not at all. ``cotenancy`` (1) prints, on every path that admits, THE ONE-MACHINE RULE's block:
 # ``MINE<tab><the caller's lease id>``, THE LEASE FACTS verbatim, ``END`` -- read by ``anchor_gate``.
@@ -277,7 +307,8 @@ if [ "$force" != 1 ]; then
   if [ "$halt_present" = 1 ]; then
     if [ -n "$pin" ]; then
       generation=$(printf '%s\n' "$halt_text" | sed -n '1s/^[^ ]* id=\([^ ]*\) .*$/\1/p')
-      if [ "$generation" = "$pin" ]; then cotenancy_facts; exit 0; fi
+      if [ "$generation" = "$pin" ] && [ -z "$halt_passed" ]; then cotenancy_facts; exit 0; fi
+      if [ "$generation" = "$pin" ]; then halt_scope=" fleet-wide" halt_text=$halt_passed; fi
       printf '%s\n' "$verb REFUSED $label: launches halted$halt_scope, and the triage was appointed under halt $pin, not this one -- $halt_text"; exit 1
     fi
     printf '%s\n' "$verb REFUSED $label: launches halted$halt_scope -- $halt_text"; exit 1
@@ -473,27 +504,40 @@ done
 [ -n "$mine" ] || exit 1
 """
 
-# After LEASE_MUTATION. Args: fleet|wave reason halt-id. A halt keeps the identity of the halt it
+# After LEASE_MUTATION. Args: fleet|wave reason halt-id launches|all (THE HALT'S SCOPE). A halt keeps the identity of the halt it
 # updates (the generation the registry binds a triage reservation to); a legacy marker with no id
 # keeps its first line as the generation and has the update appended.
 HALT = HALT_STATE + r"""dir="$mine" said="HALTED"; [ "$1" != fleet ] || { dir="$ANCHOR_STATE"; said="HALTED fleet-wide"; }
-halt="$dir/HALT"; halt_id="$3"
+halt="$dir/HALT"; halt_id="$3" scope="${4:-all}" note=
 read_halt "$dir" || { printf '%s\n' "HALT FAILED: cannot read $halt on $BOX; marker kept"; exit 1; }
 if [ "$halt_present" = 1 ]; then
   existing_id=$(sed -n '1s/^[^ ]* id=\([^ ]*\) .*/\1/p' "$halt")
   if [ -z "$existing_id" ]; then
     # Legacy markers have no ID: retain their first line as the generation, append the update.
     if printf 'update %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" >> "$halt"; then
-      echo "$said: launches refused until resume-launches -- $2"; exit 0
+      echo "$said: launches refused until resume-launches -- $2"
+      [ "$scope" = all ] || echo "scope all: the standing halt has no id, so no scope, and still refuses runs"
+      exit 0
     fi
     echo "HALT FAILED: cannot update $halt on $BOX"; exit 1
   fi
   halt_id="$existing_id"
+  if launches_only; then
+    [ "$scope" = launches ] || note="scope all: widened from launches, so runs are refused too"
+  elif [ "$scope" = launches ]; then
+    scope=all note="scope all: the standing halt refuses runs too, and the wider scope stands -- to narrow it, resume-launches, then halt --scope launches (a new halt)"
+  fi
 fi
-if ! printf '%s id=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$halt_id" "$2" > "$halt" 2>/dev/null || ! read_halt "$dir" || [ "$halt_present" != 1 ]; then
+word=
+case "$scope:$2" in
+  launches:*) word="scope=launches "; note="scope launches: this halt refuses new workers only, no reservation and no window -- its reason must say why no run depends on the red" ;;
+  all:scope=*) word="scope=all " ;;
+esac
+if ! printf '%s id=%s %s%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$halt_id" "$word" "$2" > "$halt" 2>/dev/null || ! read_halt "$dir" || [ "$halt_present" != 1 ]; then
   echo "HALT FAILED: cannot write $halt on $BOX -- NOT halted"; exit 1
 fi
 echo "$said: launches refused until resume-launches -- $2"
+[ -z "$note" ] || echo "$note"
 """
 
 # After LEASE_MUTATION. Args: fleet|wave. Lifting one halt says so when the other still stands.
@@ -509,12 +553,16 @@ if ! read_halt "$other" || [ "$halt_present" = 1 ]; then printf '%s\n' "$still s
 """
 
 # The halt that stops the caller (``standing_halt``); a caller with no lease reads the fleet-wide
-# one alone, and one whose lease is unknown (``caller_lease``) past no fleet-wide halt is refused.
+# one alone (a fleet-wide ``launches`` read past is a second line, so the heartbeat sees it come and go,
+# since it still holds the triage owner's launch), and one whose lease is unknown (``caller_lease``) past no fleet-wide halt is refused.
 # Args: token.
 HALTED = LEASES + HALT_STATE + r"""caller_halt "${1:-}"; read=$?
 [ "$read" != 1 ] || { printf '%s\n' "HALTED: cannot read HALT on $BOX; launches refused"; exit 1; }
 [ "$read" != 2 ] || { printf '%s\n' "HALTED: cannot read every lease under $leases on $BOX, so whether your wave's halt stops you is unknown; launches refused"; exit 1; }
-if [ "$halt_present" = 1 ]; then printf '%s\n' "HALTED$halt_scope $halt_text"; exit 1; fi
+if [ "$halt_present" = 1 ]; then
+  printf '%s\n' "HALTED$halt_scope $halt_text"
+  [ -z "$halt_passed" ] || printf '%s\n' "HALTED fleet-wide $halt_passed"; exit 1
+fi
 printf '%s\n' "launches open"
 """
 
@@ -937,7 +985,7 @@ def cmd_coordinator(cfg: Config, args: list[str]) -> int:
     return _anchor(cfg, COORDINATOR, [my_token(cfg)], _unreached(cfg, "COORDINATOR"))
 
 
-def _scope(verb: str, args: list[str]) -> tuple[str, list[str]]:
+def _fleet_or_wave(verb: str, args: list[str]) -> tuple[str, list[str]]:
     """``--fleet`` as the first word names the fleet-wide halt; without it, the caller's wave's."""
     if args[:1] == ["--fleet"]:
         return "fleet", args[1:]
@@ -947,29 +995,41 @@ def _scope(verb: str, args: list[str]) -> tuple[str, list[str]]:
 
 
 def cmd_halt(cfg: Config, args: list[str]) -> int:
-    scope, words = _scope("halt", args)
+    whose, scope, words = "wave", "", list(args)
+    while words and words[0].startswith("--"):
+        option = words.pop(0)
+        if option == "--fleet" and whose == "wave":
+            whose = "fleet"
+        elif option == "--scope" and not scope:
+            scope = words.pop(0) if words else ""
+            if scope not in ("launches", "all"):
+                die("halt: --scope is launches (new workers only) or all (runs too, the default)")
+        else:
+            die(f"halt: unknown or repeated option {option}")
     reason = " ".join(words)
     if not reason:
         die("halt: give the reason (what regressed, who owns the fix)")
+    if scope == "launches" and not reason.strip():
+        die("halt: --scope launches needs a reason that says why no run depends on the red")
     halt_id = identity.gen_uuid()
     check_identity(cfg)
     return _anchor(
         cfg,
         LEASE_MUTATION + HALT,
-        ["HALT", my_token(cfg), cfg.lock_wait, scope, reason, halt_id],
+        ["HALT", my_token(cfg), cfg.lock_wait, whose, reason, halt_id, scope or "all"],
         _unreached(cfg, "HALT"),
     )
 
 
 def cmd_resume_launches(cfg: Config, args: list[str]) -> int:
-    scope, words = _scope("resume-launches", args)
+    whose, words = _fleet_or_wave("resume-launches", args)
     if words:
         die("resume-launches: expected [--fleet]")
     check_identity(cfg)
     return _anchor(
         cfg,
         LEASE_MUTATION + RESUME,
-        ["RESUME-LAUNCHES", my_token(cfg), cfg.lock_wait, scope],
+        ["RESUME-LAUNCHES", my_token(cfg), cfg.lock_wait, whose],
         _unreached(cfg, "RESUME-LAUNCHES"),
     )
 

@@ -77,7 +77,8 @@ assign`` base, and the launch record (``wave launch`` then passes ``launch --for
 <reason> --triage-halt <id>``). The row gets them too (``triage``, ``triage_boxes``,
 ``triage_halt``), as the record a reader sees; no verb reads them back from it. Every reservation
 made from them is admitted by registry.py's THE APPOINTED TRIAGE: under that halt as its triage,
-with no halt as an ordinary one, under any other halt not at all. The boundary: prep does not check
+with no halt as an ordinary one, under any other ``all`` halt not at all (its rule for a ``launches``
+halt is there). The boundary: prep does not check
 that the reason names the red, or that no other owner holds the triage (the registry refuses a
 second owner at its first reservation: a native task's here, a CLI task's at its launch).
 

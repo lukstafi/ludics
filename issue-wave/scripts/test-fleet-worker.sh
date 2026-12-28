@@ -4348,6 +4348,24 @@ first_id=$(sed -n '1s/^[^ ]* id=\([^ ]*\) .*/\1/p' "$wave_halt")
 "$FW" halt "second reason" >/dev/null
 [ -n "$first_id" ] && grep -q "^[^ ]* id=$first_id second reason$" "$wave_halt" && ok "a re-halt keeps the halt's identity, with the new reason" || ko "re-halt identity: $(cat "$wave_halt")"
 "$FW" resume-launches >/dev/null
+# ludics#807 (lease.py's THE HALT'S SCOPE): launches stops new workers alone, by an explicit word; the wider
+# scope stands over a repeat, and a reason that begins with the word is still a reason.
+expect "halt --scope launches says what it refuses" 0 "^scope launches: this halt refuses new workers only, no reservation and no window" -- "$FW" halt --scope launches "scan red, no run reads it"
+expect "...halted shows it after the id, exit 1 as ever" 1 "^HALTED [^ ]* id=[^ ]* scope=launches scan red, no run reads it$" -- "$FW" halted
+expect "...the gate refuses" 1 "GATE REFUSED native-worker: launches halted -- " -- "$FW" gate --target-repo example/project
+printf '%s\n' '{"request_id":"scoped","wave":"w","worker":"w","transport":"cli","purpose":"fixture","agent_host":"testbox","execution_host":"testbox","repository":"example/project","requested_revision":"origin/master","kind":"correctness"}' > "$TMP/scoped.json"
+expect "...and an ordinary run is admitted" 0 '"state": "launching"' -- env FLEET_BOXES=testbox "$FW" execution run "$TMP/scoped.json"
+fixture_done scoped
+jq '.request_id = "scoped2"' "$TMP/scoped.json" > "$TMP/scoped2.json"
+narrow_id=$(halt_id)
+expect "an update that names no scope widens it" 0 "^scope all: widened from launches" -- "$FW" halt "scan red, and more"
+[ "$(halt_id)" = "$narrow_id" ] && ok "...the same halt" || ko "widening moved the halt: $(cat "$wave_halt")"
+expect "......under which that run is refused" 1 "launches halted; ordinary reservations refused" -- env FLEET_BOXES=testbox "$FW" execution run "$TMP/scoped2.json"
+expect "...and no update narrows it" 0 "^scope all: the standing halt refuses runs too, and the wider scope stands" -- "$FW" halt --scope launches "scan red"
+expect "a reason that begins with the scope word is a reason" 0 "^HALTED: launches refused until resume-launches -- scope=launches is a word$" -- "$FW" halt "scope=launches is a word"
+expect "...the marker saying all" 1 "^HALTED [^ ]* id=$narrow_id scope=all scope=launches is a word$" -- "$FW" halted
+expect "an unknown scope is a usage error" 2 "halt: --scope is launches" -- "$FW" halt --scope runs "scan red"
+"$FW" resume-launches >/dev/null
 # Two waves (ludics#1429): each launches only into its own repositories; a wave's halt stops that
 # wave alone, and the fleet-wide halt stops both. The base shim knows example/project alone, so the
 # second coordinator holds it here and this one holds example/other.
@@ -6404,6 +6422,13 @@ as_run "$TMP/as-base-triage.json" "$(as_msg after "$(as_block as-after other cor
 got=$("$FW" execution list | jq -r '.[] | select(.request_id == "as-after") | "\(.request.triage_reason // "none") \(.halt_identity // "none")"')
 [ "$rc" -eq 0 ] && [ "$got" = "none none" ] && ok "...and after the lift the owner's assignments are ordinary ones" || ko "after the lift (rc=$rc): $got -- $said"
 fixture_done as-after
+# ludics#807: a halt of scope launches refuses no assignment; the owner's own, standing none here, is ordinary.
+"$FW" halt --scope launches "scan red at abc, no run reads it" >/dev/null || ko "could not halt (setup)"
+as_run "$TMP/as-base-triage.json" "$(as_msg narrow "$(as_block as-narrow other correctness "$asha" '{"command":"true"}')")"
+got=$("$FW" execution list | jq -r '.[] | select(.request_id == "as-narrow") | "\(.request.triage_reason // "none") \(.halt_identity // "none") \(.owed_halt // "none")"')
+[ "$rc" -eq 0 ] && [ "$got" = "none none none" ] && ok "a halt of scope launches leaves an assignment as with no halt" || ko "under a launches halt (rc=$rc): $got -- $said"
+fixture_done as-narrow
+"$FW" resume-launches >/dev/null || ko "could not resume launches (setup)"
 # ludics#1696: a CLI worker's request answered by hand. A coordinator read --wake as resuming a
 # Gemini (agy) worker, then captured a call's `> file 2>&1` and resumed the worker with the steps'
 # records. A base naming a CLI worker without --unstick asks nothing; with it, the asleep box is woken

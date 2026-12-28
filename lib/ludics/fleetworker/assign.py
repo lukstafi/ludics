@@ -392,8 +392,8 @@ Wave drive asks for no approval on it, and relays it with the rest of this verb'
 
 THE OWED RUN (ludics#1965). A halt stops new work, not the correctness run that an open PR in review
 already owes. ``--owed <id>`` (repeatable) is the coordinator's word that a request is such a run: its
-``run`` carries registry.py's THE OWED RUN mark, so a standing halt admits it and the record's
-``owed_halt`` names that halt; with no halt the flag changes nothing. It names a correctness block of
+``run`` carries registry.py's THE OWED RUN mark, so a standing ``all`` halt admits it and the record's
+``owed_halt`` names that halt; with none the flag changes nothing. It names a correctness block of
 the call by the worker's own request id, wherever THE PLACEMENT then runs it; wave drive never passes
 it and no block can carry it. A triage owner's request it names is an owed run like any other, not
 the triage's: it runs beside the owner's own records. Any other ordinary request is refused (WHAT

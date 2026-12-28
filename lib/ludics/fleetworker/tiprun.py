@@ -298,8 +298,8 @@ reason, before any ``TIP-RUN TIP`` line: ``TIP-RUN HALT <id> matches the standin
 <fact>...]; the halt's reason: <reason>``, a reason of several lines escaped onto it
 (``one_line``). It is a note and nothing else: it changes no verdict, no
 exit status, no record and no halt. What it reads, a fail-closed allowlist:
-  - the halt that stops the caller (lease.py's ``standing_halt``: the fleet-wide one, else its
-    wave's; HALT_READ), absent only as the registry's
+  - the halt that stops the caller (lease.py's ``standing_halt``: the wider of the fleet-wide one and
+    its wave's; HALT_READ), absent only as the registry's
     ``absent`` is, when nothing at all is there (no file, no link) in a state directory that can be
     searched; a marker that is there but cannot be read (unreadable, a dangling or looping link) is
     unread, never no halt. Its text is read as the registry reads the marker (``halt_generation``,

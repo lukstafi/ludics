@@ -837,11 +837,11 @@ survive adoption as they stand: the adopter reconciles the window's measurement 
 record, and its conclusion restores the suspended reservations, during a halt too. A suspended
 reservation is not reconciled (the window owns its state until then), though it may be concluded.
 
-A halt refuses ordinary reservations and dispatch, and new work only: records dispatched before
-it keep their slot batches and legs. A wave's own halt (`halt`) refuses that wave's; the
-fleet-wide one (`halt --fleet`) refuses every wave's, and while it stands it is the halt every
-request is read against. Repeating `halt` to update its reason keeps it the same halt, including
-after coordinator adoption; only a resume followed by a new halt makes another. A halt admits
+A halt of scope `launches` refuses no run. Any other refuses ordinary reservations and dispatch, and
+new work only: records dispatched before it keep their slot batches and legs. A wave's own halt (`halt`) refuses that wave's; the
+fleet-wide one (`halt --fleet`) refuses every wave's, and is the one read unless
+only the wave's refuses runs. Repeating `halt` keeps it the same halt, after adoption too; only a
+resume and a new halt make another. A halt admits
 three kinds of record:
 
 - **The triage owner's.** The named regression-triage owner's reservations may carry a nonempty

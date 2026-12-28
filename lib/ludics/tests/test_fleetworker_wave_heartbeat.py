@@ -1296,6 +1296,9 @@ class Heartbeat(unittest.TestCase):
                              wave.halt_signature((form.format("2026-11-23T12:05:00Z"),)), form)
         self.assertNotEqual(wave.halt_signature((wave_s.format("2026-11-23T12:00:00Z"),)),
                             wave.halt_signature((fleet.format("2026-11-23T12:00:00Z"),)), "the scope is part of the halt")
+        narrow = "HALTED {} id=1 scope=launches red at aaa"
+        self.assertNotEqual(wave.halt_signature((wave_s.format("2026-11-23T12:00:00Z"),)),
+                            wave.halt_signature((narrow.format("2026-11-23T12:00:00Z"),)), "widening a launches halt wakes")
 
     def test_until_attention_exits_on_halt_appeared_and_changed(self) -> None:
         with tempfile.TemporaryDirectory() as d:

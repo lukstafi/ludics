@@ -253,12 +253,14 @@ uncovered span (`<its newest pass>..<tip>`), for the next weekly sweep.
 
 ## On a regression, stop the world
 
-**As a mechanism.** `fleet-worker.sh halt "<what regressed, who owns the fix>"` (already set by the
-integration loop's red at the tip; repeating it updates the reason and keeps the halt) makes every
-subsequent `launch` of this wave refuse until `resume-launches`; that is the "launch nothing new"
-half, enforced rather than remembered. The halt is the wave's own: an adopter inherits it, and other
-waves, whose repositories are not red, launch on. What should stop every wave (the anchor, GitHub, a
-shared box failing) takes `halt --fleet "<reason>"`, which any lease holder sets and lifts
+**As a mechanism.** `fleet-worker.sh halt "<what regressed, who owns the fix>"` (already set by a
+red at the tip; repeating it updates the reason) makes every
+`launch` of this wave refuse until `resume-launches`, and every run but those named below. **When no
+run depends on the red** (a text scan, a lint, a docs check), `halt --scope launches "<reason>"`
+refuses new workers only; the reason says why none does, and each update repeats the scope, or the
+halt widens to all. In doubt, name no scope. The halt is the wave's own: an adopter inherits it.
+What should stop every wave (the anchor, GitHub, a
+shared box failing) takes `halt --fleet`, which any lease holder sets and lifts
 (`resume-launches --fleet`). The halt covers every merge in the red span until attribution (the
 integration loop's order, above) names an owner. Then tell the running workers through the channel
 they already read - a `pr-review.sh comment` on every open wave PR and a message to each native or
@@ -269,21 +271,20 @@ showing that red can cite them to merge over it - and dispatch one triage worker
 with `wave launch` (native: `gate --target-repo <owner/repo> --force --allow-red-base "<triage
 reason>" --triage-halt <the row's triage_halt>`, then the runtime's spawn tool; the only launch the
 halt admits), or queued with `"triage": "<triage reason>"` to be cued: fix directly when the fix is straightforward, file an issue when it
-involves a trade-off with no clearly better option. The attribution and any bisect are that owner's,
-done once; one owner for the fix-forward. The owner's reservations carry `triage_reason`, one record
+involves a trade-off with no clearly better option. The attribution, any bisect and the fix-forward
+are that one owner's. The owner's reservations carry `triage_reason`, one record
 per box the red reproduces on, its own agent host included when it iterates there, each with the
 same `triage_boxes`, the full list named at the first; `wave prep --triage` writes them into its
-payloads and assign base (executions.md, *Adoption and halt*); everyone else's are refused, save an open PR's owed run (`--owed`). `resume-launches` when master is verified again - by the loop's next run at a
-tip holding the fix-forward, which the halt admits as the verdict it waits for, green before
-anything launches - and the wave resumes with its remaining tasks. `fleet-worker.sh halted` is the
+payloads and assign base (executions.md, *Adoption and halt*); everyone else's are refused, save an open PR's owed run (`--owed`). `resume-launches` when master is verified again, by the loop's next run at a
+tip holding the fix-forward, green before anything launches. `fleet-worker.sh halted` is the
 check for a coordinator resuming after an interruption.
 
 ### A red that gates nothing may skip the halt
 
 The halt keeps launches off a red that a gate reads: a check in a PR's merge build, or a source of
 the base gate's verdict. A red in a check neither reads, such as a GPU backend's test (GitHub CI
-never builds it and the GPU loop's records are informative), holds no merge and no launch. A halt
-for it would still refuse every reservation of the wave. The coordinator may then skip the halt and
+never builds it and the GPU loop's records are informative), holds no merge and no launch, so a halt
+of either scope would stop good work. The coordinator may then skip the halt and
 keep the rest: the notice to every open wave PR, so a worker that meets the red cites it instead of
 bisecting, and one triage owner launched as an ordinary worker. The base gate reads green, so it
 takes no `--allow-red-base`, and its runs take ordinary reservations, since `triage_reason` needs a
