@@ -1,7 +1,7 @@
 """``pr-review.sh merge <pr> [-C <clone>] [--override <reason>] [--wait[=s]] [--rerun-failed-once]
 [--allow-no-verdict] [--require-green] [--over-checkpoint <reason>] [--over-measurement <reason>]
-[--over-run <reason>] [-- <gh pr merge args...>]``: read the build signal, then merge the head it was
-read for. ``-C`` names the clone the merge build uses (mergebuild.py), read first of all. Every
+[--over-run <reason>] [--evidence-base <sha>] [-- <gh pr merge args...>]``: read the build signal, then
+merge the head it was read for. ``-C`` names the clone the merge build uses (mergebuild.py), read first of all. Every
 option may also stand before ``<pr>`` (``merge -C <clone> <pr>``, as ``git -C`` is written), up to a
 ``--``.
 
@@ -12,13 +12,13 @@ seven merges). The order of the reads is the shell's, and it is load-bearing -- 
 review round:
 
   the body's closing-keyword scan (lead time), the merge queue (a close-out merge), the advisory
-  list, the branch tip (#960, ``branch_tip_gate``), a --wait's clone preflight without ``-C`` (#944,
+  list, the branch tip (#960, ``branch_tip_gate``), --evidence-base's base (EVIDENCE BASE below), a --wait's clone preflight without ``-C`` (#944,
   mergebuild.py's ``clone_preflight``) and conflict preflight (ludics-lite#729,
   ``conflict_preflight``), the gate (with the override's waiver), the branch tip again after a
   --wait that did not end green, the close-out refusals, the merge-build config, where there is one
   the open review threads, the review checkpoint's hold and the evidence the PR owes, a first time
   (#2246, #2271, ``holds_preflight``), the merge lease where
-  the repository's merges take turns (#1921), the base drift, the build of
+  the repository's merges take turns (#1921), with that config --evidence-base's base again, the base drift, the build of
   the would-be merge commit where the repository asks for one (mergebuild.py, #611), then the
   merge lease where the config itself names it; then before
   EVERY attempt and gateway resend: the body again, the commit series, the open review threads,
@@ -29,7 +29,8 @@ review round:
   from the fleet's registry (measurement.py, #1695), with ``--over-measurement``'s one post, the assigned
   correctness runs of that same read the merge would conflict with (assignedrun.py, #1964), with ``--over-run``'s
   one post, then the lease's ownership
-  and the head branch tip (read with the current base when a local build ran, #1241);
+  and the head branch tip (read with the current base when a local build ran, #1241), then
+  --evidence-base's base, last;
   then what the merge goes over (an override's
   waived red, a merge-build failure the base alone shares, an unread signal), announced once, after every refusal before the first call has
   passed; then the call, bound to the gated head (``--match-head-commit``), and the merged state confirmed
@@ -79,6 +80,22 @@ landed), so there the PR is read back before each resend, and only one that read
 again. The boundary: a request that lands after the last read is the caller's re-read to find,
 and what a forwarded flag does after the merge (``--delete-branch``) is not verified.
 
+EVIDENCE BASE (#2288). ``--evidence-base <sha>`` names the base commit the PR's evidence was measured
+against, for a PR that owes a comparison with the newest base. Without it nothing here is read or said.
+With it the merge goes on only while the base branch's tip IS that commit (drift.py's ``base_advance``):
+  - commits past it: exit 1, the commits and their changed paths listed, and the command to run once
+    the comparison is repeated at the new tip;
+  - a commit that is not on the base branch (the PR's own head) or not in the repository: exit 1, saying
+    that, and never that the base moved. A value that is no full SHA: exit 2, with nothing read;
+  - a read that fails: a warning at the two early looks, exit 3 at the last.
+It looks before the wait, before a merge build (once the merge lease is held), and last before every call
+and resend, after a build's own base check and before a rebuild on a moved base. ``--auto`` and a base
+with a merge queue are refused, and an auto-merge found armed after the call is disabled as under
+``--require-green``, since each lands the PR later, on a base this did not read. The paths listed are the
+commits' net change. Whether one of them is an input of the comparison is the caller's to judge: the
+command does not know what the evidence reads. A base that moves between the last look and GitHub's
+write is the integration loop's to catch, as for every read here.
+
 MERGE LEASE (#1269). ``lease fleet`` with ``trigger always`` in the default-branch merge-build
 config makes upgraded callers sharing the same fleet anchor and state directory serialize per
 case-normalized ``owner/name``. The initial build runs in parallel. The lease covers final checks, refreshes (slot
@@ -111,7 +128,8 @@ The interval between the last read and GitHub's write remains the integration lo
 
 Exit: 0 merged at the gated head; 1 refused (red, a moved head, a head that is not the branch's, a
 real conflict, an open thread, a review checkpoint that holds it, evidence it owes, a measurement's declared inputs it
-changes, an assigned correctness run it would conflict with, a deferred merge) or merged at a head the gate did not judge;
+changes, an assigned correctness run it would conflict with, a base that is not --evidence-base's
+commit, a deferred merge) or merged at a head the gate did not judge;
 2 usage; 3 something that decides it could not be read (the branch tip at the last read before the
 call included) -- under ``--wait``, a read of the gate's
 that did not answer (the head's, the check runs', the workflow runs') is read again after a pause
@@ -167,7 +185,9 @@ from ludics.prreview.core import (
 )
 from ludics.prreview.reply import MARKER, mention_refusal
 from ludics.prreview.rerun import INHERITED_RED, cancel_merged
-from ludics.prreview.drift import Drift, read_base_drift
+from ludics.prreview.drift import (
+    Advance, AdvanceUnread, Drift, OffBase, base_advance, read_base_drift, say_advance,
+)
 from ludics.prreview.clock import Clock, clock_from_env
 from ludics.prreview.gate import Gate, GateConfig, RunKey, load_gate_config
 from ludics.prreview.mergebuild import (
@@ -201,7 +221,7 @@ from ludics.prreview.threads import merge_threads_gate
 USAGE = (
     "usage: merge <pr> [-C <clone>] [--override <reason>] [--wait[=seconds]] [--rerun-failed-once]"
     " [--allow-no-verdict] [--require-green] [--over-checkpoint <reason>] [--over-measurement <reason>]"
-    " [--over-run <reason>] [--slot-wait <seconds>] [-- <gh pr merge args...>]"
+    " [--over-run <reason>] [--evidence-base <sha>] [--slot-wait <seconds>] [-- <gh pr merge args...>]"
 )
 
 _SPACE = " \t\n\r\f\v"
@@ -230,6 +250,10 @@ class Options:
     # ``--over-run <reason>`` (#1964): merge over an assigned correctness run this merge conflicts
     # with, accepting that it is run again, the reason posted on the PR (assignedrun.py).
     over_run: str = ""
+    # ``--evidence-base <sha>`` (#2288): the base commit the evidence was measured against (EVIDENCE
+    # BASE), and which of ``words`` holds it (``Merge.again``).
+    evidence_base: str = ""
+    evidence_at: int = 0
     # ``-C <dir>``: the clone the merge build uses (mergebuild.py, ludics-lite#730); None is the
     # working directory. It never names the repository, which comes from the PR argument (#92).
     checkout: str | None = None
@@ -239,6 +263,13 @@ class Options:
     # The words given, and which of them is the PR (``Merge.again``).
     words: tuple[str, ...] = ()
     pr_at: int = 0
+
+    @property
+    def undeferred(self) -> str:
+        """What a merge that lands now or not at all is called, empty for one GitHub may land later."""
+        if self.require_green:
+            return "a close-out merge"
+        return "a merge with --evidence-base" if self.evidence_base else ""
 
 
 def parse(args: list[str], config: GateConfig) -> Options:
@@ -272,6 +303,19 @@ def parse(args: list[str], config: GateConfig) -> Options:
                 die("merge: --over-run needs a reason: why this PR merges over an assigned correctness run")
             opts.over_run = rest[1]
             rest = rest[2:]
+            continue
+        if arg == "--evidence-base" or arg.startswith("--evidence-base="):
+            if opts.evidence_base:
+                die("merge: --evidence-base is given twice; name one commit")
+            used = 2 if arg == "--evidence-base" else 1
+            value = "".join(rest[1:2]) if used == 2 else arg[len("--evidence-base=") :]
+            if not FULL_SHA.fullmatch(value):
+                die(
+                    "merge: --evidence-base takes the full 40-character SHA of the base commit the evidence was",
+                    f"measured against, not {shell_quote(value)}. Nothing was read.",
+                )
+            opts.evidence_base, opts.evidence_at = value, len(args) - len(rest) + used - 1
+            rest = rest[used:]
             continue
         if arg == "-C":
             if len(rest) < 2 or not rest[1]:
@@ -354,6 +398,11 @@ def parse(args: list[str], config: GateConfig) -> Options:
                     "merge: --require-green cannot be combined with --auto — a close-out",
                     "merge lands the gated head now or refuses; it is never deferred to auto-merge.",
                 )
+    if opts.evidence_base and any(arg == "--auto" or arg.startswith("--auto=") for arg in opts.gh_args):
+        die(
+            "merge: --evidence-base cannot be combined with --auto — auto-merge lands the PR later,",
+            "on whatever base it has then.",
+        )
     # grep reads lines: a reason is two words on ONE line of it.
     if opts.override and not any(_REASON.search(line) for line in opts.override.split("\n")):
         die(
@@ -927,9 +976,11 @@ class Merge:
         return read_base_drift(self.session, self.repo, self.num, self.config.stale_base)
 
     def refuse_merge_queue(self) -> None:
-        """``refuse_merge_queue``: a close-out merge refuses a base with a merge queue (1), and one
-        whose queue could not be read (3) -- the queue is GraphQL-only, and unread is not "no queue"."""
+        """``refuse_merge_queue``: a close-out merge (or one with --evidence-base) refuses a base with a
+        merge queue (1), and one whose queue could not be read (3) -- the queue is GraphQL-only, and
+        unread is not "no queue"."""
         repo, pr = self.repo, self.num
+        kind = self.opts.undeferred
         base = self.session.retry("read", ["api", f"repos/{repo}/pulls/{pr}", "--jq", ".base.ref"])
         if not isinstance(base, GhOk) or not base.stdout:
             fail(
@@ -960,14 +1011,14 @@ class Merge:
             fail(
                 3,
                 f"NOT merging {repo}#{pr}: could not read whether {base_ref} has a",
-                f"merge queue ({self.session.err_line()}); a close-out merge does not guess. Retry.",
+                f"merge queue ({self.session.err_line()}); {kind} does not guess. Retry.",
             )
         if queue.stdout:
             fail(
                 1,
                 f"REFUSING to merge {repo}#{pr}: {base_ref} has a merge queue, so",
-                "`gh pr merge` would ENQUEUE the PR to land later on whatever head it has then, and a",
-                "close-out merge lands the gated head now or not at all. Hand the merge to the maintainer",
+                f"`gh pr merge` would ENQUEUE the PR to land later on whatever head it has then, and {kind}",
+                "lands the gated head now or not at all. Hand the merge to the maintainer",
                 "with the record on the PR.",
             )
 
@@ -1368,18 +1419,79 @@ class Merge:
         ' (.headRefName // "-"), (.headRepository.nameWithOwner // "-")] | @tsv'
     )
 
+    def read_refs(self) -> list[str]:
+        """``_BUILD_REFS_JQ``'s eight fields, each empty when the read failed."""
+        owner, _, name = self.repo.partition("/")
+        result = self.session.retry("read", [
+            "api", "graphql", "-f", f"query={self._BUILD_REFS_QUERY}", "-f", f"o={owner}",
+            "-f", f"r={name}", "-F", f"n={self.num}", "--jq", self._BUILD_REFS_JQ,
+        ])
+        return tab_fields(result.stdout if isinstance(result, GhOk) else "", 8)
+
+    def evidence_base_gate(self, *, last: bool, built: tuple[str, str] | None = None) -> None:
+        """EVIDENCE BASE's look (the module's header). ``built``: the base branch and the tip a build's own
+        check just read, which already refused a merged PR."""
+        repo, pr, since = self.repo, self.num, self.opts.evidence_base
+        if not since:
+            return
+        if built is None:
+            refs = self.read_refs()
+            state, base, base_ref, tip = refs[:4]
+            if state == "MERGED":
+                # The base's new commits may be this PR's own; confirm() judges the landing.
+                if last:
+                    raise _AlreadyMerged
+                return
+            read = base not in ("", "-") and base_ref == base and FULL_SHA.fullmatch(tip) is not None
+            if read and last:  # this answer is newer than branch_tip_gate's
+                self.require_ref_tip(refs)
+        else:
+            (base, tip), read = built, True
+        branch = shlex.quote(base) if read else "the base branch"
+        found = base_advance(self.session, repo, since, tip) if read else AdvanceUnread(
+            f"its tip could not be read: {self.session.err_line() or 'no target branch in the response'}"
+        )
+        match found:
+            case None:
+                return
+            case AdvanceUnread(why=why):
+                unread = f"whether {branch} has commits past --evidence-base {since} is UNREAD ({why})"
+                if last:
+                    fail(3, f"NOT merging {repo}#{pr}: {unread}. Nothing was merged. Retry.")
+                warn(f"{unread}. Going on; the last read before the merge call decides.")
+            case OffBase(why=why):
+                fail(
+                    1,
+                    f"REFUSING to merge {repo}#{pr}: --evidence-base {since} is not a commit of {branch}",
+                    f"(tip {tip}): {why}. Name the commit of {branch} the evidence was measured against,",
+                    "not the PR's own head.",
+                )
+            case Advance(count=count):
+                say_advance(branch, since, tip, found)
+                whole = found.paths is not None and not found.truncated
+                waiver = ", or record on the PR why none of those paths is an input of it" if whole else ""
+                fail(
+                    1,
+                    f"REFUSING to merge {repo}#{pr}: {branch} has moved {count} commit(s) past --evidence-base",
+                    f"{since}, to {tip} (listed above with their changed paths). Repeat the comparison at {tip}{waiver};",
+                    "then run:",
+                    self.again(evidence_base=tip),
+                )
+
+    def require_ref_tip(self, refs: list[str]) -> None:
+        """The branch tip's last look (``branch_tip_gate``) on ``read_refs``' own answer."""
+        head, head_tip, head_ref, head_repo = refs[4:]
+        observed = None if head_tip == "-" else head_tip
+        self.require_branch_tip(
+            classify_tip(refs[0].lower(), head, head_ref, head_repo, lambda: observed, full_shas=True), last=True,
+        )
+
     def built_base_tip(self, build: BuildVerdict) -> str:
         """Check both live refs in one response so neither waits behind a separate read."""
         repo, pr = self.repo, self.num
-        owner, _, name = repo.partition("/")
-        result = self.session.retry("read", [
-            "api", "graphql", "-f", f"query={self._BUILD_REFS_QUERY}", "-f", f"o={owner}",
-            "-f", f"r={name}", "-F", f"n={pr}", "--jq", self._BUILD_REFS_JQ,
-        ])
         branch = shlex.quote(build.base_ref)
-        state, base, base_ref, tip, head, head_tip, head_ref, head_repo = tab_fields(
-            result.stdout if isinstance(result, GhOk) else "", 8,
-        )
+        refs = self.read_refs()
+        state, base, base_ref, tip, head = refs[:5]
         if state == "MERGED":
             raise _AlreadyMerged
         if state == "CLOSED":
@@ -1394,10 +1506,7 @@ class Merge:
         if base_ref != base or not FULL_SHA.fullmatch(tip):
             fail(3, f"NOT merging {repo}#{pr}: could not re-read a full commit SHA for the tip of {branch}.",
                  f"The merge-build verdict applies only to {build.base_sha}. Re-run merge.")
-        observed_tip = None if head_tip == "-" else head_tip
-        self.require_branch_tip(
-            classify_tip(state.lower(), head, head_ref, head_repo, lambda: observed_tip, full_shas=True), last=True,
-        )
+        self.require_ref_tip(refs)
         if head != build.head_sha:
             fail(1, f"NOT merging {repo}#{pr}: its head moved from {build.head_sha} to {head}. Re-run merge.")
         return tip
@@ -1647,7 +1756,7 @@ class Merge:
         self.multi.warn(self.num, again=True)
         self.series.warn(self.num, self.gate.check_sha)
         merge_threads_gate(self.session, self.repo, self.num, self.config.threads_page_cap)
-        if self.opts.require_green:
+        if self.opts.undeferred:
             self.refuse_merge_queue()
         if self.gate.verdict == "absent" and not self.absent_base_holds(resend=resend):
             return False, None
@@ -1661,8 +1770,10 @@ class Merge:
             lease.verify()
         if build is None:
             self.branch_tip_gate(last=True)
+            self.evidence_base_gate(last=True)
             return True, None
         tip = self.built_base_tip(build)
+        self.evidence_base_gate(last=True, built=(build.base_ref, tip))
         return True, tip if tip != build.base_sha else None
 
     def check_landing_after_refusal(self, refusal: cli.Exit, *, resend: bool) -> None:
@@ -1677,7 +1788,7 @@ class Merge:
             if line.startswith("merged=false "):
                 if line == "merged=false state=closed" or armed != "true":
                     return
-                if self.opts.require_green:
+                if self.opts.undeferred:
                     self.disarm(line, refusal=refusal)
                 warn(f"{self.repo}#{self.num} auto-merge ARMED: {gh_text(self.disable_args())} takes it back")
                 return
@@ -1850,7 +1961,7 @@ class Merge:
     def read_back(self, said: str) -> tuple[str, str, bool]:
         """One read of the PR after a failed merge call (the module's AMBIGUOUS FAILURE), ``said``
         leading every refusal: raise ``_AlreadyMerged`` for a landing, refuse an unread answer and a
-        closed PR, disarm a close-out's auto-merge, else its state line, head and whether it is armed."""
+        closed PR, disarm an ``undeferred`` merge's auto-merge, else its state line, head and whether it is armed."""
         repo, pr = self.repo, self.num
         confirm = f"(api repos/{repo}/pulls/{pr} --jq .merged)"
         answer = self._read_state()
@@ -1871,7 +1982,7 @@ class Merge:
             fail(3, f"{said} It may have LANDED: REST answered {answer.stdout!r} — confirm {confirm} before retrying.")
         if line == "merged=false state=closed":
             fail(1, f"{said} {repo}#{pr} is CLOSED without merging ({line}); no further call was sent.")
-        if armed == "true" and self.opts.require_green:
+        if armed == "true" and self.opts.undeferred:
             self.disarm(line)
         return line, head, armed == "true"
 
@@ -1972,7 +2083,7 @@ class Merge:
                 3, f"an earlier read found {repo}#{pr} merged but REST could not confirm the landing",
                 f"({line}). Re-read the PR before attempting another merge.",
             )
-        if self.opts.require_green:
+        if self.opts.undeferred:
             self.disarm(line)
         fail(
             1,
@@ -1987,7 +2098,7 @@ class Merge:
         return ["pr", "merge", self.num, "--repo", self.repo, "--disable-auto"]
 
     def disarm(self, line: str, *, refusal: cli.Exit | None = None) -> NoReturn:
-        """Take back a close-out's auto-merge. A gate that already refused owns the exit, unless the PR
+        """Take back the auto-merge of a merge that is never deferred (``Options.undeferred``). A gate that already refused owns the exit, unless the PR
         stays armed: the refusal's own advice (fix, re-run merge) is unsafe before the disable (#1925)."""
         repo, pr = self.repo, self.num
         args = self.disable_args()
@@ -2000,7 +2111,7 @@ class Merge:
             fail(
                 1,
                 f"{disabled} — the base defers",
-                "merges to its required checks or a merge queue, and a close-out merge is never",
+                f"merges to its required checks or a merge queue, and {self.opts.undeferred} is never",
                 "deferred. Merge it when the base allows a direct merge, or hand it to the maintainer",
                 "with the record on the PR.",
             )
@@ -2047,16 +2158,22 @@ class Merge:
     def read_build_config(self) -> BuildConfig | None:
         return read_config(self.session, self.repo, self.config.limits.contents_dir_cap)
 
-    def again(self) -> str:
-        """The command that runs this merge again: the words given, the PR's in full. ``shell_quote``, not
-        ``shlex.quote``, which keeps a newline: a multiline ``--body`` would break the refusal's one line."""
+    def again(self, *, evidence_base: str = "") -> str:
+        """The command that runs this merge again: the words given, the PR's in full, and ``evidence_base`` in
+        place of --evidence-base's commit. ``shell_quote``, not ``shlex.quote``, which keeps a newline: a
+        multiline ``--body`` would break the refusal's one line."""
         words = list(self.opts.words) or [""]
         words[self.opts.pr_at] = f"{self.repo}#{self.num}"
+        if evidence_base:
+            at = self.opts.evidence_at
+            words[at] = words[at].replace(self.opts.evidence_base, evidence_base)
         return "pr-review.sh merge " + " ".join(map(shell_quote, words))
 
     def build_and_call(self, judged_head: str, ceiling: Ceiling | None, turn: MergeLease | None = None) -> None:
         """The base's drift, the build it asks for and the merge call, under ``turn`` when the
         merge holds one, else under the config's own ``lease fleet`` from after the first build."""
+        if self.build_config is not None:  # only a build is worth a look before the last one
+            self.evidence_base_gate(last=False)
         drift = self.drift()
         # The would-be merge commit's build, where the repository asks for one (mergebuild.py,
         # ludics-lite#611): after the drift read it is decided on, before the merge call.
@@ -2086,12 +2203,13 @@ class Merge:
     def run(self) -> int:
         self.check_checkout()
         self.multi.warn(self.num)
-        if self.opts.require_green:
+        if self.opts.undeferred:
             self.refuse_merge_queue()
         policy = self.gate.advisory_policy()
         if policy != 0:
             return policy
         self.branch_tip_gate(last=False)
+        self.evidence_base_gate(last=False)
         if self.opts.wait_for > 0:
             if self.opts.checkout is None:
                 # The working directory as the build's clone (#944): -C was checked first of all.

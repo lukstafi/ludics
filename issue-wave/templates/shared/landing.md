@@ -130,6 +130,9 @@ to `@@MAIN@@`.
 
       ~/.claude/skills/ship-pr/scripts/pr-review.sh merge -C "@@WT@@" @@REPO@@#<pr> --wait
 
+  Its one addition, for a PR that owes a comparison against the newest base: `--evidence-base <the
+  full SHA of the base commit you compared against>`, which stops the merge once the base has moved
+  past that commit and prints what to do next.
   Set no `SHIP_PR_ADVISORY_CHECKS`. If it cannot get a verdict because the CI
   queue is deep, raise `SHIP_PR_CHECKS_WAIT` and keep waiting inside the turn. Do not use
   `--allow-no-verdict`, `--override` or `--over-checkpoint`, even on a user's grant relayed to you:

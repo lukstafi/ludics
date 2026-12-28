@@ -258,6 +258,29 @@ class RetryGates(unittest.TestCase):
         self.assertEqual(caught.exception.rc, 1)
         self.assertIn("`cmp` ended with a finding nobody has answered: run rog:/c (u2)", caught.exception.message)
 
+    def test_a_build_on_a_moved_base_is_refused_not_refreshed_under_an_evidence_base(self) -> None:
+        """#2288: the tip the build's own check read is the one judged, on every attempt and resend."""
+        build = self._build_verdict()
+        self.merge.opts.evidence_base = build.base_sha
+        moved = GhOk('{"ahead_by": 1, "behind_by": 0, "files": [], "commits": []}')
+        with (
+            mock.patch.object(self.merge.multi, "warn"), mock.patch.object(self.merge.series, "warn"),
+            mock.patch.object(merge_mod, "merge_threads_gate"), mock.patch.object(merge_mod, "read_comments", return_value=[]),
+            mock.patch.object(self.merge, "refuse_merge_queue"), mock.patch.object(self.merge, "evidence_gate"),
+            mock.patch.object(merge_mod.measurement, "read_records", return_value=[]),
+            mock.patch.object(self.merge, "measurement_gate"), mock.patch.object(self.merge, "run_gate"),
+            mock.patch.object(self.merge, "built_base_tip", side_effect=[build.base_sha, "c2" * 20, "c2" * 20]),
+            mock.patch.object(self.merge.session, "retry", return_value=moved) as read,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(self.merge.pre_merge_reads(build, None, resend=False), (True, None))
+            read.assert_not_called()
+            for resend in (False, True):
+                with self.assertRaises(cli.Exit) as caught:
+                    self.merge.pre_merge_reads(build, None, resend=resend)
+                self.assertEqual(caught.exception.rc, 1)
+                self.assertIn(f"main has moved 1 commit(s) past --evidence-base {build.base_sha}", caught.exception.message)
+
     def test_measurement_inputs_are_read_afresh_before_every_attempt_and_resend(self) -> None:
         """#1695: an unread registry merges (said once per reason); a record readable by the resend
         refuses it; --over-measurement posts once per set of holds."""
