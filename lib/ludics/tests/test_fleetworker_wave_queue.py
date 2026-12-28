@@ -1042,7 +1042,7 @@ class Queue(DriveCase):
             self.assertEqual([c[c.index("--legs") + 1] for c in self.launched() if c[1] == "prep"], ["rog"])
         with open(self.path, "w") as f:
             f.write("{")
-        self.assertEqual(list(wavedrive.legs_now(driver.wave)), ["gpu-box"], "a file that does not read is told elsewhere")
+        self.assertEqual(list(wavedrive.wave_now(driver.wave).legs), ["gpu-box"], "a file that does not read is told elsewhere")
 
     def test_a_box_whose_gpu_tokens_bind_its_slots_takes_only_the_tasks_that_name_it(self) -> None:
         """Such a box runs one ordinary CPU batch at a time (slot.py's THE GPU TOKENS), so a task that states no need of it is
@@ -2879,6 +2879,34 @@ class Queue(DriveCase):
             self.assertEqual([c[3] for c in self.launched() if c[1] == "prep"], ["r9", "t147", "t147b", "p1", "p2", "n50"])
             self.assertNotIn("its worker would be", out)
             self.assertNotIn("its id does not name", out)
+
+    def test_a_task_that_can_never_come_due_holds_no_name(self) -> None:
+        """A TAKEN NAME (ludics#2312): g1's prerequisite was dropped, so r9 is the one task of issue 9."""
+        self.state = "RUNNING"
+        self.queue({"task": "g1", "profile": "sol", "host": "far", "issue": "9", "after": ["t42"]},
+                   {"task": "r9", "profile": "sol", "host": "far", "issue": "9"}, capacity={"far": 9})
+        self.rows = [row("t42", state="dropped")]
+        with self.world():
+            out = self.once()[1]
+        self.assertIn("DRIVE ATTENTION g1 launch: the queued task cannot come due: t42", out)
+        self.assertNotIn("its worker would be", out)
+        self.assertEqual([c[3] for c in self.launched() if c[1] == "prep"], ["r9"])
+
+    def test_the_names_compared_have_the_wave_files_prefix_as_it_stands(self) -> None:
+        """A TAKEN NAME (ludics#2312): prep reads the file afresh, and an edited worker_prefix is no drift that holds a task."""
+        self.state = "RUNNING"
+        for made in ("logs", "msgs"):
+            os.makedirs(os.path.join(self.wavedir, made), exist_ok=True)
+        driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+        self.edit_wave(lambda data: data.update(worker_prefix="w2"))
+        self.queue({"task": "r9", "profile": "sol", "host": "far", "issue": "9"}, capacity={"far": 9})
+        with self.world():
+            self.rows = [row("t42", worker="w2-9", state="merged")]
+            self.assertIn("ATTENTION r9 launch: its worker would be w2-9, task t42's on the board", self.tick(driver))
+            self.assertEqual(self.launched(), [])
+            self.rows = [row("t42", worker="w1-9", state="merged")]
+            self.assertNotIn("its worker would be", self.tick(driver))
+            self.assertEqual([c[3] for c in self.launched() if c[1] == "prep"], ["r9"])
 
     def test_an_issue_the_tasks_id_does_not_name_is_told_once_and_launched(self) -> None:
         self.state = "RUNNING"

@@ -432,6 +432,20 @@ def assert_batch_wait(test: unittest.TestCase, brief: str) -> None:
                   f" take it, and the\nbatch is ended at {SHORT_BOUND} s.", brief)
 
 
+def assert_bound_slot(test: unittest.TestCase, prep: waveprep.Prep, brief: str) -> None:
+    """The slot form that binds a run to the standing reservation (ludics#2312) fits the form the kind's batches
+    take: ``--bg``, or the direct command of a run of its own."""
+    running = brief.split("## Running tests")[1].split("## Requests")[0]
+    asked = f'--request "{prep.standing_id(prep.host)}"'
+    test.assertEqual(running.count(asked), 1)
+    if prep.kind == "claude":
+        test.assertIn(f"add `{asked}` to the `--bg` form above, before its `--`", " ".join(running.split()))
+        return
+    bound = next(line for line in running.split("\n") if asked in line)
+    test.assertRegex(bound, r'bg-run\.sh start "\$D" -- \S+/fleet-worker\.sh execution slot --request ')
+    test.assertNotIn(">", bound.replace("<batch>", ""), "a redirected slot is no run's direct command")
+
+
 class ShippedTemplate(unittest.TestCase):
     """The shipped template renders for a minimal ludics wave file with this checkout's project
     part, for an issue task in each planning mode and for a --source task: no placeholder left."""
@@ -475,16 +489,7 @@ class ShippedTemplate(unittest.TestCase):
                             self.assertIn("the project's recorded test-run for that checkout or wrap the whole final"
                                           " verification batch in `bg-run.sh`", rules)
                             self.assertIn("For a local slot, use the `--request` form at the end of *Running tests*.", rules)
-                            # A kind's bound form fits the form its batches take: --bg, or a run of its own (ludics#2312).
-                            running = brief.split("## Running tests")[1].split("## Requests")[0]
-                            asked = f'--request "{prep.standing_id(prep.host)}"'
-                            self.assertEqual(running.count(asked), 1)
-                            if prep.kind == "claude":
-                                self.assertIn(f"add `{asked}` to the `--bg` form above, before its `--`", " ".join(running.split()))
-                            else:
-                                bound = next(line for line in running.split("\n") if asked in line)
-                                self.assertRegex(bound, r'bg-run\.sh start "\$D" -- \S+/fleet-worker\.sh execution slot --request ')
-                                self.assertNotIn(">", bound.replace("<batch>", ""), "a redirected slot is no run's direct command")
+                            assert_bound_slot(self, prep, brief)
                             requests = " ".join(brief.split("## Requests")[1].split("## Blocking rule")[0].split())
                             self.assertIn("A correctness witness that needs an idle box (a deadline that must fire, say) is a"
                                           " `measurement` too", requests)
@@ -590,6 +595,7 @@ class ShippedTemplate(unittest.TestCase):
             self.assertIn("## Paired planning (mode: paired+critique)", brief)
             self.assertIn("Antigravity's reactive wakeup", brief)
             assert_batch_wait(self, brief)
+            assert_bound_slot(self, prep, brief)
 
     def test_a_minimal_ludics_wave_renders_every_shipped_part(self) -> None:
         root = os.path.dirname(os.path.dirname(waveprep.TEMPLATES))
@@ -619,6 +625,7 @@ class ShippedTemplate(unittest.TestCase):
                     self.assertNotIn("@@", brief)
                     self.assertIn("## Project conventions (read before editing)", brief)
                     assert_batch_wait(self, brief)
+                    assert_bound_slot(self, prep, brief)
                     landing = " ".join(brief.split("## Landing: ship-pr", 1)[1].split("\n## ", 1)[0].split())
                     self.assertIn(f"`git push --force-with-lease={prep.branch}:<that SHA> origin {prep.branch}`", landing)
                     self.assertIn(f"Use this push only on your own branch `{prep.branch}`.", landing)

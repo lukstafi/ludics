@@ -595,7 +595,9 @@ tick once corrected. A softer sign holds nothing: an ``issue`` whose number is n
 with no ``stage``, is told once and launched. BOUNDARY: names alone, from this file and the board's rows
 of the tick, with no read of GitHub: one entry that gives a tracker's number as ``issue`` under an id
 that has the number in it is told by nothing. A native or triage entry is prepared by the coordinator,
-with flags the entry does not have, so it is neither held nor compared.
+with flags the entry does not have, so it is neither held nor compared. Nor is an entry one of whose own
+``after`` tasks ended without a merge: it can never come due, and its name is free. The names are built
+with the wave file's ``worker_prefix`` as the file stands, as prep builds them.
 A CLI entry whose task is already prepared (a prep manifest) with ``--plan-gate`` (waveprep.py's THE
 PLAN GATE) is final attention: no entry says it, so a stale re-prep would drop it, and it stays the
 coordinator's to launch, un-prepared or not. One prepared with other ``inputs``, ``evidence``,
@@ -1150,14 +1152,20 @@ def launch_attempt_id(wave_name: str, task: str, attempt: int) -> str:
     return candidate
 
 
-def legs_now(wave: Wave) -> Collection[str]:
-    """The boxes of the wave file's ``legs`` as the file stands; the loaded copy's when it does not read, which is
-    THE DRIVER'S CONFIG's to tell."""
+def wave_now(wave: Wave) -> Wave:
+    """The wave file as it stands, which is what prep reads; the loaded copy when it does not read, which is THE
+    DRIVER'S CONFIG's to tell."""
     try:
         with open(wave.path, encoding="utf-8") as f:
-            return parse_wave(wave.path, json.load(f)).legs
+            return parse_wave(wave.path, json.load(f))
     except (OSError, ValueError):
-        return wave.legs
+        return wave
+
+
+def ended_after(queued: Queued, rows: dict[str, dict[str, str]]) -> list[str]:
+    """The ``after`` tasks that ended without a merge: with one, the task can never come due (THE QUEUE, the header)."""
+    states = {dep: state_word(rows.get(dep, {}).get("state", "")) for dep in queued.after}
+    return sorted(dep for dep, word in states.items() if word in DONE_STATES and word not in LANDED)
 
 
 def issue_names(wave: Wave, ahead: list[Queued], rows: dict[str, dict[str, str]]) -> tuple[dict[str, str], dict[str, str]]:
@@ -1165,7 +1173,7 @@ def issue_names(wave: Wave, ahead: list[Queued], rows: dict[str, dict[str, str]]
     of each other one whose id does not name its issue, by task."""
     names: dict[str, tuple[str, str]] = {}  # each issue entry still to be prepared: its issue's number, its worker's name
     for q in ahead:
-        if q.native or q.unknown or q.triage or q.task in rows:
+        if q.native or q.unknown or q.triage or q.task in rows or ended_after(q, rows):
             continue
         try:
             number, issue_ref, _ = resolve_subject(wave, q.task, q.issue, q.source)
@@ -1224,7 +1232,7 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
         if not WORD.fullmatch(box) or not isinstance(n, int) or isinstance(n, bool) or n < 0:
             return f"{path}: capacity.{box} must be a whole number of workers, at least 0 (0 drains the box)"
         capacity[box] = n
-    known_legs = legs_now(wave)
+    known_legs = wave_now(wave).legs
     tasks: list[Queued] = []
     later: set[str] = set()  # the tasks an entry so far comes after: none of them may be queued from here on, or be the entry
     for entry in cast(list[Any], raw_tasks):
@@ -3185,7 +3193,7 @@ class Driver:
                     and not self.unplaced(capacity, [q], open_boxes, {})):
                 alternatives[q.task] = [b for b in self.boxes_of(q, open_boxes) if b != pending.get("agent_host")]
         self.tell_held(held)
-        taken, doubted = issue_names(self.wave, waiting, rows)
+        taken, doubted = issue_names(wave_now(self.wave), waiting, rows)
         self.tell_names({**taken, **doubted})
         self.tell_drained(capacity, [q for q in waiting if q.task not in taken], rows, open_boxes, alternatives)
         live = slots_held(doc)
@@ -3224,7 +3232,7 @@ class Driver:
             if queued.unknown or queued.task in taken:
                 continue  # A HELD ENTRY or A TAKEN NAME (the header): already told
             states = {dep: state_word(rows.get(dep, {}).get("state", "")) for dep in queued.after}
-            ended = sorted(dep for dep, word in states.items() if word in DONE_STATES and word not in LANDED)
+            ended = ended_after(queued, rows)
             if ended:
                 self.attention(slot, LAUNCH, "launch", f"the queued task cannot come due: {', '.join(ended)}, which it comes after, ended"
                                                        f" without a merge ({states[ended[0]]}); launch it by hand, or take it off the queue")
