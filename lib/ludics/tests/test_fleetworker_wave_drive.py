@@ -2180,7 +2180,7 @@ class DriveClaude(DriveCase):
             out = self.once()[1]
             self.assertEqual(self.calls[-1], ["unstick", "far", "w1-42", "--message", message])
             self.assertRegex(out, r"DRIVE ATTENTION t42 turn 1 .*decision=merge, .*the worker is not confirmed resumed \(unstick exit 1:.*"
-                                  rf"rm {re.escape(self.wavedir)}/interrupted -- still running: pids 4242\); resume it with {re.escape(message)}")
+                                  rf"\(still running: pids 4242\); .*: rm {re.escape(self.wavedir)}/interrupted\); resume it with {re.escape(message)}")
             self.assertEqual((self.once()[1], [c for c in self.calls if c[0] == "unstick"]), ("", []), "not sent again")
         self.assertEqual(self.tagged(), [(1, "results", "review", "reviewing"), (1, "results", "review", "attention")])
 

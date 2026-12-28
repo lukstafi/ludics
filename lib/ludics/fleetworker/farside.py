@@ -2161,7 +2161,8 @@ OWN_HOLDS = HOLDERS_READ + r"""own_holds() {
 # thing is no sign: a `bash <path>/bg-run.sh wait <dir>`, which writes nothing, and what is below it. The shell
 # that called it counts, since it goes on to its next command when the wait ends.
 # meta's `asked` is the `resumes` of the CLI last asked about, so the `rm` a refusal prints holds: the stream
-# still shows the turn open after it. An explicit stop records it too.
+# still shows the turn open after it. An explicit stop records it too, and a line `stop` in a crash's marker, whose
+# question is then the stop's. A question that came back clear is asked again if the resume then fails.
 # THE BOUNDARY, all of it resumed as before: a stream that does not show the turn open (no turn event, not
 # readable, no offset), a claude turn whose `result` came with background tasks still listed, a gemini turn, and
 # what the signs above do not see.
@@ -2173,7 +2174,7 @@ TURN_LOCK = r"""turn_mark() {
     exit 1
   }
   [ "$kind" != gemini ] || return 0
-  turn_note || {
+  { ! crash_marked || echo stop >> "$d/interrupted"; } && turn_note || {
     printf 'UNSTICK REFUSED %s/%s: cannot list its processes in %q; nothing was stopped\n' "$BOX" "$name" "$d/interrupted"
     exit 1
   }
@@ -2185,7 +2186,7 @@ marker_made() {
     sysopen(my $f, $ARGV[0], O_WRONLY | O_CREAT | O_EXCL) or exit 1' "$d/interrupted"
 }
 # Unwritten, it costs one more question after the `rm`, so it refuses nothing.
-turn_asked() { meta_set "$d" asked "$(meta_num "$d" resumes)" || :; }
+turn_asked() { meta_set "$d" asked "${1-$(meta_num "$d" resumes)}" || :; }
 # turn_open: THE CRASH's evidence, status 0 only when the stream shows it. A line that does not parse is no event.
 turn_open() {
   local off key=turn_offset; [ "$kind" != claude ] || key=proc_offset
@@ -2207,7 +2208,7 @@ turn_crash() {
   }
   turn_asked
 }
-crash_marked() { [ "$kill" != 1 ] && grep -qx crash "$d/interrupted" 2>/dev/null; }
+crash_marked() { grep -qx crash "$d/interrupted" 2>/dev/null && ! grep -qx stop "$d/interrupted"; }
 # turn_procs note <root pid>...: `<pid> <start token>` of those and all below them, for the marker.
 # turn_procs left <session> <kind> [crash]: the pids that carry either sign of that kind, less a claude WORKER'S
 # OWN RUNS, and less what THE CRASH passes over. Both fail unless every read answered: only a process that has
@@ -2361,7 +2362,8 @@ lock_holders() {
   [ -z "$pids" ] || ps -ww -o pid= -o args= -p "${pids// /,}" 2>/dev/null | while read -r p args; do printf 'pid %s (%s); ' "$p" "$(cut -c1-300 <<< "$args")"; done
 }
 turn_clear() {
-  local why names="" left tries=0 lock="$d/turn.lock" last=""
+  local why names="" left tries=0 lock="$d/turn.lock" pids="" marked=""
+  [ ! -e "$d/interrupted" ] || marked=1
   # A codex or claude turn holds no lock: its marker stands in for one, always free, once no process shows a sign.
   [ "$kind" = gemini ] || lock="$d/interrupted"
   while :; do
@@ -2375,7 +2377,10 @@ turn_clear() {
       if (!lstat($marker)) { exit 0 if $!{ENOENT}; refuse("$marker cannot be looked up: $!") }
       open(my $f, "<", $lock) or refuse("$lock cannot be opened: $!");
       flock($f, LOCK_EX | LOCK_NB) or refuse($!{EWOULDBLOCK} ? "held" : "$lock cannot be tested: $!");
-      unlink($marker) or refuse("nothing holds $lock, but $marker cannot be removed: $!")' "$d/interrupted" "$lock" 2>&1) && return 0; }
+      unlink($marker) or refuse("nothing holds $lock, but $marker cannot be removed: $!")' "$d/interrupted" "$lock" 2>&1) && {
+      [ -z "$marked" ] || [ "$kind" = gemini ] || turn_asked ""
+      return 0
+    }; }
     { [ "$why" = held ] || [ "$kind" != gemini ]; } && [ "$tries" -lt 20 ] || break
     tries=$((tries + 1)); sleep 0.5
   done
@@ -2384,10 +2389,10 @@ turn_clear() {
     [ "$kind" = gemini ] || names=${names:-pids $left}
     if crash_marked; then
       why="its CLI ended without finishing its turn, and something that turn started still runs: $names"
-      last=" -- still running: pids $left"   # last, in the 200 characters `wave drive` keeps of a refusal
+      pids=" (still running: pids $left)"   # again here, in the 200 characters at the end that `wave drive` keeps
     else why="its turn was interrupted, and something it started still runs: ${names:-its processes could not be listed, but they hold $lock}"; fi
   else why="whether an interrupted turn of its left something running cannot be told: ${why:-$lock cannot be tested}"; fi
-  echo "UNSTICK REFUSED $BOX/$name: $why -- a resume beside it gives the worktree two writers; nothing was resumed. Look, and stop what should stop (\`bg-run.sh stop <dir>\` for a \`bg-run.sh start <dir>\`), then \`unstick --message\`; to resume all the same, first run on $BOX: rm $(printf '%q' "$d/interrupted")$last"
+  echo "UNSTICK REFUSED $BOX/$name: $why -- a resume beside it gives the worktree two writers; nothing was resumed. Look, and stop what should stop (\`bg-run.sh stop <dir>\` for a \`bg-run.sh start <dir>\`), then \`unstick --message\`$pids; to resume all the same, first run on $BOX: rm $(printf '%q' "$d/interrupted")"
   exit 1
 }
 """

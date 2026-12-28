@@ -3557,7 +3557,7 @@ expect "a plain unstick of a turn left open refuses beside an orphaned CLI" 1 "t
 [ ! -e "$wx/interrupted" ] && ok "...and marks nothing" || ko "an orphan's refusal marked the record"
 kill "$orphan"; for _ in $(seq 1 50); do kill -0 "$orphan" 2>/dev/null || break; sleep 0.1; done
 expect "a plain unstick of a claude worker whose CLI was killed refuses beside its tool" 1 \
-  "^UNSTICK REFUSED testbox/wx: its CLI ended without finishing its turn, .* still runs: pid $wk_tool (.* still running: pids $wk_tool$" -- "$FW" unstick testbox wx --message "$TMP/msg.md"
+  "^UNSTICK REFUSED testbox/wx: its CLI ended without finishing its turn, .* still runs: pid $wk_tool (.* (still running: pids $wk_tool); .*: rm .*interrupted$" -- "$FW" unstick testbox wx --message "$TMP/msg.md"
 proc_alive "$wk_tool" && proc_alive "$wk_cmd" && [ -f "$wx/exit" ] && grep -q '^resumes=0$' "$wx/meta" && ok "...signalling nothing, the record as it was" || ko "the refusal changed something: $(cat "$wx/meta")"
 kill "$wk_tool"
 expect "...and resumes once the tool stops, the run still going" 0 "^RESUMED testbox/wx kind=claude " -- "$FW" unstick testbox wx --message "$TMP/msg.md"
@@ -3892,7 +3892,7 @@ kill -KILL "$(cat "$TMP/cx-cli.pid")"
 for _ in $(seq 1 150); do [ -f "$ISSUE_WAVE_STATE/workers/c4/exit" ] && break; sleep 0.2; done
 kill "$(cat "$TMP/cx-tool.pid")"; cx_left=$(cat "$TMP/cx-detached.pid")
 expect "a plain unstick of a codex worker whose CLI was killed refuses beside its tool" 1 \
-  "^UNSTICK REFUSED testbox/c4: its CLI ended without finishing its turn, .* still running: pids $cx_left$" -- "$FW" unstick testbox c4 --message "$TMP/msg.md"
+  "^UNSTICK REFUSED testbox/c4: its CLI ended without finishing its turn, .* (still running: pids $cx_left); .*: rm .*interrupted$" -- "$FW" unstick testbox c4 --message "$TMP/msg.md"
 kill "$cx_left"
 expect "...and resumes once it stops" 0 "^RESUMED testbox/c4 kind=codex " -- "$FW" unstick testbox c4 --message "$TMP/msg.md"
 within c4 "$FW" attach testbox c4 --interval 1 >/dev/null

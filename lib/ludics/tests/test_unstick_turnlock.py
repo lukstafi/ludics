@@ -99,6 +99,17 @@ class TurnLock(unittest.TestCase):
         self.addCleanup(proc.kill)
         return proc
 
+    def group(self, *argv: str, **env: str) -> subprocess.Popen[bytes]:
+        """A ``sleeper`` that leads a process group, for one whose children must end with it."""
+        def end() -> None:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+
+        proc = subprocess.Popen(argv, env={**os.environ, **env}, start_new_session=True)
+        self.addCleanup(end)
+        return proc
+
     def test_a_codex_tool_listed_before_the_stop_refuses_until_it_ends(self) -> None:
         # Below a CLI, with neither variable in its environment.
         cli = subprocess.Popen(["/bin/bash", "-c", "sleep 300 & echo $!; wait", self.dir], stdout=subprocess.PIPE, text=True)
@@ -279,7 +290,7 @@ class TurnLock(unittest.TestCase):
                 for _ in range(2):
                     rc, said = self.resumed(kind)
                     self.assertRegex(said, rf"^UNSTICK REFUSED far/state: its CLI ended without finishing its turn, and something that turn started still runs: pid {tool.pid} \(.*"
-                                           rf": rm {re.escape(self.marker)} -- still running: pids {tool.pid}\n$")
+                                           rf"\(still running: pids {tool.pid}\); .*: rm {re.escape(self.marker)}\n$")
                     self.assertEqual((rc, said.count("\n")), (1, 1))
                 tool.kill()
                 tool.wait()
@@ -333,6 +344,29 @@ class TurnLock(unittest.TestCase):
                     tool.kill()
                     tool.wait()
 
+    def test_a_question_that_came_back_clear_is_asked_again(self) -> None:
+        for kind, sign in self.SESSION.items():
+            for kill in (0, 1):
+                with self.subTest(kind=kind, kill=kill):  # the resume then failed, and the record stands as it was
+                    self.record(*self.OPEN[kind])
+                    self.assertEqual(self.resumed(kind, kill=kill), (0, ""))
+                    tool = self.sleeper(*self.NAP, **{sign: self.sid})
+                    self.assertEqual(self.resumed(kind)[0], 1)
+                    os.unlink(self.marker)
+                    tool.kill()
+                    tool.wait()
+
+    def test_a_stop_after_a_crash_asks_the_stops_question(self) -> None:
+        run = self.bg_run(*self.NAP)
+        self.record(*self.OPEN["codex"])
+        tool = self.sleeper(*self.NAP, CODEX_SESSION_ID=self.sid)
+        self.assertEqual(self.resumed("codex")[0], 1)
+        tool.kill()
+        tool.wait()
+        for kill in (1, 0):  # the plain retry after the refused stop too
+            rc, said = self.resumed("codex", kill=kill)
+            self.assertEqual((rc, "its turn was interrupted" in said, f"pid {self.pid_of(run, 'cpid')} (" in said), (1, True, True), said)
+
     def test_a_crashed_workers_run_and_wait_hold_nothing(self) -> None:
         run = self.bg_run(*self.NAP)
         command = self.pid_of(run, "cpid")
@@ -340,21 +374,21 @@ class TurnLock(unittest.TestCase):
         for kind, sign in self.SESSION.items():
             with self.subTest(kind=kind):
                 self.record(*self.OPEN[kind])
-                waiter = self.sleeper(*wait, **{sign: self.sid})
+                waiter = self.group(*wait, **{sign: self.sid})
                 time.sleep(1)  # past its start, into its own sleep
                 self.assertEqual(self.resumed(kind), (0, ""))
                 rc, said = self.stopped("codex", "turn_mark\nturn_clear\n")
                 self.assertEqual((rc, f"pid {command} (" in said), (1, True), f"a codex turn that was stopped, as before: {said}")
                 os.unlink(self.marker)
-                waiter.kill()
+                os.killpg(waiter.pid, signal.SIGKILL)  # its own sleep with it
                 waiter.wait()
                 # What called a wait goes on to its next command, so it counts, and so does a tool beside the run.
-                caller = self.sleeper(sys.executable, "-c", "import subprocess, sys; subprocess.call(sys.argv[1:])", *wait, **{sign: self.sid})
+                caller = self.group(sys.executable, "-c", "import subprocess, sys; subprocess.call(sys.argv[1:])", *wait, **{sign: self.sid})
                 self.record(*self.OPEN[kind])
                 rc, said = self.resumed(kind)
-                self.assertEqual((rc, said.endswith(f"still running: pids {caller.pid}\n")), (1, True), said)
+                self.assertEqual((rc, f"(still running: pids {caller.pid})" in said), (1, True), said)
                 os.unlink(self.marker)
-                caller.kill()
+                os.killpg(caller.pid, signal.SIGKILL)
                 caller.wait()
 
     def test_a_crash_marker_that_cannot_be_written_resumes_nothing(self) -> None:
