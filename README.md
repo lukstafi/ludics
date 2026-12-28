@@ -743,6 +743,8 @@ It also checks that `.github/ship-pr-merge-build` names every Ubuntu unit shard 
 `skill-scripts.yml` and no other job. Update both files when the shard count changes.
 `--modules` takes `ludics.tests.test_x` or the bare `test_x`, optionally with
 `.Class.test_method`, and exits 2 before loading anything on a module it does not find (#1733).
+Add `--jobs "$(scripts/py scripts/run-python-tests.py --print-jobs)"` to run each module in a process
+and under a watchdog of its own, side by side, with one report and exit status for all (#2279).
 `--foreign-env`, which CI's shards pass, runs the tests under the settings an execution leg
 forwards, each naming a box no fixture has, and under a `TMPDIR` that is a link, as on macOS
 (#2035): add it to `--modules` to reproduce a shard that is red only in CI.

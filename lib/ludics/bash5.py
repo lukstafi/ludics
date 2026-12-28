@@ -57,7 +57,7 @@ from ludics.prreview.core import GhOk, GhSession, load_config, pr_arg, shell_quo
 from ludics.prreview.shtext import tab_fields
 
 USAGE = "usage: scripts/py -m ludics.bash5 <pr>"
-UNIT_RUNNER = "scripts/run-python-tests.py"
+UNIT_RUNNER = owed.UNIT_RUNNER
 UNIT_CUTS = "scripts/python-test-cuts.txt"
 ALL_UNITS = "every unit module"
 INDEX, TOTAL = "${{ strategy.job-index }}", "${{ strategy.job-total }}"

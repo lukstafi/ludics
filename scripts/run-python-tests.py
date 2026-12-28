@@ -32,8 +32,19 @@ unittest run. A repeated --modules adds its names to the earlier ones. Whether t
 method exists is not checked: that takes the import, so a wrong one is an error inside the run.
 A repeated --shard is refused instead (exit 2, nothing loaded): one process is one shard under one
 watchdog.
-With --token (--all's children) the names are the list --all validated and froze, and are run as
-given, without reading lib/ again.
+With --token (the children of --all and of --jobs) the names are the list the parent validated and
+froze, and are run as given, without reading lib/ again.
+
+--modules with --jobs N (#2279) runs each module in a child process of its own, N at once, the longest
+first by MODULE_TIMINGS. So each has its own watchdog. Names of one module that follow each other stay
+together, as they share its fixtures in one process. A slot has room for --print-jobs children. The parent's report is that of one process: one run
+under one token, with one count of tests, every failure's traceback, the failing-test summary and exit
+status 0 or 1. Each child's whole output comes before it on stderr, under a header:
+  Python share <i>/<n>: <name>..., run <token>
+A child hands its outcomes over in a file in a fresh directory of the parent's (--outcomes, of a regular
+file the child creates; anything already there is an error). A child that leaves none, whose exit
+status is not the one they call for, or whose log is empty is one more failure, an ERROR that names it.
+So a child that dies or exits 0 before its tests end is red.
 
 Every run (--shard without --list, --all, --modules) refuses a temp directory inside a checkout (a
 .git entry in it or above it, links resolved), exit 2 with one line and nothing loaded (#2117):
@@ -112,6 +123,8 @@ from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
+from itertools import groupby
+import json
 import math
 import os
 from pathlib import Path
@@ -444,19 +457,23 @@ def record(line: str, stream: Any = None) -> None:
     print(f"\n{line}", file=stream or sys.stdout, flush=True)
 
 
-def run_modules(selected: list[str], token: str | None = None):
+def run_modules(selected: list[str], token: str | None = None, shares: unittest.TestSuite | None = None):
+    """Run the modules in this process, or the ``shares`` that run them, and report the run."""
     # The run's report is delimited for a reader of the log (the module docstring's summary):
     # the begin line precedes loading, so a failed import is inside, as an ERROR.
     mark = RUN_MARK.format(token or secrets.token_hex(8))
     record(f"{mark}begins", sys.stderr)
-    loader = unittest.TestLoader()
-    # Load every module before running any, just as loadTestsFromNames did before
-    # timing. Keep one outer suite/result so module/class fixtures and errors retain
-    # unittest's ordering and failure semantics (including failed imports).
-    loaded = loader.loadTestsFromNames(selected)
-    suite = unittest.TestSuite(
-        TimedModule(name, tests) for name, tests in zip(selected, loaded, strict=True)
-    )
+    if shares is None:
+        loader = unittest.TestLoader()
+        # Load every module before running any, just as loadTestsFromNames did before
+        # timing. Keep one outer suite/result so module/class fixtures and errors retain
+        # unittest's ordering and failure semantics (including failed imports).
+        loaded = loader.loadTestsFromNames(selected)
+        suite = unittest.TestSuite(
+            TimedModule(name, tests) for name, tests in zip(selected, loaded, strict=True)
+        )
+    else:
+        suite = shares
     result = unittest.TextTestRunner(verbosity=2, resultclass=_Outcomes).run(suite)
     # What the last fixtures printed lands inside the run, and a fresh line (after output with no
     # newline) starts the summary. The count is unittest's own: a failure noted otherwise than
@@ -625,7 +642,7 @@ def checkout_around(directory: str) -> Path | None:
     return next((d for d in (real, *real.parents) if os.path.lexists(d / ".git")), None)
 
 
-def _replay(log: BinaryIO, size: int, shard: str) -> None:
+def _replay(log: BinaryIO, size: int, child: str) -> None:
     # A descendant can still hold the descriptor after the watchdog kills
     # the child. Don't wait for EOF or, on POSIX, change a surviving writer's offset.
     offset = 0
@@ -637,9 +654,48 @@ def _replay(log: BinaryIO, size: int, shard: str) -> None:
             log.seek(offset)
             data = log.read(count)
         if not data:
-            raise OSError(f"short read of Python shard {shard} log")
+            raise OSError(f"short read of Python {child} log")
         sys.stderr.buffer.write(data)
         offset += len(data)
+
+
+def run_children(
+    argvs: list[list[str]],
+    jobs: int,
+    *,
+    script_path: Path | None = None,
+    runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
+    foreign: bool = False,
+) -> Iterator[tuple[str, int, BinaryIO, int]]:
+    """Run this script once with each argument list, ``jobs`` at once: each child's token, exit status,
+    log and the log's size at its exit, in the order given. The log is closed at the next one."""
+    script = Path(__file__).resolve() if script_path is None else script_path
+    base_cmd = [sys.executable, "-B", "-X", "utf8"]
+    if sys.version_info >= (3, 11):
+        base_cmd.append("-P")
+    base_cmd.append(str(script))
+    if foreign:
+        base_cmd.append("--foreign-env")
+
+    def run(index: int) -> tuple[str, int, int]:
+        token = secrets.token_hex(8)
+        log = logs[index]
+        try:
+            rc = runner([*base_cmd, "--token", token, *argvs[index]],
+                        stdout=log, stderr=subprocess.STDOUT, check=False).returncode
+        except OSError as error:
+            # Leave the run unclosed, as for a watchdog exit. Other children still run.
+            log.write(f"run-python-tests.py: cannot start child: {error.strerror}\n".encode())
+            rc = 1
+        return token, rc, os.fstat(log.fileno()).st_size
+
+    # map yields in the order given, so the first failure is independent of timing.
+    with ExitStack() as stack:
+        logs = [stack.enter_context(tempfile.TemporaryFile(buffering=0)) for _ in argvs]
+        pool = stack.enter_context(ThreadPoolExecutor(jobs))
+        for index, (token, rc, size) in enumerate(pool.map(run, range(len(argvs)))):
+            yield token, rc, logs[index], size
+            logs[index].close()
 
 
 def run_all_shards(
@@ -653,41 +709,18 @@ def run_all_shards(
     total = len(cuts) + 1
     # Validate and freeze every shard slice before spawning any child process.
     slices = [select(all_modules, cuts, f"{index}/{total}") for index in range(total)]
-    script = Path(__file__).resolve() if script_path is None else script_path
-    base_cmd = [sys.executable, "-B", "-X", "utf8"]
-    if sys.version_info >= (3, 11):
-        base_cmd.append("-P")
-    base_cmd.append(str(script))
-    if foreign:
-        base_cmd.append("--foreign-env")
     started = time.monotonic()
     failures: list[tuple[str, int]] = []
-
-    def run(index: int) -> tuple[str, int, int]:
-        token = secrets.token_hex(8)
-        log = logs[index]
-        try:
-            rc = runner([*base_cmd, "--token", token, "--modules", *slices[index]],
-                        stdout=log, stderr=subprocess.STDOUT, check=False).returncode
-        except OSError as error:
-            # Leave the run unclosed, as for a watchdog exit. Other shards still run.
-            log.write(f"run-python-tests.py: cannot start child: {error.strerror}\n".encode())
-            rc = 1
-        return token, rc, os.fstat(log.fileno()).st_size
-
-    # map yields in cut order, so the first failure is independent of timing.
-    with ExitStack() as stack:
-        logs = [stack.enter_context(tempfile.TemporaryFile(buffering=0)) for _ in slices]
-        pool = stack.enter_context(ThreadPoolExecutor(JOBS))
-        for index, (token, rc, size) in enumerate(pool.map(run, range(total))):
-            shard = f"{index}/{total}"
-            record(f"Python shard {shard}: {len(slices[index])} modules, run {token}")
-            _replay(logs[index], size, shard)
-            logs[index].close()
-            if rc != 0:
-                mapped = 128 - rc if rc < 0 else rc
-                failures.append((shard, mapped))
-                record(f"run-python-tests.py: shard {shard} failed (exit {rc}), run {token}", sys.stderr)
+    children = run_children([["--modules", *part] for part in slices], JOBS,
+                            script_path=script_path, runner=runner, foreign=foreign)
+    for index, (token, rc, log, size) in enumerate(children):
+        shard = f"{index}/{total}"
+        record(f"Python shard {shard}: {len(slices[index])} modules, run {token}")
+        _replay(log, size, f"shard {shard}")
+        if rc != 0:
+            mapped = 128 - rc if rc < 0 else rc
+            failures.append((shard, mapped))
+            record(f"run-python-tests.py: shard {shard} failed (exit {rc}), run {token}", sys.stderr)
     elapsed = time.monotonic() - started
     if failures:
         summary = ", ".join(f"{shard} (exit {rc})" for shard, rc in failures)
@@ -695,6 +728,82 @@ def run_all_shards(
         return failures[0][1]
     record(f"All {total} Python shards passed ({len(all_modules)} modules, {elapsed:.1f}s)")
     return 0
+
+
+# What a unittest result holds as pairs of a test and a text, and the outcomes a child hands over.
+PAIRS = ("failures", "errors", "skipped", "expectedFailures")
+
+
+def write_outcomes(result: _Outcomes, path: str) -> None:
+    said: dict[str, Any] = {name: [[result.getDescription(test), text] for test, text in getattr(result, name)]
+                            for name in PAIRS}
+    said |= {"testsRun": result.testsRun, "failing": result.failing,
+             "unexpectedSuccesses": [result.getDescription(test) for test in result.unexpectedSuccesses]}
+    with open(path, "x", encoding="utf-8") as file:
+        json.dump(said, file)
+
+
+class Described(str):
+    """A test of a child's, as its result described it."""
+
+    def shortDescription(self) -> None:
+        return None
+
+
+class Shares(unittest.TestSuite):
+    """The names, those of each part run by a child of this script, their outcomes added to the one result."""
+
+    def __init__(self, parts: list[list[str]], jobs: int, *, foreign: bool = False,
+                 runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run):
+        super().__init__()
+        self.parts = sorted(parts, key=lambda names: recorded_seconds(names[0]), reverse=True)
+        self.jobs = jobs
+        self.foreign = foreign
+        self.runner = runner
+
+    def run(self, result, debug=False):
+        with tempfile.TemporaryDirectory(prefix="ludics-tests-shares.") as directory:
+            paths = [os.path.join(directory, str(index)) for index in range(len(self.parts))]
+            argvs = [["--outcomes", path, "--modules", *names] for path, names in zip(paths, self.parts, strict=True)]
+            children = run_children(argvs, self.jobs, runner=self.runner, foreign=self.foreign)
+            for index, (token, rc, log, size) in enumerate(children):
+                names, share = " ".join(self.parts[index]), f"share {index + 1}/{len(self.parts)}"
+                record(f"Python {share}: {names}, run {token}")
+                _replay(log, size, share)
+                self._add(result, names, rc, size, paths[index])
+        return result
+
+    def _add(self, result: _Outcomes, names: str, rc: int, size: int, path: str) -> None:
+        try:
+            said = json.loads(Path(path).read_bytes())
+        except (OSError, ValueError):
+            said = None
+        if said is not None:
+            result.testsRun += said["testsRun"]
+            result.failing += said["failing"]
+            for kind in PAIRS:
+                getattr(result, kind).extend((Described(test), text) for test, text in said[kind])
+            result.unexpectedSuccesses.extend(map(Described, said["unexpectedSuccesses"]))
+            if size and rc == (1 if said["failing"] else 0):
+                return
+        why = f"its process ended with exit status {rc} " + ("before it reported" if said is None else "after its report")
+        why += "" if size else ", with an empty log"
+        result.failing.append(f"ERROR - {names} ({why})")
+        result.errors.append((Described(names), why + "\n"))
+
+
+def by_module(names: list[str], all_modules: list[str]) -> list[list[str]]:
+    """The resolved names, with those of one module that follow each other together."""
+    def module(name: str) -> str:
+        return next(module for module in all_modules if f"{name}.".startswith(f"{module}."))
+
+    return [list(part) for _, part in groupby(names, module)]
+
+
+def recorded_seconds(name: str) -> float:
+    """The seconds MODULE_TIMINGS gives the module of a resolved name."""
+    return next((seconds for module, seconds in MODULE_TIMINGS.items() if f"{name}.".startswith(f"{module}.")),
+                UNRECORDED_MODULE_SECONDS)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -712,7 +821,7 @@ def main(argv: list[str] | None = None) -> int:
         action="extend",
         nargs="+",
         metavar="MODULE",
-        help="run these test modules in this process: ludics.tests.test_x or test_x, optionally with .Class.test_method",
+        help="run these test modules, in this process without --jobs: ludics.tests.test_x or test_x, optionally with .Class.test_method",
     )
     mode.add_argument(
         "--check-headroom",
@@ -734,11 +843,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--token",
         help="with --modules, whose names are then run as given: the run's report token, 16 lowercase hex digits "
-        "(--all names each child's)",
+        "(--all and --jobs name each child's)",
     )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        metavar="N",
+        help="with --modules: run each module in a process of its own, N at once, and report them as one run",
+    )
+    parser.add_argument("--outcomes", metavar="FILE", help="with --token: where a child of --jobs writes its outcomes")
     args = parser.parse_args(argv)
     if args.token is not None and (args.modules is None or not re.fullmatch(r"[0-9a-f]{16}", args.token)):
         parser.error("--token takes 16 lowercase hex digits and requires --modules")
+    if args.jobs is not None and (args.modules is None or args.token is not None or args.jobs < 1):
+        parser.error("--jobs takes a number of 1 or more and requires --modules without --token")
+    if args.outcomes is not None and args.token is None:
+        parser.error("--outcomes requires --token")
     if args.shard is not None and len(args.shard) > 1:
         parser.error(
             f"--shard given {len(args.shard)} times: a run is one shard under one watchdog; --all runs every shard"
@@ -767,14 +887,22 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(__file__).resolve().parent.parent / "lib"
     if args.modules is not None:
         try:
-            selected = args.modules if args.token is not None else resolve_modules(args.modules, modules(root))
+            known = [] if args.token is not None else modules(root)
+            selected = args.modules if args.token is not None else resolve_modules(args.modules, known)
         except ValueError as error:
             parser.error(str(error))
         sys.path.insert(0, str(root))
-        # --all has filled the one its children, which carry a token, inherit.
+        if args.jobs is not None:
+            shares = Shares(by_module(selected, known), args.jobs, foreign=args.foreign_env)
+            with kept_bytecode(root):
+                return 0 if run_modules(selected, shares=shares).wasSuccessful() else 1
+        # The parent has filled the one its children, which carry a token, inherit.
         with kept_bytecode(root) if args.token is None else nullcontext(), \
                 foreign_env() if args.foreign_env else nullcontext():
-            return 0 if run_modules(selected, args.token).wasSuccessful() else 1
+            result = run_modules(selected, args.token)
+            if args.outcomes is not None:
+                write_outcomes(result, args.outcomes)
+            return 0 if result.wasSuccessful() else 1
 
     try:
         cuts = resolve_cuts()

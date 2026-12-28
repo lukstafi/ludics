@@ -336,7 +336,8 @@ A changed suite also selects each suite that sources it: every `test-pr-review-*
 `test-pr-review-lib.sh` (#2182). A note names the unit modules that import a changed module and that
 its line leaves out: add those that test it to the line.
 A `#` line is a note, every other line a command, and a line that ends in a backslash goes on in the
-next. The unit modules are one `run-python-tests.py --modules` command. The suites a Mac runs come
+next. The unit modules are one `run-python-tests.py --modules` command, with `--jobs` where the times in
+that script say that running them side by side saves enough (#2279). The suites a Mac runs come
 last, in `scripts/run-bash32.sh --jobs` commands that run them side by side (#217), after the
 launcher's own commands. Each command is made to fit a slot: a pair of shards of a whole launcher run, as many
 selected sections as fit by the times in `test-fleet-worker.sh`'s `--jobs` table (#2181), or as many
@@ -583,6 +584,7 @@ scripts/fleet-cut-report.py
 
 scripts/run-python-tests.py
     scripts/test-python-shards.py
+    lib/ludics/tests/test_owed.py
     lib/ludics/tests/test_prreview_mergebuild.py
 
 scripts/run-against-base.sh
