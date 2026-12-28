@@ -1289,20 +1289,58 @@ class Drive(DriveCase):
                     self.assertIn(f"(--from-run exit 1: {first.text}; --from-bg-run exit 1: {second.text})", out)
                     self.assertEqual("report that record's directory as run" in out, blamed)
 
+    def test_a_run_not_started_yet_is_no_wrong_directory(self) -> None:
+        """#2299: `bg-run.sh spawn` can answer before the pid is published; only a plain directory is blamed."""
+        self.message = 'EXECUTION_RESULT {"request_id":"r","run":"/runs/7","exit":0,"observed_sha":"' + A + '"}\n'
+        self.refuse("--from-run", execution.run_unfinished({"dir": "1", "missing": "exit", "part": "0"}, "/runs/7", "rog"))
+        with self.world():
+            for made, blamed in (("1", False), ("0", True)):
+                self.resumes += 1
+                facts = execution.bg_run_facts(bg_text(wait="4", said="STARTING", made=made))
+                assert facts is not None
+                verdict = execution.bg_run_verdict(facts, "/runs/7", "rog")
+                assert isinstance(verdict, execution.Refusal)
+                self.refuse("--from-bg-run", verdict)
+                out = self.once()[1]
+                self.assertIn("bg-run.sh wait: STARTING", out)
+                self.assertEqual("report that record's directory as run" in out, blamed, made)
+
+    def test_an_answer_with_no_verdict_is_not_quoted_as_a_refusal(self) -> None:
+        self.message = 'EXECUTION_RESULT {"request_id":"r","run":"/runs/7","exit":0,"observed_sha":"' + A + '"}\n'
+        self.out["execution conclude --from-run"] = '{"state": "concluded"}\n'
+        with self.world():
+            out = self.once()[1]
+        self.assertIn("(--from-run exit 0: its answer names no verdict)", out)
+        self.assertNotIn("report that record's directory as run", out)
+
     def test_a_refusal_is_one_bounded_line_of_the_readers_own(self) -> None:
         of = wavedrive.refusal_of
         self.assertEqual(of("FROM-RUN REFUSED: /r/head holds 'a\nb', no\n\n", "noise\n"), "FROM-RUN REFUSED: /r/head holds 'a b', no")
         self.assertEqual(of("", f"warned\nEXECUTION REFUSED: assignment already concluded\n{execution.NO_RECORD}\n"),
                          "EXECUTION REFUSED: assignment already concluded")
         self.assertEqual(of("\n", ""), "it said nothing")
-        long = of("x" * 5000, "")
-        self.assertEqual((len(long), long[-4:]), (wavedrive.REFUSAL_WIDTH, "x..."))
+        # The registry's reply cut off by a dropped connection, then what it means.
+        partial = json.dumps([{"request_id": f"r-{i}", "state": "launching"} for i in range(200)], indent=2)[:9000] + "\n"
+        lost = "EXECUTION UNREACHABLE rog: outcome unknown; reconcile before retrying dispatch"
+        self.assertEqual(of(partial + lost + "\n", ""), lost)
+        self.assertEqual(of(partial, f"noise\n{lost}\n"), lost)
+        # A long path stands before the reason in one refusal and after it in another.
+        where = "/s" + "/long" * 800
+        dirty = execution.from_run_refusal(run_record(dirty="1", launched=A), where, "rog", A)
+        assert dirty is not None
+        for text, reason in ((dirty.text, f"lists 1 uncommitted path(s) at launch: the run tested {A} plus those edits"),
+                             (f"FROM-BG-RUN UNREACHABLE rog: nothing concluded (no --box: {where} is looked for on rog and mac)",
+                              "FROM-BG-RUN UNREACHABLE rog: nothing concluded")):
+            cut = of(text, "")
+            self.assertEqual(len(cut), wavedrive.REFUSAL_WIDTH)
+            self.assertIn(reason, cut)
+            self.assertTrue(text.startswith(cut.partition(" ... ")[0]) and text.endswith(cut.partition(" ... ")[2]), cut)
         self.assertEqual(of("a\tb", ""), "a\\u0009b")
 
     def test_a_plain_result_directory_tells_the_coordinator_what_to_relay(self) -> None:
         self.message = 'EXECUTION_RESULT {"request_id":"wv-t42-rog-1","run":"/scratch/runs","exit":0,"observed_sha":"' + A + '"}\n'
         self.refuse("--from-run", execution.run_unfinished({"dir": "1", "missing": "exit", "part": "0"}, "/scratch/runs", "rog"))
-        plain = execution.bg_run_facts(bg_text(wait="4", said="STARTING"))
+        plain = execution.bg_run_facts(bg_text(wait="4", said="STARTING", made="0"))
         assert plain is not None
         verdict = execution.bg_run_verdict(plain, "/scratch/runs", "rog")
         assert isinstance(verdict, execution.Refusal)

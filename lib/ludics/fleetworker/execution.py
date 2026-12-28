@@ -135,18 +135,19 @@ no revision and no verdict, and its id is compared, never looked up.
 
 THE HOLD RECORD UNDER IT (ludics#2299). A bg-run.sh directory says nothing of the tree its command ran
 over, but an ``execution hold --record`` inside it does. ``--from-bg-run`` reads that record's
-``dirty`` and still concludes: the run is real, and only its commit is in doubt. One stderr line
-(``HOLD RECORD DIRTY ...``) and the last clause of the evidence it composes give the count. Read, a
-closed rule: each directory directly in the bg-run directory, no link, not hidden, its name without
+``dirty`` and still concludes. The last clause of the evidence it composes gives the count of
+uncommitted paths the hold found at launch, and nothing more: that the command started, and that the
+record's ``head`` is the reported revision, are not checked and not claimed. One stderr line (``HOLD
+RECORD DIRTY ...``) names the record too. Read, a closed rule: each directory directly in the bg-run directory, no link, not hidden, its name without
 control characters, in the shell's glob order, whose ``held``, ``dirty`` and ``head`` are regular
 files and no links; the first whose ``dirty`` lists a path is the one named. A record deeper, beside the
-directory or named only in the log is not looked for, nor is a ``head`` other than the reported
-revision. Where none is found or one cannot be read, nothing is said and nothing refused. A retry
+directory or named only in the log is not looked for. Where none is found or one cannot be read, nothing is said and nothing refused. A retry
 keeps the clause that landed, or its absence (THE RETRY RULE).
 
 NO RUN RECORD (ludics#2299). ``conclude`` refuses with ``NO_RECORD`` as a stderr line of its own when the
 path is no record of the form asked for: no directory there; for ``--from-run`` none of ``exit``,
-``wt``, ``cmd`` and ``held`` in it; for ``--from-bg-run`` wait's STARTING (no pid), or a hold's
+``wt``, ``cmd`` and ``held`` in it; for ``--from-bg-run`` wait's STARTING (no pid) in a directory
+``bg-run.sh new`` did not make (it leaves ``.made``; one it made is a run not started yet), or a hold's
 record itself (refused as one before its ``pid`` reads as a run that DIED, or its ``request``, ``-``
 for a bare hold, as another request's). A record of that form which is
 unfinished, malformed or no evidence for the revision never gets the line. The handoff driver reads
@@ -553,6 +554,7 @@ SENTINEL = "([A-Za-z0-9._-]+: )?exit: (0|[1-9][0-9]?|1[0-9][0-9]|2[0-4][0-9]|25[
 #             file of exactly one non-empty line and its newline; else `?`. Read on every verdict.
 #   hold      THE HOLD RECORD UNDER IT (header): `self` when the directory is itself a hold's record;
 #             `<count>:<name>` for the first one directly in it whose `dirty` lists a path; else empty.
+#   made      1 when `.made` is there, `bg-run.sh new`'s claim, left for the directory's life; else 0.
 #   said      LAST, the first line of wait's output (stdout and stderr together), as `head -n1`
 #             reads it: one line, its grammar ludics.bgrun's, read on the near side.
 FROM_BG_RUN_HEAD = r"""dir="$1"
@@ -600,7 +602,8 @@ else
     break
   done
 fi
-printf 'hold=%s\n' "$hold"
+made=0; [ -e "$dir/.made" ] && made=1
+printf 'hold=%s\nmade=%s\n' "$hold" "$made"
 printf 'said=%s\n' "$said"
 """
 
@@ -916,7 +919,7 @@ def conclude_from_run(cfg: Config, run_dir: str, request: str, box: str, sha: st
     )
 
 
-BG_RUN_KEYS = ("wait", "log", "sentinel", "refusal", "request", "hold")
+BG_RUN_KEYS = ("wait", "log", "sentinel", "refusal", "request", "hold", "made")
 
 
 def bg_run_facts(text: str) -> dict[str, str] | None:
@@ -935,7 +938,7 @@ def bg_run_facts(text: str) -> dict[str, str] | None:
         return None
     facts = {key: row[len(key) + 1 :] for key, row in zip(BG_RUN_KEYS, rows[1:])}
     sentinel = facts["sentinel"]
-    if not (re.fullmatch(r"0|[1-9][0-9]*", facts["wait"]) and facts["log"] in ("0", "1")
+    if not (re.fullmatch(r"0|[1-9][0-9]*", facts["wait"]) and facts["log"] in ("0", "1") and facts["made"] in ("0", "1")
             and (sentinel == "" or (facts["wait"] == "0" and facts["log"] == "1"
                                     and re.fullmatch(SENTINEL, sentinel) is not None))):  # fmt: skip
         return None
@@ -987,9 +990,8 @@ def dirty_hold(facts: dict[str, str]) -> tuple[str, str] | None:
     return (name, count) if found else None
 
 
-# The clause's text, as a retry finds it in the evidence that landed.
-DIRTY_HOLD_TAIL = " uncommitted path(s) at launch: the run tested its commit plus those edits"
-DIRTY_HOLD = re.compile(r"; its hold record .+? lists [0-9]+" + re.escape(DIRTY_HOLD_TAIL))
+# The clause, as a retry finds it in the evidence that landed: no text of the record's is in it.
+DIRTY_HOLD = re.compile(r"; a hold record in it lists [0-9]+ uncommitted path\(s\) at launch")
 
 
 def dirty_hold_clause(facts: dict[str, str], evidence: str, record: dict[str, Any] | None) -> str:
@@ -1000,7 +1002,7 @@ def dirty_hold_clause(facts: dict[str, str], evidence: str, record: dict[str, An
         kept = DIRTY_HOLD.match(cast(str, landed["evidence"]), len(evidence))
         return kept.group() if kept else ""
     found = dirty_hold(facts)
-    return f"; its hold record {shown(found[0])} lists {found[1]}{DIRTY_HOLD_TAIL}" if found else ""
+    return f"; a hold record in it lists {found[1]} uncommitted path(s) at launch" if found else ""
 
 
 def hold_record_refusal(facts: dict[str, str], run_dir: str) -> Refusal | None:
@@ -1031,7 +1033,7 @@ def bg_run_verdict(facts: dict[str, str], run_dir: str, box: str) -> bgrun.Verdi
         why = f"bg-run.sh wait: RUNNING -- {run_dir} has no rc and its task or command is alive; conclude once it finishes"
     elif verdict.word is bgrun.Word.STARTING:
         why = f"bg-run.sh wait: STARTING -- no task has published a pid in {run_dir} (never started, or not yet)"
-        no_record = True
+        no_record = facts["made"] == "0"
     elif verdict.word is bgrun.Word.DIED:
         # DIED is never a conclusion: bg-run.sh's header names a window where it is wrong (a wrapper
         # killed alone before its command published `cpid`), and no pause bounds how late the
@@ -1202,9 +1204,10 @@ def conclude_from_bg_run(
     elif len(boxes) > 1:
         evidence += f"; no --box: looked for on {' and '.join(boxes)}, found on {box} alone"
     clause = dirty_hold_clause(facts, evidence, record)
-    if clause:
-        aside(f"HOLD RECORD DIRTY {request}: {shown(run_dir)} on {box}{clause}; the evidence says so")
-        evidence += clause
+    evidence += clause
+    if clause and (found := dirty_hold(facts)):
+        aside(f"HOLD RECORD DIRTY {request}: {shown(f'{run_dir}/{found[0]}')} on {box} lists {found[1]} uncommitted path(s)"
+              " at launch; the conclusion's evidence gives the count")
     return Payload(
         compact(
             {

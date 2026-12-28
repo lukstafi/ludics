@@ -205,8 +205,11 @@ THE ANSWERS:
             safe). The worker is resumed with one ``EXECUTION_CONCLUDED <id> <verdict>`` line per
             result. A line that cannot be read or concluded is attention, and the worker waits.
             Where neither read concludes, the attention's ``why`` carries each one's exit status and
-            own refusal: its stdout's lines, else the last line of its stderr (the registry's), made
-            one line of at most ``REFUSAL_WIDTH`` characters. It advises on which directory to
+            own refusal: from the first line that opens with a refusal's heading (``REFUSAL``) to the
+            end, on stdout, else on stderr (the registry's), and where neither has one the last line
+            said; so a registry's cut-off reply before it is not the reason. It is made one line of at most
+            ``REFUSAL_WIDTH`` characters, cut in the middle: a long path precedes some reasons and
+            follows others. It advises on which directory to
             report only when both say the path is no record of theirs (execution.py's NO RUN
             RECORD); any other refusal is of the record, not the path (ludics#2299).
             One shape is read otherwise: an integer ``exit`` 4 with ``observed_sha`` absent or null
@@ -913,16 +916,17 @@ sleep: Callable[[float], None] = time.sleep  # the tests' seam, as waveloop's
 now: Callable[[], float] = time.time
 
 
-REFUSAL_WIDTH = 500  # a refusal with two long paths and two full commit IDs, whole
+REFUSAL = re.compile(r"[A-Z][A-Z-]* (REFUSED|UNREACHABLE|UNRESOLVED)\b")  # as every reader's refusal opens
+REFUSAL_WIDTH, REFUSAL_HEAD = 500, 200  # characters: the whole, and what stands before a cut
 
 
 def refusal_of(out: str, err: str) -> str:
     """What a refused ``conclude`` said, as an attention line carries it (the header's ``result``)."""
-    lines = [line for line in out.splitlines() if line.strip()]
-    if not lines:
-        lines = [line for line in err.splitlines() if line.strip() and line != NO_RECORD][-1:]
-    text = one_line(" ".join(lines)) or "it said nothing"
-    return text if len(text) <= REFUSAL_WIDTH else text[:REFUSAL_WIDTH - 3] + "..."
+    streams = [[line for line in text.splitlines() if line.strip() and line != NO_RECORD] for text in (out, err)]
+    found = [lines[at:] for lines in streams for at, line in enumerate(lines) if REFUSAL.match(line)]
+    text = one_line(" ".join(found[0] if found else (streams[0] or streams[1])[-1:])) or "it said nothing"
+    cut = " ... "
+    return text if len(text) <= REFUSAL_WIDTH else text[:REFUSAL_HEAD] + cut + text[REFUSAL_HEAD + len(cut) - REFUSAL_WIDTH:]
 
 
 def execute(argv: Sequence[str], timeout: float | None = None) -> tuple[int, str, str]:
@@ -2428,7 +2432,8 @@ class Driver:
                     except ValueError:
                         record = None
                     verdict = str(cast(dict[str, Any], record).get("verdict", "")) if isinstance(record, dict) else ""
-                refusals.append(f"{form} exit {done.rc}: {refusal_of(done.out, self.err)}")
+                refusals.append(f"{form} exit {done.rc}: "
+                                + (refusal_of(done.out, self.err) if done.rc else "its answer names no verdict"))
                 no_record = no_record and NO_RECORD in self.err.splitlines()
                 if done.rc == 0:
                     break

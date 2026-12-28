@@ -5063,10 +5063,10 @@ expect "a hold's record over an uncommitted path is refused for it" 1 "FROM-RUN 
 expect "...and is no bg-run.sh directory, never a run that DIED" 1 "'$outer/confirmation' is an .execution hold --record. record, not a bg-run.sh directory" -- \
   "${FWX[@]}" execution conclude --from-bg-run "$outer/confirmation" --request run-hold-in --sha "$hran"
 expect "...while the bg-run.sh directory around it concludes, naming the record's dirty tree on stderr" 0 \
-  "^HOLD RECORD DIRTY run-hold-in: '$outer' on testbox; its hold record confirmation lists 1 uncommitted path" -- \
+  "^HOLD RECORD DIRTY run-hold-in: '$outer/confirmation' on testbox lists 1 uncommitted path" -- \
   "${FWX[@]}" execution conclude --from-bg-run "$outer" --request run-hold-in --sha "$hran"
 "${FWX[@]}" execution conclude --from-bg-run "$outer" --request run-hold-in --sha "$hran" 2>/dev/null |
-  jq -se 'length == 1 and .[0].verdict == "pass" and (.[0].history[-1].data.evidence | contains("; its hold record confirmation lists 1 uncommitted path(s) at launch"))' >/dev/null &&
+  jq -se 'length == 1 and .[0].verdict == "pass" and (.[0].history[-1].data.evidence | contains("; a hold record in it lists 1 uncommitted path(s) at launch"))' >/dev/null &&
   ok "...and in the evidence, stdout one JSON object" || ko "the conclusion's stdout is not one JSON object with the clause"
 expect "a record directory a hold already claimed is refused, nothing started" 2 "is not empty" -- held h-pass -- false
 expect "a record inside the hold's checkout is refused, nothing started" 2 "inside the work tree" -- \

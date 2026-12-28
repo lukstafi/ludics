@@ -203,7 +203,7 @@ def run_record(**over: str) -> dict[str, str]:
 
 def bg_text(**over: str) -> str:
     """FROM_BG_RUN's output for a run whose command returned 0, ``over`` replacing facts."""
-    base = {"wait": "0", "log": "1", "sentinel": "", "refusal": "", "request": "", "hold": "", "said": "rc=0"}
+    base = {"wait": "0", "log": "1", "sentinel": "", "refusal": "", "request": "", "hold": "", "made": "1", "said": "rc=0"}
     base.update(over)
     return "dir=1\n" + "\n".join(f"{k}={v}" for k, v in base.items())
 
@@ -236,7 +236,7 @@ class FromBgRunFacts(unittest.TestCase):
     def test_the_facts_read_key_by_key(self) -> None:
         facts = execution.bg_run_facts(bg_text(sentinel="tests: exit: 3", said="rc=3 (finished earlier, at T)"))
         self.assertEqual(facts, {"dir": "1", "wait": "0", "log": "1", "sentinel": "tests: exit: 3", "refusal": "",
-                                 "request": "", "hold": "", "said": "rc=3 (finished earlier, at T)"})
+                                 "request": "", "hold": "", "made": "1", "said": "rc=3 (finished earlier, at T)"})
         self.assertEqual(execution.bg_run_facts("dir=0"), {"dir": "0"})
         self.assertEqual(execution.bg_run_facts("dir=1\nscratch=0"), {"dir": "1", "scratch": "0"})
         # said is last and whole: what follows its `=` is the line, a `said=` inside it included.
@@ -253,7 +253,7 @@ class FromBgRunFacts(unittest.TestCase):
         for over in ({"wait": "x"}, {"wait": "03"}, {"wait": ""}, {"log": "2"}, {"sentinel": "exit: 256"},
                      {"sentinel": "exit: 01"}, {"sentinel": "a b: exit: 1"}, {"sentinel": "exit: 1 tail"},
                      {"wait": "7", "sentinel": "exit: 0"}, {"log": "0", "sentinel": "exit: 0"},
-                     {"request": ":"}, {"request": "req-1"}, {"request": "!!"}, {"request": "none"}):
+                     {"request": ":"}, {"request": "req-1"}, {"request": "!!"}, {"request": "none"}, {"made": ""}, {"made": "2"}):
             self.assertIsNone(execution.bg_run_facts(bg_text(**over)), over)
         # #1063: THE RUN'S REQUEST's four readings are its whole vocabulary.
         for value in ("", "!", "?", ":req-1", ":!"):
@@ -314,7 +314,7 @@ class FromBgRunHoldRecord(unittest.TestCase):
     """#2299, THE HOLD RECORD UNDER IT: a dirty tree the hold's record lists is named in the evidence
     and on stderr, and the conclusion stands."""
 
-    CLAUSE = "; its hold record confirmation lists 1 uncommitted path(s) at launch: the run tested its commit plus those edits"
+    CLAUSE = "; a hold record in it lists 1 uncommitted path(s) at launch"
 
     def test_a_dirty_hold_record_is_named_and_the_run_still_concludes(self) -> None:
         for over, verdict in (({}, "pass"), ({"said": "rc=1"}, "fail"), ({"wait": "7", "said": "STOPPED"}, "cancelled"),
@@ -323,7 +323,8 @@ class FromBgRunHoldRecord(unittest.TestCase):
                 noted, plain = bg_payload(bg_text(hold="1:confirmation", **over)), bg_payload(bg_text(**over))
             self.assertEqual(noted, plain | {"evidence": plain["evidence"] + self.CLAUSE}, over)
             self.assertEqual((noted["verdict"], out.getvalue()), (verdict, ""))
-            self.assertEqual(err.getvalue(), f"HOLD RECORD DIRTY req-1: /runs/run-3 on testbox{self.CLAUSE}; the evidence says so\n")
+            self.assertEqual(err.getvalue(), "HOLD RECORD DIRTY req-1: /runs/run-3/confirmation on testbox lists 1 uncommitted"
+                                             " path(s) at launch; the conclusion's evidence gives the count\n")
 
     def test_a_reading_that_names_none_or_is_malformed_says_nothing(self) -> None:
         for hold in ("", "self", "0:x", "1:", "x:y", "1"):
@@ -346,9 +347,16 @@ class FromBgRunHoldRecord(unittest.TestCase):
             self.assertEqual(execution.dirty_hold_clause(facts, "green", record("green; GPU co-tenants on rog (x)")), "")
             self.assertEqual(execution.dirty_hold_clause(facts, "green", record(f"green{self.CLAUSE}; GPU co-tenants on rog (x)")), self.CLAUSE)
         self.assertEqual(execution.dirty_hold_clause(now, "green", {"state": "launching", "history": []}), self.CLAUSE)
+        # A record's name is any text, the clause's own included: a retry still composes what landed.
+        named = execution.bg_run_facts(bg_text(hold=f"2:x{self.CLAUSE} y"))
+        assert named is not None
+        landed = execution.dirty_hold_clause(named, "green", None)
+        self.assertEqual(landed, self.CLAUSE.replace("1", "2"))
+        self.assertEqual(execution.dirty_hold_clause(named, "green", record(f"green{landed}; GPU co-tenants on rog (x)")), landed)
 
     def test_only_a_path_that_is_no_record_of_the_form_says_so(self) -> None:
-        for out, want in (("dir=0", True), (bg_text(wait="4", said="STARTING"), True), (bg_text(wait="5", said="DIED", hold="self", request=":-"), True),
+        for out, want in (("dir=0", True), (bg_text(wait="4", said="STARTING", made="0"), True),
+                          (bg_text(wait="4", said="STARTING"), False), (bg_text(wait="5", said="DIED", hold="self", request=":-"), True),
                           (bg_text(wait="5", said="DIED"), False), (bg_text(wait="3", said="RUNNING"), False),
                           ("dir=1\nscratch=0", False), (bg_text(log="0"), False), (bg_text(request="!"), False)):
             done = bg_conclude(out)
@@ -924,6 +932,15 @@ class FromBgRunFarSide(unittest.TestCase):
                             ({"rc": "x\n", "log": ""}, "FROM-BG-RUN REFUSED: bg-run.sh wait exit 0: rc=x")):
             self.assertIn(want, bg_refusal(self.far(**files)), files)
         self.assertEqual(self.far_at("/nonexistent/ludics-from-bg-run"), "dir=0\n")
+        # #2299: a directory `bg-run.sh new` made and no start has claimed yet is a run's; a plain one is not.
+        parent = os.path.realpath(tempfile.mkdtemp(prefix="ludics-from-bg-run."))
+        self.addCleanup(shutil.rmtree, parent)
+        made = subprocess.run(["bash", self.BG_RUN, "new", parent], capture_output=True, text=True, check=True).stdout.strip()
+        for path, no_record in ((made, False), (parent, True)):
+            waiting = bg_conclude(self.far_at(path))
+            assert isinstance(waiting, Refusal), waiting
+            self.assertIn("bg-run.sh wait: STARTING", waiting.text)
+            self.assertEqual(waiting.no_record, no_record, path)
 
     def test_the_hold_record_directly_under_it(self) -> None:
         """#2299: the closed rule of THE HOLD RECORD UNDER IT, over real directories."""
