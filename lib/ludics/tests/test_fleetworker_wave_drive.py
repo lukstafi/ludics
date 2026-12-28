@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -15,7 +16,7 @@ import unittest
 from typing import Any
 from unittest import mock
 
-from ludics.fleetworker import assign, execution, gate, tally, wave, wavedrive, wavelaunch, wavereview
+from ludics.fleetworker import assign, execution, farside, gate, tally, wave, wavedrive, wavelaunch, wavereview
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.transport import Done
 from ludics.peerplan import plan
@@ -2156,6 +2157,32 @@ class DriveClaude(DriveCase):
             self.statuses = [self.status_line(), self.status_line(), self.status_line(results=4)]
             self.assertEqual((self.once()[1], self.calls), ("", [self.LAST, self.SINCE]))
             self.assertIn("DRIVE t42 turn 3: request answered", self.once()[1])
+
+    def test_a_crashed_worker_whose_tool_still_runs_is_handed_up_once(self) -> None:
+        """ludics#2185: the CLI died in a turn it began itself while its review ran, and the far side refuses the answer."""
+        with open(f"{self.wavedir}/interrupted", "w") as f:
+            f.write("crash\n")
+        refusal = subprocess.run(  # the far side's own line, a tool's long command in it
+            ["/bin/bash", "-s"], text=True, capture_output=True, check=False, input=f"STATE=/none BOX=far name=w1-42 kind=claude kill=0 TMUX_SOCKET=x"
+            f" FEEDER_WAIT=1 d={shlex.quote(self.wavedir)}\n{farside.HELPERS}{farside.TURN_LOCK}sleep() {{ :; }}\nturn_left() {{ echo 4242; }}\n"
+            f"lock_holders() {{ echo 'pid 4242 ({'x' * 300}); '; }}\nturn_clear\n")
+        self.assertEqual((refusal.returncode, refusal.stdout.count("\n")), (1, 1), refusal.stderr)
+        self.message = f"REVIEW_REQUEST 7 {A}\n"
+        with self.world():
+            self.assertIn("DRIVE t42 turn 1: review reviewing", self.once()[1])
+            self.state = "EXITED(137)"
+            message = f"{self.wavedir}/reviews/7-at-open-{A[:12]}.message.md"
+            os.makedirs(self.runs, exist_ok=True)
+            with open(os.path.join(self.runs, "log"), "w") as f:
+                f.write(f"WAVE REVIEW t42: o/staging#7 at-open at {A[:8]}: verdict=x blocking=0 suggestions=0 decision=merge"
+                        f" comment=https://x/1 message={message}\n")
+            self.rc["unstick"], self.out["unstick"] = 1, refusal.stdout
+            out = self.once()[1]
+            self.assertEqual(self.calls[-1], ["unstick", "far", "w1-42", "--message", message])
+            self.assertRegex(out, r"DRIVE ATTENTION t42 turn 1 .*decision=merge, .*the worker is not confirmed resumed \(unstick exit 1:.*"
+                                  rf"rm {re.escape(self.wavedir)}/interrupted -- still running: pids 4242\); resume it with {re.escape(message)}")
+            self.assertEqual((self.once()[1], [c for c in self.calls if c[0] == "unstick"]), ("", []), "not sent again")
+        self.assertEqual(self.tagged(), [(1, "results", "review", "reviewing"), (1, "results", "review", "attention")])
 
     def test_a_restarted_driver_answers_nothing_twice(self) -> None:
         real = wavedrive.append_line

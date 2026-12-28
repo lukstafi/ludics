@@ -2152,24 +2152,66 @@ OWN_HOLDS = HOLDERS_READ + r"""own_holds() {
 # `bg-run.sh start <dir> --` and <dir>/pid names it, start token included. A run that this scan is itself below
 # is its caller's. Whatever is not so known counts: a command whose wrapper was killed alone, what a run
 # detached from itself, and a run whose <dir> itself holds ` -- `.
+#
+# THE CRASH (ludics#2185), for a plain resume of a claude or codex worker whose CLI is gone, and only when its
+# stream shows the turn open (turn_open): the last turn event of that CLI is no end of a turn. A codex CLI ends
+# with every turn, so asking every ended CLI would hold an ordinary answer behind whatever a worker left running
+# on purpose. turn_crash writes the marker then, with a line `crash`, and turn_clear asks the environment's sign
+# (nothing listed the tree before the CLI died). Beside THE WORKER'S OWN RUN, here a codex worker's too, one more
+# thing is no sign: a `bash <path>/bg-run.sh wait <dir>`, which writes nothing, and what is below it. The shell
+# that called it counts, since it goes on to its next command when the wait ends.
+# meta's `asked` is the `resumes` of the CLI last asked about, so the `rm` a refusal prints holds: the stream
+# still shows the turn open after it. An explicit stop records it too.
+# THE BOUNDARY, all of it resumed as before: a stream that does not show the turn open (no turn event, not
+# readable, no offset), a claude turn whose `result` came with background tasks still listed, a gemini turn, and
+# what the signs above do not see.
 TURN_LOCK = r"""turn_mark() {
   # --interrupt sets kill too. Even if the CLI has just exited, its children can still run.
   [ "$kill" = 1 ] || return 0
-  perl -MFcntl=:DEFAULT -e '
-    exit 0 if lstat($ARGV[0]) && -f _;
-    sysopen(my $f, $ARGV[0], O_WRONLY | O_CREAT | O_EXCL) or exit 1' "$d/interrupted" || {
+  marker_made || {
     printf 'UNSTICK REFUSED %s/%s: cannot write %q; nothing was stopped\n' "$BOX" "$name" "$d/interrupted"
     exit 1
   }
-  [ "$kind" = gemini ] || turn_note || {
+  [ "$kind" != gemini ] || return 0
+  turn_note || {
     printf 'UNSTICK REFUSED %s/%s: cannot list its processes in %q; nothing was stopped\n' "$BOX" "$name" "$d/interrupted"
     exit 1
   }
+  turn_asked
 }
+marker_made() {
+  perl -MFcntl=:DEFAULT -e '
+    exit 0 if lstat($ARGV[0]) && -f _;
+    sysopen(my $f, $ARGV[0], O_WRONLY | O_CREAT | O_EXCL) or exit 1' "$d/interrupted"
+}
+# Unwritten, it costs one more question after the `rm`, so it refuses nothing.
+turn_asked() { meta_set "$d" asked "$(meta_num "$d" resumes)" || :; }
+# turn_open: THE CRASH's evidence, status 0 only when the stream shows it. A line that does not parse is no event.
+turn_open() {
+  local off key=turn_offset; [ "$kind" != claude ] || key=proc_offset
+  off=$(meta_get "$d" "$key"); case "$off" in ''|*[!0-9]*) return 1 ;; esac
+  case "$kind" in
+    claude) case "$(turn_state "$name")" in "working "*) return 0 ;; esac ;;
+    codex) [ "$(tail -n +"$((off + 1))" "$d/stream.jsonl" 2>/dev/null | jq -Rrn 'reduce (inputs | fromjson? | objects | .type
+      | select(. == "turn.started" or . == "turn.completed" or . == "turn.failed")) as $t (""; $t)' 2>/dev/null)" = turn.started ] && return 0 ;;
+  esac
+  return 1
+}
+# turn_crash: called once no CLI of the worker runs. A marker already there keeps its own question.
+turn_crash() {
+  [ "$kill" != 1 ] && [ ! -e "$d/interrupted" ] && [ ! -L "$d/interrupted" ] || return 0
+  [ "$(meta_get "$d" asked)" != "$(meta_num "$d" resumes)" ] && turn_open || return 0
+  marker_made && echo crash >> "$d/interrupted" || {
+    printf 'UNSTICK REFUSED %s/%s: cannot write %q; nothing was resumed\n' "$BOX" "$name" "$d/interrupted"
+    exit 1
+  }
+  turn_asked
+}
+crash_marked() { [ "$kill" != 1 ] && grep -qx crash "$d/interrupted" 2>/dev/null; }
 # turn_procs note <root pid>...: `<pid> <start token>` of those and all below them, for the marker.
-# turn_procs left <session> <kind>: the pids that carry either sign of that kind, less a claude WORKER'S OWN
-# RUNS. Both fail unless every read answered: only a process that has departed is passed over, and one whose
-# environment is not ours to read.
+# turn_procs left <session> <kind> [crash]: the pids that carry either sign of that kind, less a claude WORKER'S
+# OWN RUNS, and less what THE CRASH passes over. Both fail unless every read answered: only a process that has
+# departed is passed over, and one whose environment is not ours to read.
 # One read of the table gives each process's parent, state and start together. One that has ended and
 # waits to be reaped keeps its start, and is no longer running. macOS joins arguments and environment in
 # `ps -E`, so there the kernel's own block is read, whose strings end in NUL (sysctl KERN_PROCARGS2: argc,
@@ -2219,7 +2261,7 @@ turn_procs() {
       close(STDOUT) or exit 1;
       exit 0;
     }
-    my ($session, $kind) = @args;
+    my ($session, $kind, $crash) = @args;
     my %sign = map { ("$_=$session", 1) } $kind eq "claude" ? qw(CLAUDE_CODE_SESSION_ID) : qw(CODEX_SESSION_ID CODEX_THREAD_ID);
     my $listed = slurp($marker);
     defined $listed or exit 1;
@@ -2264,12 +2306,13 @@ turn_procs() {
       return $run{$p} if defined $run{$p};
       my ($args, $pid, $at) = ("", "", "");
       if (open(my $ps, "-|", "ps", "-ww", "-o", "args=", "-p", $p)) { local $/; $args = <$ps> // ""; close($ps) }
+      return $run{$p} = 1 if $crash && $args =~ m{^(?:\S*/)?bash \S*/bg-run\.sh wait /};
       if ($args =~ m{bg-run\.sh start (/.*?) -- }s && -f "$1/pid" && open(my $f, "<", "$1/pid")) { ($pid, $at) = map { $_ // "" } scalar <$f>, scalar <$f> }
       chomp($pid, $at);
       (my $ours = $start{$p}) =~ tr/ //d;   # bg-run.sh records an lstart without its blanks
       return $run{$p} = $pid eq $p && $at eq $ours ? 1 : 0;
     }
-    for my $p ($kind eq "claude" ? keys %left : ()) {
+    for my $p ($kind eq "claude" || $crash ? keys %left : ()) {
       my %seen;
       for (my $q = $p; exists $start{$q} && !$seen{$q}++; $q = $parent{$q}) { if (is_run($q)) { delete $left{$p}; last } }
     }
@@ -2285,10 +2328,11 @@ turn_note() {
 # turn_left: the pids that carry either sign, none without a marker; nonzero when that cannot be told. None
 # only when a second scan finds none too: a tool can hand over to a child that the first one's table lacks.
 turn_left() {
-  local left
+  local left crash=""
   [ -e "$d/interrupted" ] || return 0
-  left=$(turn_procs left "$sid" "$kind") || return 1
-  [ -n "$left" ] || left=$(turn_procs left "$sid" "$kind") || return 1
+  ! crash_marked || crash=crash
+  left=$(turn_procs left "$sid" "$kind" $crash) || return 1
+  [ -n "$left" ] || left=$(turn_procs left "$sid" "$kind" $crash) || return 1
   printf '%s' "$left"
 }
 lock_pids() {
@@ -2317,7 +2361,7 @@ lock_holders() {
   [ -z "$pids" ] || ps -ww -o pid= -o args= -p "${pids// /,}" 2>/dev/null | while read -r p args; do printf 'pid %s (%s); ' "$p" "$(cut -c1-300 <<< "$args")"; done
 }
 turn_clear() {
-  local why names="" left tries=0 lock="$d/turn.lock"
+  local why names="" left tries=0 lock="$d/turn.lock" last=""
   # A codex or claude turn holds no lock: its marker stands in for one, always free, once no process shows a sign.
   [ "$kind" = gemini ] || lock="$d/interrupted"
   while :; do
@@ -2338,9 +2382,12 @@ turn_clear() {
   if [ "$why" = held ]; then
     left=$names; names=$(lock_holders "$left"); names=${names%; }
     [ "$kind" = gemini ] || names=${names:-pids $left}
-    why="its turn was interrupted, and something it started still runs: ${names:-its processes could not be listed, but they hold $lock}"
+    if crash_marked; then
+      why="its CLI ended without finishing its turn, and something that turn started still runs: $names"
+      last=" -- still running: pids $left"   # last, in the 200 characters `wave drive` keeps of a refusal
+    else why="its turn was interrupted, and something it started still runs: ${names:-its processes could not be listed, but they hold $lock}"; fi
   else why="whether an interrupted turn of its left something running cannot be told: ${why:-$lock cannot be tested}"; fi
-  echo "UNSTICK REFUSED $BOX/$name: $why -- a resume beside it gives the worktree two writers; nothing was resumed. Look, and stop what should stop (\`bg-run.sh stop <dir>\` for a \`bg-run.sh start <dir>\`), then \`unstick --message\`; to resume all the same, first run on $BOX: rm $(printf '%q' "$d/interrupted")"
+  echo "UNSTICK REFUSED $BOX/$name: $why -- a resume beside it gives the worktree two writers; nothing was resumed. Look, and stop what should stop (\`bg-run.sh stop <dir>\` for a \`bg-run.sh start <dir>\`), then \`unstick --message\`; to resume all the same, first run on $BOX: rm $(printf '%q' "$d/interrupted")$last"
   exit 1
 }
 """
@@ -2813,6 +2860,7 @@ if pgrep -f -- "$pat" >/dev/null 2>&1; then
 fi
 [ -z "$rid" ] || echo "INTERRUPTED $BOX/$name kind=gemini session=$sid from=$was: the turn's process was stopped"
 # No CLI of the worker runs now, whatever path led here.
+turn_crash
 turn_clear
 # A resume creates a session too, with no preflight in front of it.
 tmux_env_check || { printf '%s\n' "UNSTICK REFUSED $BOX/$name: $tmux_env_msg"; exit 1; }
