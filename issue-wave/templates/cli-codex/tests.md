@@ -57,3 +57,9 @@ Your standing reservation `@@WAVE@@-@@T@@-@@HOST@@-iterate` (kind correctness, e
 `@@HOST@@`, checkout your worktree) covers these targeted batches, with no per-batch request.
 Report each batch by its log, with its command, wall time and exit status, in your messages.
 Whether a green from before a rebase still counts is *Landing*'s rule.
+
+To bind a batch's run to that reservation, make the slot the direct command of a fresh run, whose
+output is in `$D/log`. The redirected form above has no run to bind, so `--request` refuses it:
+
+    cd "@@WT@@" && D=$(~/.claude/skills/issue-wave/scripts/bg-run.sh new "@@SCR@@/runs") && echo "$D"
+    ~/.claude/skills/issue-wave/scripts/bg-run.sh start "$D" -- ~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --request "@@WAVE@@-@@T@@-@@HOST@@-iterate" --cpu --wait @@SLOT_WAIT@@ --wait-window --own-checkout "@@WT@@" -- <batch>

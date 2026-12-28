@@ -51,6 +51,13 @@ asking; a longer one may wait for the coordinator's approval, and a block withou
 3600. Do not understate it: your wait on it is read as a stall after that. A longer `--deadline` on
 the hold or leg itself, `leg_options` included, raises it (`--control` doubles a leg's).
 
+A correctness witness that needs an idle box (a deadline that must fire, say) is a `measurement` too:
+a `correctness` run shares its box, whatever its `purpose` asks. It owes no timing result: the
+command's exit status is the verdict. Give its `execution_host` (never `needs`) and `"deadline"`, and
+no `--cpu`, `--gpu`, `--wait` or `--wait-window` in `leg_options`. Leave `inputs` out unless the result
+must carry to a later head: with none from the coordinator either, assignment warns `EXACT HEAD
+ONLY` and no other PR is held.
+
 For a native Windows witness, use this separate block instead of an `EXECUTION_REQUEST` for a
 `-win` host. Name `elite-nv-wsl` and `elite-nv-win`: `elite` boots Windows alone, so nothing
 reboots; a dual-boot box's Linux fleet name works too, at the cost of rebooting it out of Linux.
@@ -84,7 +91,7 @@ before writing a leg yourself: it runs from `@@HOST@@` as `~/.claude/skills/issu
 execution leg --request <id> --rev <sha> --checkout <the box's clone> --worktree <that
 clone>-worktrees/@@WORKER@@ -- <command>` as a long run (*Blocking rule*). The far-side worktree is yours;
 the far-side clone is served to every session there and stays clean on its main branch. Spell
-far-side paths absolutely (an unquoted `~` expands to YOUR home). A measurement is timing only: the
+far-side paths absolutely (an unquoted `~` expands to YOUR home). A measurement holds its run only: the
 build, the fixtures and a dry run go first under your standing reservation. A measurement on
 `@@HOST@@` is `fleet-worker.sh execution hold --request <id> --record <a new directory under your
 runs parent> -- <runner>` as a long run;

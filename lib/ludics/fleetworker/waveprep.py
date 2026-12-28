@@ -350,6 +350,11 @@ CONFIG_CHANGED_LINE = "the wave file changed under the driver: "
 READY = "ready"  # the manifest's last step: every write of prep landed (wave launch starts nothing without it)
 
 
+def stem_of(task: str, issue: str, stage: str) -> str:
+    """THE STAGE (the header): what a task's worker is named by; ``issue`` is "" for a --source task."""
+    return f"{issue or task}{'-' + stage if stage else ''}"
+
+
 @dataclass
 class Prep:
     wave: Wave
@@ -404,7 +409,7 @@ class Prep:
     def stem(self) -> str:
         """THE STAGE (the header): the name the worker and the plan directory are built from."""
         assert not (self.stage and self.source_ref), "a --source task takes no stage"
-        return f"{self.number if self.issue_ref else self.task}{'-' + self.stage if self.stage else ''}"
+        return stem_of(self.task, self.number if self.issue_ref else "", self.stage)
 
     @property
     def cli(self) -> bool:

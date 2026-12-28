@@ -55,3 +55,9 @@ wall time and exit status; whether a green from before a rebase still counts is 
 rule. For work beyond that reservation, message the coordinator using the
 request block below and wait for assignment before starting it; report the result immediately
 by message, then wait for further dispatch.
+
+To bind a batch's run to that reservation, make the slot the direct command of a fresh run, whose
+output is in `$D/log`. The redirected form above has no run to bind, so `--request` refuses it:
+
+    cd "@@WT@@" && D=$(~/.claude/skills/issue-wave/scripts/bg-run.sh new "@@SCR@@/runs") && echo "$D"
+    ~/.claude/skills/issue-wave/scripts/bg-run.sh start "$D" -- ~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot --request "@@WAVE@@-@@T@@-@@HOST@@-iterate" --cpu --wait @@SLOT_WAIT@@ --wait-window --own-checkout "@@WT@@" -- <batch>
