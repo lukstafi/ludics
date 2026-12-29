@@ -251,6 +251,7 @@ class Classification(unittest.TestCase):
                        " item-create item-delete item-edit item-list link list mark-template unlink view",
             "release": "create delete delete-asset download edit list upload view",
             "repo": "archive clone create delete deploy-key edit fork list rename set-default sync unarchive view",
+            "repo deploy-key": "add delete list",
             "ruleset": "check list view",
             "run": "cancel delete download list rerun view watch",
             "search": "code commits issues prs repos",
@@ -259,7 +260,7 @@ class Classification(unittest.TestCase):
             "variable": "delete list set",
             "workflow": "disable enable list run view",
         }
-        subs = {f"{group} {sub}" for group, names in built_in.items() for sub in names.split()}
+        subs = {f"{group} {sub}" for group, names in built_in.items() for sub in names.split()} - built_in.keys()
         self.assertEqual(core.API_ONLY_WHOLE, {name for name, names in built_in.items() if not names})
         self.assertEqual(core.API_ONLY_SUB - subs, set())
         # Built into gh 2.101.0, and on 2.46.0 a name an alias can take.
@@ -267,7 +268,7 @@ class Classification(unittest.TestCase):
                       "repo read-file", "release verify", "release verify-asset"):
             self.assertFalse(core.gh_api_only_command(later.split()), later)
         for group in built_in.keys() - core.API_ONLY_WHOLE:
-            self.assertFalse(core.gh_api_only_command([group, "mine"]), f"an alias can be named `{group} mine`")
+            self.assertFalse(core.gh_api_only_command([*group.split(), "mine"]), f"an alias can be named `{group} mine`")
 
 
 class Retry(unittest.TestCase):

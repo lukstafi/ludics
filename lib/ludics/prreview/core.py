@@ -454,8 +454,8 @@ def bodiless_quota(status: int) -> bool:
 
 # The oldest gh ``retry`` runs on. A command the installed gh lacks is a name an alias or an extension
 # can take there, under a group of gh's own too (`gh alias set 'project mine' '!...'`), and its stderr
-# is then not gh's. So the list below names each subcommand, every one is built into this version, and
-# an older gh is refused (ludics#505).
+# is then not gh's. So the list below names each subcommand, none a group itself (`repo deploy-key` is
+# one), every one is built into this version, and an older gh is refused (ludics#505).
 GH_MINIMUM = (2, 46, 0)
 # `gh --version`'s first line: a release's, a distribution's, or a build some commits past a tag
 # (`2.46.0-12-gabcdef0`), which has the tag's commands.
@@ -477,7 +477,7 @@ API_ONLY_SUB = frozenset(
         *(f"workflow {s}" for s in "disable enable list run view".split()),
         *(
             f"repo {s}"
-            for s in "list archive delete deploy-key edit unarchive view".split()
+            for s in "list archive delete edit unarchive view".split()
         ),
         *(
             f"release {s}"

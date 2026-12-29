@@ -622,8 +622,8 @@ test_a_client_refusal_near_miss_still_retries() {
 # that runs no program but gh. An alias or an extension is handed every argument, and some built-in
 # subcommands run git after a write (`repo fork --clone`, `pr merge --delete-branch`), so on those
 # the same line keeps the retry on a read and stays ambiguous on a write. So does a name under a
-# group of gh's own that gh has no subcommand for (`label nosuchcmd`): an alias can take it
-# (ludics#505). A listed path (`project list`) is read, the positive control.
+# group of gh's own that gh has no subcommand for (`label nosuchcmd`, `repo deploy-key mine`): an
+# alias can take it (ludics#505). A listed path (`project list`) is read, the positive control.
 test_a_delegating_command_refusal_is_not_read() {
   local -a cmd
   local spec
@@ -633,7 +633,8 @@ test_a_delegating_command_refusal_is_not_read() {
   # newer than the minimum gh, where an alias can take their names (ludics#505).
   for spec in 'myext --later' 'co --later' 'repo fork o/r --clone --later' 'pr merge 1 --later' \
     'pr checkout 1 --later' 'pr -R o/r view 1 --later' 'discussion list --repo o/r --later' \
-    'repo autolink list --later' 'pr update-branch 1 --later' 'label nosuchcmd'; do
+    'repo autolink list --later' 'pr update-branch 1 --later' 'label nosuchcmd' \
+    'repo deploy-key mine --later'; do
     read -r -a cmd <<<"$spec"
     reset_fixture
     CLIENT_ERROR='unknown flag: --later'
