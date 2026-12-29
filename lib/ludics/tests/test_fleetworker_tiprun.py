@@ -22,10 +22,12 @@ import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, proc
 from ludics.fleetworker import batchlog, farside, gate, lease, leg, tiprun
 from ludics.fleetworker.config import load_config
+from ludics.fleetworker.farargs import NAMED_ARGS
 from ludics.fleetworker.tiprun import (concluded_line, far_facts, loop_backend, next_id, parse, parse_wait, request_problem,
                                        started_run, yielding_to)
 from ludics.fleetworker.transport import UNREACHABLE, Done, bg_run_source
 from ludics.tests.fake import git_warning_once
+from ludics.tests.farwords import sent, words
 from ludics.tests.wave_harness import captured, wave_data
 
 SHA = "a" * 40
@@ -478,7 +480,9 @@ class ReservedRun(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn(f"TIP-RUN STARTED {self.RID} {self.BOX}", out)
         self.assertEqual([c[:2] for c in calls], [["execution", "run"], ["execution", "record"]])
-        self.assertEqual(far[11:], ["w-cc-slot-macbook-pro-1", "", "", "", self.RID, "true"], "the far side's slot takes the reserved slot")
+        given, command = sent(far)
+        self.assertEqual((given["reserved"], given["request"], command), ("w-cc-slot-macbook-pro-1", self.RID, ["true"]),
+                         "the far side's slot takes the reserved slot")
         self.assertEqual(bodies[0].get("reserved_by"), "w-cc-slot-macbook-pro-1", "the registry counts it in its slot")
 
     def test_without_the_reservation_the_same_box_is_yielded_as_ever(self) -> None:
@@ -997,7 +1001,7 @@ class Starting(unittest.TestCase):
 
         def on_box(_cfg: object, _box: str, _script: str, args: list[str], capture: bool = False) -> Done:
             if far_args and credit_rc:
-                self.assertEqual(args[12:15], ["", "", ""])
+                self.assertEqual([sent(args)[0][name] for name in ("credit_branch", "tested", "tested_run")], ["", "", ""])
                 return Done(0, "dir=/runs/one\nslot=held\n")
             far_args.extend(args)
             return Done(1 if far.startswith("TIP-RUN REFUSED") else 0, far)
@@ -1028,7 +1032,9 @@ class Credits(Starting):
         tested = "b" * 40
         rc, calls, far = self.start(req, f"credit={tested} worker:/runs/one\n", flags=self.flags, command=["cc"])
         self.assertEqual(rc, 0, self.start_stderr)
-        self.assertEqual(far[12:], ["main", "", "", "w-cc-1", "cc"])
+        given, command = sent(far)
+        self.assertEqual((given["credit_branch"], given["tested"], given["tested_run"], given["request"], command),
+                         ("main", "", "", "w-cc-1", ["cc"]))
         self.assertEqual([c[0][-1] for c in calls], ["run", "conclude"])
         self.assertEqual((calls[1][1] or {})["credit"], {"sha": tested, "record": "worker:/runs/one"})
 
@@ -1070,7 +1076,7 @@ class Mark(Starting):
     def test_a_started_gpu_loop_run_is_marked_with_the_backend_the_far_side_checked(self) -> None:
         rc, calls, far = self.start(request(purpose="GPU integration loop, hip: tip"), "dir=/s/run-1\nslot=held\n")
         self.assertEqual(rc, 0)
-        self.assertEqual(far[6], "hip", "the far side checks the pin of the backend the mark names")
+        self.assertEqual(sent(far)[0]["backend"], "hip", "the far side checks the pin of the backend the mark names")
         self.assertEqual([c[0] for c in calls], [["execution", "run"], ["execution", "record"]])
         self.assertEqual((calls[1][1] or {}).get("pinned_backend"), "hip")
 
@@ -1080,8 +1086,8 @@ class Mark(Starting):
             with self.subTest(flags=flags):
                 rc, calls, far = self.start(request(purpose="GPU integration loop, hip: tip"), "dir=/s/run-1\nslot=held\n", flags=flags)
                 self.assertEqual(rc, 0)
-                self.assertEqual(far[6], "hip", "a targeted run's pin is checked all the same")
-                self.assertEqual(far[16:], ["env", "OCANNL_BACKEND=hip", "true"], "the flag is not the command's")
+                self.assertEqual(sent(far)[0]["backend"], "hip", "a targeted run's pin is checked all the same")
+                self.assertEqual(sent(far)[1], ["env", "OCANNL_BACKEND=hip", "true"], "the flag is not the command's")
                 marks = {k: (calls[1][1] or {}).get(k) for k in ("pinned_backend", "full_loop")}
                 self.assertEqual(marks, {"pinned_backend": "hip", "full_loop": full})
 
@@ -1114,7 +1120,7 @@ class Mark(Starting):
     def test_a_cc_loop_run_is_not_marked(self) -> None:
         rc, calls, far = self.start(request(purpose="integration loop, cc: tip", integration=True), "dir=/s/run-1\nslot=held\n")
         self.assertEqual(rc, 0)
-        self.assertEqual(far[6], "", "nothing is checked")
+        self.assertEqual(sent(far)[0]["backend"], "", "nothing is checked")
         self.assertNotIn("pinned_backend", calls[1][1] or {})
         self.assertNotIn("full_loop", calls[1][1] or {})
 
@@ -1123,7 +1129,7 @@ class Mark(Starting):
         rc, calls, far = self.start(request(purpose="integration loop, cc: tip", integration=True), "dir=/s/run-1\nslot=held\n",
                                     flags=["--pin-backend", "cc"])
         self.assertEqual(rc, 0)
-        self.assertEqual(far[6], "cc", "the far side checks the named backend's pin")
+        self.assertEqual(sent(far)[0]["backend"], "cc", "the far side checks the named backend's pin")
         self.assertNotIn("pinned_backend", calls[1][1] or {})
         self.assertNotIn("full_loop", calls[1][1] or {})
         rc, calls, _ = self.start(request(purpose="integration loop, cc: tip", integration=True),
@@ -1135,7 +1141,7 @@ class Mark(Starting):
     def test_pin_backend_on_a_gpu_purpose_names_the_purposes_own_backend(self) -> None:
         rc, calls, far = self.start(request(purpose="GPU integration loop, hip: tip"), "dir=/s/run-1\nslot=held\n",
                                     flags=["--pin-backend", "hip"])
-        self.assertEqual((rc, far[6], (calls[1][1] or {}).get("pinned_backend")), (0, "hip", "hip"))
+        self.assertEqual((rc, sent(far)[0]["backend"], (calls[1][1] or {}).get("pinned_backend")), (0, "hip", "hip"))
         cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", {}, host="h")
         with tempfile.TemporaryDirectory() as tmp:
             payload = os.path.join(tmp, "req.json")
@@ -1177,7 +1183,9 @@ class Floor(Starting):
             with self.subTest(env=env):
                 rc, _, far = self.start(request(), "dir=/s/run-1\nslot=held\n", env)
                 self.assertEqual(rc, 0)
-                self.assertEqual(far[7:], [floor, "", "", "300", "", "", "", "", "w-gpu-rog-1", "env", "OCANNL_BACKEND=hip", "true"],
+                given, command = sent(far)
+                self.assertEqual((given["min_free"], given["reserved"], given["request"], command),
+                                 (floor, "", "w-gpu-rog-1", ["env", "OCANNL_BACKEND=hip", "true"]),
                                  "the floor, the base, the fetch bound, the run's id, then the command")
 
     def test_the_far_side_carries_the_one_floor_program(self) -> None:
@@ -1225,7 +1233,9 @@ class FetchBound(Starting):
             with self.subTest(env=env):
                 rc, _, far = self.start(request(), "dir=/s/run-1\nslot=held\n", env)
                 self.assertEqual(rc, 0)
-                self.assertEqual(far[10:], [bound, "", "", "", "", "w-gpu-rog-1", "env", "OCANNL_BACKEND=hip", "true"],
+                given, command = sent(far)
+                self.assertEqual((given["fetch_timeout"], given["reserved"], given["request"], command),
+                                 (bound, "", "w-gpu-rog-1", ["env", "OCANNL_BACKEND=hip", "true"]),
                                  "the fetch bound, no reservation, the run's id, then the command")
 
     def test_a_bound_that_is_no_whole_number_of_seconds_is_a_usage_error_before_anything_is_asked(self) -> None:
@@ -1258,7 +1268,8 @@ class BaseNamed(Starting):
             with self.subTest(flags=flags):
                 rc, _, far = self.start(req, "dir=/s/run-1\nslot=held\n", flags=flags)
                 self.assertEqual(rc, 0)
-                self.assertEqual(far[8:10], named)
+                given = sent(far)[0]
+                self.assertEqual([given["base"], given["base_how"]], named)
 
     def test_a_started_run_s_evidence_names_the_base_it_saw(self) -> None:
         said = f"origin/main at {SHA} (--tip), fetched from origin before the run; was unset"
@@ -1316,8 +1327,8 @@ class FarBase(unittest.TestCase):
     def far(self, base: str = "", how: str = "", bound: str = "300", stub: str = "", credit: str = "") -> subprocess.CompletedProcess[str]:
         script = (f"STATE={shlex.quote(str(self.tmp / 'state'))}\nBOX=box\n" + farside.HELPERS + stub
                   + 'fleet_worker() { "$@"; }\n' + tiprun.FAR)
-        args = [str(self.co), self.sha, str(self.tmp / "runs"), str(self.fw), "cpu", "5", "", "0", base, how, bound, "", credit, "", "",
-                "w-hip-1", "true"]
+        args = words(tiprun.FAR_ARGS, "true", co=str(self.co), sha=self.sha, runs=str(self.tmp / "runs"), fw=str(self.fw), kind="cpu",
+                     settle="5", min_free="0", base=base, base_how=how, fetch_timeout=bound, credit_branch=credit, request="w-hip-1")
         return subprocess.run([self.bash, "-c", script, "x", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
     def test_a_checkout_git_does_not_read_whole_is_refused_at_each_check(self) -> None:
@@ -1544,7 +1555,7 @@ class Wait(unittest.TestCase):
         rc, out, far, worker = self.wait([[running()], [running(state="concluded", verdict="pass")]], Done(0, "rc=0\n"),
                                          args=("--within", "30"))
         self.assertEqual(rc, 0)
-        self.assertEqual(far, [["/s/tip-runs/run-3", "30"]])
+        self.assertEqual([sent(args)[0] for args in far], [{"dir": "/s/tip-runs/run-3", "within": "30"}])
         self.assertEqual(worker, [["execution", "conclude", "--from-bg-run", "/s/tip-runs/run-3", "--request", "w-gpu-rog-1",
                                    "--sha", SHA, "--box", "rog-nv-linux"]])
         self.assertEqual(out, f"TIP-RUN CONCLUDED w-gpu-rog-1 pass rog-nv-linux {SHA} /s/tip-runs/run-3\n")
@@ -1565,7 +1576,7 @@ class Wait(unittest.TestCase):
     def test_a_running_run_is_reissued_and_concludes_nothing(self) -> None:
         rc, out, far, worker = self.wait([[running()]], Done(3, "RUNNING after 480 s of --within 480\n"))
         self.assertEqual((rc, worker), (3, []))
-        self.assertEqual(far, [["/s/tip-runs/run-3", str(tiprun.WITHIN)]])
+        self.assertEqual([sent(args)[0] for args in far], [{"dir": "/s/tip-runs/run-3", "within": str(tiprun.WITHIN)}])
         self.assertEqual(out, "TIP-RUN RUNNING w-gpu-rog-1 rog-nv-linux /s/tip-runs/run-3: RUNNING after 480 s of --within 480\n")
 
     def test_the_far_side_reads_bg_run_from_the_script_with_no_here_document(self) -> None:
@@ -1573,8 +1584,8 @@ class Wait(unittest.TestCase):
         self.assertNotIn("<<", tiprun.WAIT_HEAD)
         with tempfile.TemporaryDirectory() as d:
             Path(d, "rc").write_text("7\n")
-            script = tiprun.WAIT_HEAD + bg_run_source(os.path.join(os.path.dirname(SCRIPT), "bg-run.sh"))
-            done = subprocess.run([FarBase.bash, "-s", "--", d, "0"], input=script, capture_output=True, text=True)
+            script = NAMED_ARGS + tiprun.WAIT_HEAD + bg_run_source(os.path.join(os.path.dirname(SCRIPT), "bg-run.sh"))
+            done = subprocess.run([FarBase.bash, "-s", "--", *words(tiprun.WAIT_ARGS, dir=d, within="0")], input=script, capture_output=True, text=True)
         self.assertRegex(done.stdout, r"\Arc=7 \(finished earlier.*\)\n\Z")
         self.assertEqual((done.returncode, done.stderr), (0, ""))
 
@@ -1825,11 +1836,12 @@ class HaltNote(unittest.TestCase):
                 elif shape in ("dangling", "looping"):
                     halt.symlink_to("nowhere" if shape == "dangling" else "HALT")
                 try:
-                    for consumer, script in (("tiprun", tiprun.HALT_READ), ("lease", lease.HALTED)):
+                    for consumer, script in (("tiprun", NAMED_ARGS + tiprun.HALT_READ), ("lease", lease.HALTED)):
                         with self.subTest(shape=shape, consumer=consumer):
                             called.unlink(missing_ok=True)
                             with subprocess.Popen(
-                                [bash, "-c", script], env={**os.environ, "ANCHOR_STATE": str(state), "BOX": "test",
+                                [bash, "-c", script, "x", *(words(tiprun.HALT_READ_ARGS) if consumer == "tiprun" else [])],
+                                env={**os.environ, "ANCHOR_STATE": str(state), "BOX": "test",
                                                              "PATH": str(bindir) + os.pathsep + os.environ["PATH"]},
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 stdin=subprocess.DEVNULL, start_new_session=True,
@@ -1863,11 +1875,12 @@ class HaltNote(unittest.TestCase):
                        "ok golden_einsum2\nexit: 1\n", encoding="utf-8")
         bash = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash") or "bash"
         names = ["golden_einsum", "test/ops/foo.ml", "golden_einsum2x", "einsum", "golden"]
-        done = subprocess.run([bash, "-c", tiprun.LOG_NAMES, "x", str(log), *names], capture_output=True, text=True,
+        done = subprocess.run([bash, "-c", NAMED_ARGS + tiprun.LOG_NAMES, "x", *words(tiprun.LOG_NAMES_ARGS, *names, log=str(log))], capture_output=True, text=True,
                               stdin=subprocess.DEVNULL)
         self.assertEqual(done.stdout.splitlines(), ["log=1", "named=golden_einsum", "named=test/ops/foo.ml"])
-        done = subprocess.run([bash, "-c", tiprun.LOG_NAMES, "x", str(log) + ".gone", "golden_einsum"], capture_output=True,
-                              text=True, stdin=subprocess.DEVNULL)
+        done = subprocess.run([bash, "-c", NAMED_ARGS + tiprun.LOG_NAMES, "x",
+                               *words(tiprun.LOG_NAMES_ARGS, "golden_einsum", log=str(log) + ".gone")], capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
         self.assertEqual(done.stdout, "log=0\n")
 
     def test_the_lines_a_loops_pattern_names_are_read_off_the_log(self) -> None:
@@ -1879,7 +1892,7 @@ class HaltNote(unittest.TestCase):
             return Done(ran.returncode, ran.stdout.decode())  # no text mode, which rewrites a CR
 
         with (tempfile.TemporaryDirectory() as tmp, mock.patch.object(tiprun, "run_on", side_effect=far),
-              mock.patch.object(tiprun, "prelude", return_value="")):
+              mock.patch.object(tiprun, "prelude", return_value=NAMED_ARGS)):
             cfg = load_config(SCRIPT, {"HOME": tmp})
             self.assertEqual(tiprun.red_lines(cfg, "rog", tmp, "^FAIL"), f"no log {tmp}/log on rog")
             Path(tmp, "log").write_text("ok a\nFAIL:  b\nFAIL: b\n  FAIL inner\n1/9\r2/9\r3/9 done\nFAIL: c (x.ml)\n", encoding="utf-8", newline="")

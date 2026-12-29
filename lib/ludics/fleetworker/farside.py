@@ -3,15 +3,16 @@
 ludics-lite#403 moved fleet-worker.sh's near side -- argument parsing, the order of the reads, what
 a status means to the coordinator -- to Python. What runs ON a box stays the bash it was: a far-side
 script is composed here, read by ``bash -s`` on the box (a local child for this box, ``ssh <box>
-bash -s`` for any other: ``transport.run_on``), its arguments as positional parameters. A box needs
+bash -s`` for any other: ``transport.run_on``), its arguments by name (farargs.py: each script's
+``<NAME>_ARGS`` beside it, whose ``take`` is its first own line). A box needs
 bash, tmux, jq, git and Perl for a CLI worker; no far side here needs Python (the
 preflight only ASKS whether the box has one, below) but ``status --slots`` (STATUS_SLOTS) and a
 gemini ``unstick --interrupt`` (UNSTICK's OWN_HOLDS), which start the box's fleet-worker.sh as a
 leg's far side does, and say so when they cannot.
 
 Every text is the shell's heredoc byte for byte, so a box runs exactly what it ran before the port,
-and the comments inside them are the design notes they always were. Three parts are generated:
-LOG_LAST_RESULT's gemini handoff guard spells its regexes from THE HANDOFF GRAMMAR (handoff.py, a
+and the comments inside them are the design notes they always were. Four parts are generated:
+each script's line that takes its arguments (ludics#940); LOG_LAST_RESULT's gemini handoff guard spells its regexes from THE HANDOFF GRAMMAR (handoff.py, a
 leaf module, ludics#1760), the grammar wavedrive.classify reads; SSH_REFUSED, at PREFLIGHT's head,
 its refusals from sshlog.PERMANENT and sshlog.CREDENTIAL_REFUSALS (a leaf module too, ludics#2137); and HELPERS the variables of
 GIT_REPO_VARS, which fleet-worker.sh's Python entry clears on the near side (ludics#2115). What each one is, and the
@@ -54,6 +55,7 @@ import re
 import shlex
 from collections.abc import MutableMapping
 
+from ludics.fleetworker.farargs import NAMED_ARGS, NamedArgs
 from ludics.fleetworker.handoff import JQ_FENCE, JQ_FENCE_TAIL, JQ_HANDOFF_LINE
 from ludics.fleetworker.sshlog import CREDENTIAL_REFUSALS, LEVEL, PERMANENT
 from ludics.worktreeadd import FETCH_ORIGIN, WORKTREE_ADD
@@ -95,8 +97,7 @@ WHOLE_STATUS = r"""whole_status() {
 # Every far-side script starts with this, after the paths and BOX (``transport.prelude``): the same
 # tmux invocation and portable helpers on macOS and Linux alike, and BOX = the name the coordinator
 # addressed the box by, so every line it prints is greppable by that name.
-HELPERS = r"""set -uo pipefail
-expand_tilde() { case "$1" in '~/'*) printf '%s' "$HOME/${1#\~/}" ;; '~') printf '%s' "$HOME" ;; *) printf '%s' "$1" ;; esac; }
+HELPERS = "set -uo pipefail\n" + NAMED_ARGS + r"""expand_tilde() { case "$1" in '~/'*) printf '%s' "$HOME/${1#\~/}" ;; '~') printf '%s' "$HOME" ;; *) printf '%s' "$1" ;; esac; }
 # A local far side inherits its caller's GIT_REPO_VARS: they are cleared here, before any far side's
 # own git (ludics#2042). A tmux server keeps those it was started with, so tm_worker clears them again
 # for the worker it starts.
@@ -879,8 +880,10 @@ skills_freshness() {
 # session and in a running tmux server, and by the far sides that create a worker session (launch,
 # unstick), which run it in the server just before new-session, as they repeat tmux_env_check.
 # ``ghprobe(bound)`` is it with gh_bound, each call's wall-clock bound (FLEET_GH_TIMEOUT), set.
-GHPROBE = r"""# gh_probe_write <file>: the probe, one file run wherever it is made, `bash <file> <dir> <bound>
-# [tmux [launcher-pid start]]`. It writes gh.rc and gh.out (`gh api user`; rc 127 is no gh on
+PROBE_ARGS = NamedArgs("probe", "d t where launcher since")
+GHPROBE = r"""# gh_probe_write <file>: the probe, one file run wherever it is made. Its arguments (farargs.py): d the
+# directory it writes in, t each call's bound, where `tmux` in a server's session or empty, launcher and since the pid and start
+# time of a launcher it outlives `done` for, or empty. It writes gh.rc and gh.out (`gh api user`; rc 127 is no gh on
 # PATH), then git.rc and git.out, then done. Git retrieves github.com's HTTPS credential as for
 # a push, prompts and askpass off. Once the API call passed, the probe tries that credential against
 # GitHub: a helper can hold a stale password beside a live GH_TOKEN, and retrieving one proves
@@ -898,9 +901,8 @@ GHPROBE = r"""# gh_probe_write <file>: the probe, one file run wherever it is ma
 # environment, since bash also holds what a BASH_ENV file assigned without exporting.
 tok_names() { local v; for v in GH_TOKEN GITHUB_TOKEN; do [ -z "$(printenv "$v")" ] || echo "$v"; done; }
 gh_probe_write() {
-  { printf '%s\n' 'set -u'; declare -f tok_names bounded proc_tick proc_lstart start_is; cat <<'PROBE'
-d="$1" t="$2"
-cd / || exit 1
+  { printf '%s\n' 'set -u'; declare -f named_args tok_names bounded proc_tick proc_lstart start_is; cat <<'PROBE'
+""" + PROBE_ARGS.take + r"""cd / || exit 1
 # Which token variables this session carries, by name alone (ludics-lite#567).
 tok_names > "$d/env.out"
 if command -v gh >/dev/null 2>&1; then
@@ -925,11 +927,13 @@ GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false GCM_INTERACTIVE=never \
   bounded --stdin "$d/cred.in" "$((2 * t + 5))" git_cred "$(cat "$d/gh.rc")" "$(tail -n 1 "$d/gh.out" 2>/dev/null)" "$t" > "$d/git.out"; echo "$?" > "$d/git.rc"
 : > "$d/done"
 # The server's locale and timezone can differ from the launcher's for ps's lstart.
-while [ -n "${4:-}" ] && kill -0 "$4" 2>/dev/null && LC_ALL=C TZ=UTC0 start_is "$4" "$5"; do sleep 1; done
-[ "${3:-}" != tmux ] || [ -z "${TMUX_PANE:-}" ] || tmux kill-session -t "$TMUX_PANE" 2>/dev/null
+while [ -n "$launcher" ] && kill -0 "$launcher" 2>/dev/null && LC_ALL=C TZ=UTC0 start_is "$launcher" "$since"; do sleep 1; done
+[ "$where" != tmux ] || [ -z "${TMUX_PANE:-}" ] || tmux kill-session -t "$TMUX_PANE" 2>/dev/null
 PROBE
   } > "$1"
 }
+# gh_probe_here <file> <dir>: that file run in this session, its results in <dir>.
+gh_probe_here() { bash "$1" d="$2" t="$gh_bound" where= launcher= since= < /dev/null > /dev/null 2>&1; }
 # gh_read <dir>: ghst is ok, nogh, down, refused or none (no result at all), ghlast what gh said;
 # ghenv the token variables the probe's session carried (names, " and "-joined);
 # gitst ok, down, rejected, other (another account's), or none/nocred (no credential), gitwhy what
@@ -1020,15 +1024,15 @@ tmux_gh_release() {
 # The session is not iw-*, so no `ls` reads it as a worker. With hold, the caller releases
 # a successful probe after publishing the worker, or on EXIT if it refuses before then.
 tmux_gh_check() {
-  local want="${1:-}" pf pd ps perr waited srv="" had=1 launcher="" held="" tok=""
+  local want="${1:-}" pf pd ps perr waited srv="" had=1 launcher="launcher= since=" held="" tok=""
   if [ "${2:-}" = hold ]; then
-    launcher=" $$ $(printf '%q' "$(LC_ALL=C TZ=UTC0 proc_start "$$")")"
+    launcher="launcher=$$ since=$(printf '%q' "$(LC_ALL=C TZ=UTC0 proc_start "$$")")"
   fi
   tmux_gh_msg=""; tmux_gh_down=""; tmux_gh_repair=""
   pf=$(mktemp "${TMPDIR:-/tmp}/fw-ghprobe.XXXXXX"); pd=$(mktemp -d "${TMPDIR:-/tmp}/fw-ghprobe.XXXXXX"); ps="fw-ghprobe-$$"
   gh_probe_write "$pf"
   if [ -z "$want" ]; then
-    bash "$pf" "$pd" "$gh_bound" < /dev/null > /dev/null 2>&1; gh_read "$pd"; rm -rf "$pd"; mkdir -p "$pd"
+    gh_probe_here "$pf" "$pd"; gh_read "$pd"; rm -rf "$pd"; mkdir -p "$pd"
     if ! gh_verdict; then
       rm -rf "$pd" "$pf"
       tmux_gh_msg="GitHub credential refused in a non-interactive session on $BOX ($srv) -- \`fleet-worker.sh preflight $BOX\` names the repair"
@@ -1038,14 +1042,14 @@ tmux_gh_check() {
   fi
   # One read says whether a server runs and which token variables it holds, names alone.
   held=$(set -o pipefail; tm show-environment -g 2>/dev/null | sed -n -e 's/^\(GH_TOKEN\)=..*/\1/p' -e 's/^\(GITHUB_TOKEN\)=..*/\1/p') || had=0
-  if perr=$(tm_new -d -s "$ps" "bash $(printf '%q' "$pf") $(printf '%q' "$pd") $(printf '%q' "$gh_bound") tmux$launcher" 2>&1); then
+  if perr=$(tm_new -d -s "$ps" "bash $(printf '%q' "$pf") d=$(printf '%q' "$pd") t=$(printf '%q' "$gh_bound") where=tmux $launcher" 2>&1); then
     tmux_gh_session=$ps
     # Both calls' bounds and a margin, in tenths; a session gone without `done` has no more to say.
     waited=0
     while [ ! -e "$pd/done" ] && [ "$waited" -lt $((gh_bound * 30 + 150)) ] && tm has-session -t "=$ps" 2>/dev/null; do
       sleep 0.1; waited=$((waited + 1))
     done
-    [ -n "$launcher" ] || tmux_gh_release
+    [ "${2:-}" = hold ] || tmux_gh_release
     gh_read "$pd"
     if [ -n "$ghenv" ]; then
       if [ -z "$(tok_names)" ] || [ -e "$HOME/.config/fleet/gh-token.sh" ] || [ -L "$HOME/.config/fleet/gh-token.sh" ]; then tok=1; fi
@@ -1187,11 +1191,11 @@ ssh_denied() {
 
 
 # Far-side skill-freshness preflight (ludics-lite#3), after FRESHNESS, ghprobe and FLEET_PYTHON.
-# Args: codex probe probe_timeout fetch_timeout cross cross_timeout gh_timeout [cli args...]. Exit 0 with a
+# Args: PREFLIGHT_ARGS, then the CLI args. Exit 0 with a
 # PREFLIGHT OK line, 1 with the refusal. `launch` runs it on the box before every worker, so the
 # per-launch refusal the skill promises is enforced here rather than remembered.
-PREFLIGHT = SSH_REFUSED + r"""codex="$1" probe="$2" probe_timeout="$3" fetch_timeout="$4" cross="$5" cross_timeout="$6" gh_timeout="$7"; shift 7
-# "$@" is now the CLI args the worker will run with (launch's `-- <args>`; ludics#539).
+PREFLIGHT_ARGS = NamedArgs("preflight", "codex probe probe_timeout fetch_timeout cross cross_timeout gh_timeout", rest=True)
+PREFLIGHT = SSH_REFUSED + PREFLIGHT_ARGS.take + r"""# "$@" is now the CLI args the worker will run with (launch's `-- <args>`; ludics#539).
 refuse=""
 note() { refuse="$refuse; $*"; }
 # One preflight per box at a time: a parallel group launched together would otherwise race
@@ -1510,7 +1514,7 @@ gh_bound=$gh_timeout
 case "$BOX_IS_LOCAL" in 1) setupgit="in a terminal on this box: gh auth setup-git" ;; *) setupgit="ssh $qbox 'gh auth setup-git'" ;; esac
 gpf=$(mktemp "${TMPDIR:-/tmp}/fw-ghprobe.XXXXXX"); gpd=$(mktemp -d "${TMPDIR:-/tmp}/fw-ghprobe.XXXXXX")
 gh_probe_write "$gpf"
-bash "$gpf" "$gpd" "$gh_bound" < /dev/null > /dev/null 2>&1
+gh_probe_here "$gpf" "$gpd"
 gh_read "$gpd"; rm -rf "$gpd" "$gpf"
 case "$ghst" in
   nogh) note "no gh on PATH in a non-interactive session on $BOX (a worker here cannot open its PR)" ;;
@@ -1553,16 +1557,17 @@ printf '%s\n' "PREFLIGHT OK $BOX skills=$(echo "$head" | cut -c1-9)${other:+ (ch
 # freshness half of the preflight, for a box the fleet reaches for work without launching a worker
 # there. Only `launch` and `preflight` ever fast-forwarded a checkout, so a box that only EXECUTES
 # kept a stale one indefinitely (tuf-amd-linux sat at 0f7de3d, without `execution hold`, until a
-# hand-run preflight). Args: the fetch bound, alone or with the rest of preflight_lock_wait's. Alone
+# hand-run preflight). Args: the fetch bound, alone (the others empty) or with the rest of preflight_lock_wait's. Alone
 # it also bounds the wait for the checkout's lock; with them the wait is a preflight's: a
 # holder (a preflight, another refresh) may still fail, so a busy lock is waited out and the
 # checkout then checked here, never read as refreshed by someone else (PR #379 review).
 # Exit 0 current or fast-forwarded, 1 not refreshed (divergent, fetch failed, lock never free): the
 # checkout is never reset.
-REFRESH = r"""fetch_timeout="$1"
-refuse=""
+REFRESH_ARGS = NamedArgs("refresh", "fetch_timeout probe_timeout gh_timeout cross_timeout siblings")
+REFRESH = REFRESH_ARGS.take + r"""refuse=""
 note() { refuse="$refuse; $*"; }
-lock_wait=$fetch_timeout; [ "$#" -eq 1 ] || lock_wait=$(preflight_lock_wait "$@")
+lock_wait=$fetch_timeout
+[ -z "$probe_timeout" ] || lock_wait=$(preflight_lock_wait "$fetch_timeout" "$probe_timeout" "$gh_timeout" "$cross_timeout" "$siblings")
 checkout_lock "$lock_wait" "REFRESH FAILED $BOX"; lrc=$?
 if [ "$lrc" -eq 2 ]; then echo "REFRESH FAILED $BOX: no skills checkout at $repo"; exit 1; fi
 [ "$lrc" -eq 0 ] || exit 1
@@ -1584,13 +1589,15 @@ else echo "REFRESH OK $BOX skills=$(echo "$head" | cut -c1-9) grammar=$grammar (
 """
 
 
-# `launch --repo`: does the path exist on the box? Arg: the --repo value.
-LAUNCH_EXISTS = '[ -e "$(expand_tilde "$1")" ]\n'
+# `launch --repo`: does the path exist on the box?
+LAUNCH_EXISTS_ARGS = NamedArgs("launch-exists", "repo")
+LAUNCH_EXISTS = LAUNCH_EXISTS_ARGS.take + '[ -e "$(expand_tilde "$repo")" ]\n'
 
 
 # `launch --repo`: fetch before the base is read, and print the immutable commit the worktree will
-# start from. Args: repo base fetch_timeout.
-LAUNCH_FETCH = FETCH_ORIGIN + r"""repo=$(expand_tilde "$1"); base="$2"; fetch_timeout="$3"
+# start from.
+LAUNCH_FETCH_ARGS = NamedArgs("launch-fetch", "repo base fetch_timeout")
+LAUNCH_FETCH = FETCH_ORIGIN + LAUNCH_FETCH_ARGS.take + r"""repo=$(expand_tilde "$repo")
 fetch_origin "$repo" "$fetch_timeout"; frc=$?
 [ "$frc" -ne 124 ] || { echo "LAUNCH REFUSED: git fetch in $repo timed out after ${fetch_timeout}s" >&2; exit 1; }
 [ "$frc" -eq 0 ] || { echo "LAUNCH REFUSED: fetch failed in $repo" >&2; exit 1; }
@@ -1598,14 +1605,13 @@ git -C "$repo" rev-parse --verify "$base^{commit}"
 """
 
 
-# `launch`'s far side, after ghprobe. Args: name kind cwd repo branch base sid coord replace stamp
-# fetch_timeout bid fbox target plan_only, then the extra CLI args (target: the --target-repo, lowercased,
+# `launch`'s far side, after ghprobe. Args: LAUNCH_ARGS, then the extra CLI args (target: the --target-repo, lowercased,
 # which the record keeps as `target_repo` for RECORD_TARGET; plan_only: 1 for a `launch --plan-only`, whose
 # record keeps `startup_head`, workers.py's PLAN ONLY). The brief was staged beside the record
 # ($STATE/incoming/<name>-<stamp>.md) and is moved into place only after the guards pass, so a
 # refused launch leaves a finished worker's brief untouched.
-LAUNCH_WORKTREE = WORKTREE_ADD + r"""name="$1" kind="$2" cwd="$3" repo="$4" branch="$5" base="$6" sid="$7" coord="$8" replace="$9" stamp="${10}" fetch_timeout="${11}" bid="${12}" fbox="${13}" target="${14}" plan_only="${15}"; shift 15
-startup_head=""
+LAUNCH_ARGS = NamedArgs("launch", "name kind cwd repo branch base sid coord replace stamp fetch_timeout bid fbox target plan_only", rest=True)
+LAUNCH_WORKTREE = WORKTREE_ADD + LAUNCH_ARGS.take + r"""startup_head=""
 d="$WORKERS/$name"; incoming="$STATE/incoming/$name-$stamp.md"
 # Until the lock is held nothing here is ours but the staged brief; `fresh` (this launch
 # creates the record, so a refusal removes it whole) is decided under the lock.
@@ -1697,7 +1703,8 @@ done
 # Preparation publishes no worker ownership. Startup repeats LAUNCH_WORKTREE under its locks:
 # the reservation gap never lets two starts pass the ownership scan together.
 # Remove only this launch's staged brief when admission or its last gate refuses.
-LAUNCH_DROP_BRIEF = 'rm -f -- "$STATE/incoming/$1"\n'
+LAUNCH_DROP_ARGS = NamedArgs("launch-drop", "brief")
+LAUNCH_DROP_BRIEF = LAUNCH_DROP_ARGS.take + 'rm -f -- "$STATE/incoming/$brief"\n'
 
 LAUNCH_PREPARE = LAUNCH_WORKTREE + 'printf \'%s\\n\' "$cwd"\n'
 
@@ -1948,8 +1955,8 @@ verdict() {
 
 
 # `attach`, after VERDICT: the far side waits; a dropped connection is the near side's to retry.
-# Args: name interval.
-ATTACH = r"""name="$1" interval="$2"; d="$WORKERS/$name"
+ATTACH_ARGS = NamedArgs("attach", "name interval")
+ATTACH = ATTACH_ARGS.take + r"""d="$WORKERS/$name"
 [ -f "$d/meta" ] || { echo "UNKNOWN $BOX/$name: never launched here"; exit 3; }
 started=$(now); last=$started
 while running "$name"; do
@@ -1999,13 +2006,14 @@ stream_unread() {
 """
 
 
-# `status`. Arg: name. The event count, the quiet time, the head and the dirty count print `?` when
+# `status`. The event count, the quiet time, the head and the dirty count print `?` when
 # their source does not read (an unreadable stream file, a tip that does not resolve, a failing
 # `git status`): never 0 events, 0 seconds since the epoch, an empty hash or a clean tree
 # (ludics#1668; wave drive's A STALL judges none of them). A `git status` that only warned keeps its
 # count, and the line's end says it is short (ludics#2191): A STALL reads the count for a change alone,
 # and a `?` would end its watch of a worker for as long as one directory there cannot be opened.
-STATUS = WHOLE_STATUS + _CLAUDE_STREAM_READERS + r"""name="$1"; d="$WORKERS/$name"
+STATUS_ARGS = NamedArgs("status", "name")
+STATUS = WHOLE_STATUS + _CLAUDE_STREAM_READERS + STATUS_ARGS.take + r"""d="$WORKERS/$name"
 [ -f "$d/meta" ] || { echo "UNKNOWN $BOX/$name: never launched here"; exit 3; }
 kind=$(meta_get "$d" kind); cwd=$(meta_get "$d" cwd)
 state=$(state_of "$name")
@@ -2097,11 +2105,12 @@ STATUS_TREE = r"""status_tree() {
       if (cut) print "TREE? " cut " more processes not listed"
     }'
 }
-status_tree "$1"
+""" + STATUS_ARGS.take + r"""status_tree "$name"
 """
 
 
-# `status --slots` (ludics#1745), before STATUS's line. Arg: name (unused: the slots are the box's).
+# `status --slots` (ludics#1745), before STATUS's line. Args: STATUS_ARGS (unused: the slots are
+# the box's), taken before the listing is asked for.
 # The box's `execution slot --holders` listing, one `SLOTS` line and each JSON line as `SLOT <json>`
 # (an empty listing is the `SLOTS` line alone), read through the
 # prelude's `fleet_worker` (the coordinator's fleet knobs, as a leg's far side starts fleet-worker.sh),
@@ -2120,8 +2129,7 @@ STATUS_SLOTS = HOLDERS_READ + r"""status_slots() {
   echo SLOTS
   while IFS= read -r l; do case "$l" in '{'*) printf 'SLOT %s\n' "$l" ;; esac; done <<< "$out"
 }
-status_slots
-"""
+""" + STATUS_ARGS.take + "status_slots\n"
 
 
 # THE OWN HOLDS (ludics#1756), for UNSTICK's gemini interrupt: `own_holds <checkout>` prints one
@@ -2462,8 +2470,9 @@ turn_clear() {
 """
 
 
-# `log`. Args: name lines.
-LOG = r"""name="$1" n="$2"; d="$WORKERS/$name"
+# `log`: the last n lines of what the worker said.
+LOG_ARGS = NamedArgs("log", "name n")
+LOG = LOG_ARGS.take + r"""d="$WORKERS/$name"
 [ -f "$d/meta" ] || { echo "UNKNOWN $BOX/$name: never launched here"; exit 3; }
 case "$(meta_get "$d" kind)" in
   claude) jq -Rr 'fromjson? | select(.type=="assistant") | .message.content[]? | select(.type=="text") | .text' "$d/stream.jsonl" 2>/dev/null | tail -n "$n" ;;
@@ -2474,7 +2483,7 @@ if [ -s "$d/stderr.log" ]; then echo "--- stderr (tail):"; tail -n 5 "$d/stderr.
 """
 
 
-# `log --last-result`. Args: name. The final message of the worker's latest ENDED turn, whole and
+# `log --last-result`. The final message of the worker's latest ENDED turn, whole and
 # alone on stdout -- what a coordinator parses for EXECUTION_REQUEST / EXECUTION_RESULT and the
 # hand-back -- so no stderr tail follows it (`log` without the flag has that). A turn still in
 # progress has no final message yet: the one printed is its predecessor's, and `status` says
@@ -2489,7 +2498,8 @@ if [ -s "$d/stderr.log" ]; then echo "--- stderr (tail):"; tail -n 5 "$d/stderr.
 #           resume a new process appending a new turn), when its status is SUCCESS; an ERROR or
 #           other status has no final message, nor does a SUCCESS with an empty response.
 # Anything else is one line, `NO RESULT <box>/<name>: <why>`, exit 1 (UNKNOWN stays exit 3).
-LOG_LAST_RESULT = r"""name="$1"; d="$WORKERS/$name"
+LOG_TURNS_ARGS = NamedArgs("log-turns", "name")
+LOG_LAST_RESULT = LOG_TURNS_ARGS.take + r"""d="$WORKERS/$name"
 [ -f "$d/meta" ] || { echo "UNKNOWN $BOX/$name: never launched here"; exit 3; }
 kind=$(meta_get "$d" kind)
 # Each program ends in {text} or {why}. The stream is read ONCE into that object, and the verdict
@@ -2581,7 +2591,7 @@ printf '%s' "$got" | jq -r '.text'
 """
 
 
-# `log --results-since-message` (ludics#2311). Args: name. One JSON array on one line: the final
+# `log --results-since-message` (ludics#2311). Args: LOG_TURNS_ARGS. One JSON array on one line: the final
 # message of each turn a claude worker ended since it read the latest message sent to it, oldest
 # first, for wavedrive.py's THE BURIED MARKER. A turn attach would not report as good (`is_error`
 # not false) or with no text is null, so the array is as long as the turns are many. The boundary is
@@ -2590,7 +2600,7 @@ printf '%s' "$got" | jq -r '.text'
 # Its last echo counts, and a result already seen (by uuid, as claude_results counts) is not a new
 # turn, so a stream that repeats itself only shortens the array. No such message, no echo of it, or
 # another kind of worker is `NO RESULT <box>/<name>: <why>`, exit 1: never the whole stream instead.
-LOG_SINCE_MESSAGE = r"""name="$1"; d="$WORKERS/$name"
+LOG_SINCE_MESSAGE = LOG_TURNS_ARGS.take + r"""d="$WORKERS/$name"
 [ -f "$d/meta" ] || { echo "UNKNOWN $BOX/$name: never launched here"; exit 3; }
 kind=$(meta_get "$d" kind)
 [ "$kind" = claude ] || { echo "NO RESULT $BOX/$name: only a claude worker's stream shows which message a turn had read, not kind '$kind'"; exit 1; }
@@ -2626,15 +2636,15 @@ TARGET_READER = r"""target_line() {
 """
 
 
-# `unstick`'s far side, after ghprobe. Args: name kill stamp mid dwait rid given exp_sid exp_res
-# exp_cnt exp_target (RECORD_TARGET's line) held, then the extra CLI args. An empty stamp is a bare --interrupt, with no message staged.
+# `unstick`'s far side, after ghprobe. Args: UNSTICK_ARGS, then the extra CLI args (exp_target:
+# RECORD_TARGET's line). An empty stamp is a bare --interrupt, with no message staged.
 # held (an interrupt's only; ``workers.open_executions``): the worker's open non-standing registry
 # records as one line, empty for none, or `?<why>` when the registry was not read.
 # When any of exp_sid/exp_res/exp_cnt is non-empty, verify inside the per-worker lock before
 # placing the message into $d/messages AND again at the append/resume boundary that the worker is
 # still parked at that exact basis.
-UNSTICK = _CLAUDE_STREAM_READERS + TARGET_READER + OWN_HOLDS + TURN_LOCK + r"""name="$1" kill="$2" stamp="$3" mid="$4" dwait="$5" rid="$6" given="$7" exp_sid="$8" exp_res="${9}" exp_cnt="${10}" exp_target="${11}" held="${12}"; shift 12
-# "$@": the CLI args the unstick named; given=1 when it named any (`--`, even with none after it).
+UNSTICK_ARGS = NamedArgs("unstick", "name kill stamp mid dwait rid given exp_sid exp_res exp_cnt exp_target held", rest=True)
+UNSTICK = _CLAUDE_STREAM_READERS + TARGET_READER + OWN_HOLDS + TURN_LOCK + UNSTICK_ARGS.take + r"""# "$@": the CLI args the unstick named; given=1 when it named any (`--`, even with none after it).
 # An empty stamp: a bare --interrupt, with no message staged or to place.
 d="$WORKERS/$name"; staged=""; [ -z "$stamp" ] || staged="$STATE/incoming/$name-$stamp.md"
 unstage() { [ -z "$staged" ] || rm -f "$staged"; }
@@ -3012,12 +3022,13 @@ echo "RESUMED $BOX/$name kind=$kind session=$sid resume=$n model=$(meta_get "$d"
 
 
 # RECORD_TARGET (ludics#1459): the record's repository for the near side's lease gate, after
-# TARGET_READER. Args: name. Read under the worker's lock -- the one launch (--replace included),
+# TARGET_READER. Read under the worker's lock -- the one launch (--replace included),
 # unstick and close take -- so it never sees a record half replaced (the old meta moved aside, the
 # new one not yet written), and refused while another holds it. Prints the `target_repo=` line, or
 # nothing for no record or one from before the field (any lease admits those); exit 1 for a lock
 # held or a meta that is there and cannot be read, so the fence never opens on an unread record.
-RECORD_TARGET = TARGET_READER + r"""name="$1"; d="$WORKERS/$name"
+RECORD_ARGS = NamedArgs("record-target", "name")
+RECORD_TARGET = TARGET_READER + RECORD_ARGS.take + r"""d="$WORKERS/$name"
 mkdir -p "$STATE/locks"; wlock="$STATE/locks/$name"
 msg=$(take_lock "$wlock" 0 "lock") || { echo "another launch or unstick of this name is in progress ($msg)"; exit 1; }
 trap 'release_lock "$wlock"' EXIT; trap 'exit 143' TERM HUP INT
@@ -3032,9 +3043,10 @@ target_line "$d" || { echo "cannot read $d/meta"; exit 1; }
 # attach would (DONE/FAILED, exit 0/1). A worker mid-turn, with background tasks listed, or whose
 # latest message has no reply yet (attach's own condition) is refused: close is never an interrupt
 # (that is `unstick --kill`). A worker already ended prints its verdict as it stands, so a
-# close-out can run close over every worker it finished. Args: name cwait exp_target (RECORD_TARGET's
+# close-out can run close over every worker it finished. Args: CLOSE_ARGS (exp_target is RECORD_TARGET's
 # line, re-read with TARGET_READER under the lock as UNSTICK does).
-CLOSE = TARGET_READER + r"""name="$1" cwait="$2" exp_target="${3:-}"; d="$WORKERS/$name"
+CLOSE_ARGS = NamedArgs("close", "name cwait exp_target")
+CLOSE = TARGET_READER + CLOSE_ARGS.take + r"""d="$WORKERS/$name"
 [ -f "$d/meta" ] || { echo "CLOSE REFUSED $BOX/$name: never launched here"; exit 1; }
 mkdir -p "$STATE/locks"; wlock="$STATE/locks/$name"
 msg=$(take_lock "$wlock" 0 "lock") || { echo "CLOSE REFUSED $BOX/$name: another launch, unstick or close of this name is in progress ($msg)"; exit 1; }

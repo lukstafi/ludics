@@ -134,16 +134,18 @@ def preflight_script(cfg: Config, box: str) -> str:
 
 
 def preflight_args(cfg: Config, box: str, codex: str, probe: str, cross: str, cli_args: list[str]) -> list[str]:
-    """The far side's seven words, then the CLI args the worker will run with (ludics#539): the
+    """The far side's named arguments, then the CLI args the worker will run with (ludics#539): the
     Codex probe runs with them, so a model the box's codex cannot serve refuses here."""
     return [
-        codex,
-        probe,
-        knob(cfg, "FLEET_PROBE_TIMEOUT", "120"),
-        fetch_timeout_s(cfg),
-        cross,
-        knob(cfg, "FLEET_CROSS_TIMEOUT", "20"),
-        knob(cfg, "FLEET_GH_TIMEOUT", "30"),
+        *farside.PREFLIGHT_ARGS.words(
+            codex=codex,
+            probe=probe,
+            probe_timeout=knob(cfg, "FLEET_PROBE_TIMEOUT", "120"),
+            fetch_timeout=fetch_timeout_s(cfg),
+            cross=cross,
+            cross_timeout=knob(cfg, "FLEET_CROSS_TIMEOUT", "20"),
+            gh_timeout=knob(cfg, "FLEET_GH_TIMEOUT", "30"),
+        ),
         *cli_args,
     ]
 
@@ -176,8 +178,10 @@ def own_checkout(cfg: Config, words: list[str]) -> str:
         return ""
     box = cfg.local_box or "local"
     # A launch onto this box holds the same lock through its live probes: wait as long as a preflight does.
-    bounds = [fetch_timeout_s(cfg), knob(cfg, "FLEET_PROBE_TIMEOUT", "120"), knob(cfg, "FLEET_GH_TIMEOUT", "30"),
-              knob(cfg, "FLEET_CROSS_TIMEOUT", "20"), siblings_of(cfg, box)]
+    bounds = farside.REFRESH_ARGS.words(
+        fetch_timeout=fetch_timeout_s(cfg), probe_timeout=knob(cfg, "FLEET_PROBE_TIMEOUT", "120"),
+        gh_timeout=knob(cfg, "FLEET_GH_TIMEOUT", "30"), cross_timeout=knob(cfg, "FLEET_CROSS_TIMEOUT", "20"),
+        siblings=siblings_of(cfg, box))
     done = run_on(cfg, box, prelude(cfg, box) + farside.FRESHNESS + farside.REFRESH, bounds, capture=True)
     said = one_line(substitution(done.out).replace("\n", "; "))
     if done.rc != 0:
@@ -586,8 +590,10 @@ def refresh_box(cfg: Config, box: str, *, to_stderr: bool = False) -> int:
     did not answer (asleep, off the network: not checked), REFRESH UNRESOLVED when ssh refused its name."""
     script = prelude(cfg, box) + farside.FRESHNESS + farside.REFRESH
     say = aside if to_stderr else cli.say
+    bounds = farside.REFRESH_ARGS.words(fetch_timeout=knob(cfg, "FLEET_REFRESH_TIMEOUT", "30"), probe_timeout="", gh_timeout="",
+                                        cross_timeout="", siblings="")
     try:
-        done = run_on(cfg, box, script, [knob(cfg, "FLEET_REFRESH_TIMEOUT", "30")], stdout_to_stderr=to_stderr)
+        done = run_on(cfg, box, script, bounds, stdout_to_stderr=to_stderr)
     except BoxRefused as refused:
         # A refusal is this box's line, not the end of the caller: a dispatch's best-effort refresh
         # keeps the dispatch's own status, and `refresh a b` goes on to b.

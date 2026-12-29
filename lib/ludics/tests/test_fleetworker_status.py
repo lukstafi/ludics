@@ -20,6 +20,7 @@ from ludics.fleetworker import __main__ as entry
 from ludics.fleetworker import boardstore, farside, lease, status, takeover, tiprun, transport
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
+from ludics.tests.farwords import words
 from ludics.tests.test_fleetworker_registry import plant
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -586,7 +587,7 @@ class LeaseFactsShell(unittest.TestCase):
                                  (1, f"HALTED: cannot read every lease under {self.leases} on test, so whether your wave's"
                                      " halt stops you is unknown; launches refused\n"))
                 self.assertEqual(self.anchor(lease.HALT_GENERATION, token), (0, "halt unread\n"))
-                self.assertEqual(self.anchor(tiprun.HALT_READ, token), (0, "halt=unread\n"))
+                self.assertEqual(self.anchor(tiprun.HALT_READ, *words(tiprun.HALT_READ_ARGS, token=token)), (0, "halt=unread\n"))
                 self.assertEqual(self.anchor(lease.RELEASE, token, "5"),
                                  (1, f"RELEASE FAILED: cannot read every lease under {self.leases} on test, so whether"
                                      " you hold one is unknown\n"))
@@ -599,7 +600,7 @@ class LeaseFactsShell(unittest.TestCase):
             with self.subTest(token=token, halt="fleet-wide"):
                 self.assertEqual(self.anchor(lease.HALTED, token), (1, "HALTED fleet-wide 2026-12-06T01:00:00Z id=f1 anchor down\n"))
                 self.assertEqual(self.anchor(lease.HALT_GENERATION, token), (0, "halt present f1\n"))
-                self.assertEqual(self.anchor(tiprun.HALT_READ, token), (0, "halt=1\n2026-12-06T01:00:00Z id=f1 anchor down\n"))
+                self.assertEqual(self.anchor(tiprun.HALT_READ, *words(tiprun.HALT_READ_ARGS, token=token)), (0, "halt=1\n2026-12-06T01:00:00Z id=f1 anchor down\n"))
 
     def test_a_token_is_compared_as_written_or_not_at_all(self) -> None:
         """No reader folds or joins a token (ludics#1549): a tab in it, or a second or empty token line,
@@ -691,7 +692,7 @@ class LeaseFactsShell(unittest.TestCase):
         os.chmod(os.path.join(self.leases, "u", "lease"), 0)
         self.assertEqual(self.anchor(lease.HALTED, "U")[0], 1)
         self.assertEqual(self.anchor(lease.HALT_GENERATION, "U"), (0, "halt unread\n"))
-        self.assertEqual(self.anchor(tiprun.HALT_READ, "U"), (0, "halt=unread\n"))
+        self.assertEqual(self.anchor(tiprun.HALT_READ, *words(tiprun.HALT_READ_ARGS, token="U")), (0, "halt=unread\n"))
         self.assertEqual(self.anchor(lease.RELEASE, "U", "5")[0], 1)
         self.assertTrue(os.path.exists(os.path.join(self.leases, "u", "lease")))
 

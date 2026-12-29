@@ -30,6 +30,7 @@ from ludics.fleetworker import __main__ as fleet_main
 from ludics.fleetworker import farside, farsideclose, gate, lease, preflight, transport, workers
 from ludics.fleetworker.__main__ import usage_text
 from ludics.fleetworker.config import Config, load_config
+from ludics.fleetworker.farargs import NAMED_ARGS
 from ludics.fleetworker.gate import uri
 from ludics.fleetworker.preflight import siblings_of, slots_report
 from ludics.fleetworker.supervision import (
@@ -53,6 +54,7 @@ from ludics.fleetworker.waveprep import Prep
 from ludics.prreview.core import Json, JsonStreamError, json_docs, json_stream
 from ludics.prreview.jqsem import JqError, jstr, tojson
 from ludics.tests.fake import git_warning_once, half_made_worktree
+from ludics.tests.farwords import sent, words
 
 SCRIPT = "/repo/issue-wave/scripts/fleet-worker.sh"
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -213,13 +215,15 @@ class OwnCheckout(unittest.TestCase):
     def test_the_refresh_waits_out_a_preflight_holding_the_lock_here(self) -> None:
         cfg = self.config(FLEET_BOXES="box a b", FLEET_PROBE_TIMEOUT="11", FLEET_FETCH_TIMEOUT="13")
         _, _, far, _ = self.call(cfg, "preflight", ["box"], Done(0, ""))
-        self.assertEqual(far.call_args.args[3], ["13", "11", "30", "20", "a b"])
+        refresh = words(farside.REFRESH_ARGS, fetch_timeout="13", probe_timeout="11", gh_timeout="30", cross_timeout="20", siblings="a b")
+        self.assertEqual(far.call_args.args[3], refresh)
         # Both far sides, their lock taken by a stub that says how long it would wait and stops there.
         stub = "checkout_lock() { echo \"wait $1\"; exit 0; }\n"
-        for script, words, want in ((farside.REFRESH, ["13", "11", "30", "20", "a b"], 364),
-                                    (farside.PREFLIGHT, ["0", "1", "11", "13", "a b", "20", "30"], 364),
-                                    (farside.REFRESH, ["13"], 13)):
-            done = subprocess.run(["bash", "-s", "--", *words], input="BOX=box\n" + farside.FRESHNESS + stub + script,
+        preflight_words = words(farside.PREFLIGHT_ARGS, codex="0", probe="1", probe_timeout="11", fetch_timeout="13", cross="a b",
+                                cross_timeout="20", gh_timeout="30")
+        for script, argv, want in ((farside.REFRESH, refresh, 364), (farside.PREFLIGHT, preflight_words, 364),
+                                   (farside.REFRESH, words(farside.REFRESH_ARGS, fetch_timeout="13"), 13)):
+            done = subprocess.run(["bash", "-s", "--", *argv], input="BOX=box\n" + NAMED_ARGS + farside.FRESHNESS + stub + script,
                                   capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stdout), (0, f"wait {want}\n"), done.stderr)
 
@@ -235,7 +239,7 @@ class OwnCheckout(unittest.TestCase):
         bash = "/bin/bash" if os.path.exists("/bin/bash") else "bash"  # 3.2 on macOS
 
         def refresh() -> tuple[int, str]:
-            done = subprocess.run([bash, "-s", "--", "13"], input=script, capture_output=True, text=True)
+            done = subprocess.run([bash, "-s", "--", *words(farside.REFRESH_ARGS, fetch_timeout="13")], input=script, capture_output=True, text=True)
             return done.returncode, done.stdout + done.stderr
 
         with git_warning_once() as reads:
@@ -701,14 +705,14 @@ class LaunchBatch(unittest.TestCase):
 
     def far(self, pins: dict[str, str] | None = None) -> Any:
         def run(*args: object, **kwargs: object) -> Done:
-            script, words = str(args[2]), cast(list[str], args[3])
+            script, (given, extra) = str(args[2]), sent(cast(list[str], args[3]))
             if script.endswith(farside.LAUNCH_FETCH):
                 self.events.append("fetch")
-                return Done(0, (pins or {}).get(words[1], self.SHA) + "\n")
+                return Done(0, (pins or {}).get(given["base"], self.SHA) + "\n")
             self.assertTrue(script.endswith(farside.LAUNCH), "the start, past the gate")
-            self.events.append(f"start {words[0]}")
-            self.modes.append(words[14])
-            self.passed.append(words[15:])
+            self.events.append(f"start {given['name']}")
+            self.modes.append(given["plan_only"])
+            self.passed.append(extra)
             return Done(0, "")
         return run
 
@@ -1186,7 +1190,7 @@ class WorkerRepoFence(unittest.TestCase):
         def far(*call: object, **kwargs: object) -> Done:
             script = str(call[2])
             if script.endswith(farside.RECORD_TARGET):
-                self.assertEqual(call[3], ["w"])
+                self.assertEqual(call[3], words(farside.RECORD_ARGS, name="w"))
                 return record
             later.append(script)
             self.sent.append(cast_args(call[3]))
@@ -1210,14 +1214,14 @@ class WorkerRepoFence(unittest.TestCase):
             self.assertTrue(all(c.kwargs["repo"] == "example/project" for c in gate.call_args_list), gate.call_args_list)
             self.assertEqual(len(later), 1, verb)
             # The line as read goes to the far side, which compares the record's own under the lock.
-            self.assertEqual(self.sent[0][10 if verb == "unstick" else 2], "target_repo=Example/Project")
+            self.assertEqual(sent(self.sent[0])[0]["exp_target"], "target_repo=Example/Project")
 
     def test_a_record_naming_none_is_gated_on_any_lease(self) -> None:
         for verb in ("unstick", "close"):
             rc, _, _, gate, _ = self.verb(verb, Done(0, ""))
             self.assertEqual(rc, 0, verb)
             self.assertTrue(all(c.kwargs["repo"] == "" for c in gate.call_args_list), gate.call_args_list)
-            self.assertEqual(self.sent[0][10 if verb == "unstick" else 2], "")
+            self.assertEqual(sent(self.sent[0])[0]["exp_target"], "")
 
     def test_a_gate_refusal_stages_and_sends_nothing(self) -> None:
         for verb in ("unstick", "close"):
@@ -1263,26 +1267,27 @@ class WorkerRepoFence(unittest.TestCase):
         with open(os.path.join(state, "workers", "w", "meta"), "w") as f:
             f.write(meta)
         stub = (f"set -uo pipefail\nBOX=far\nSTATE={shlex.quote(state)}\nWORKERS=\"$STATE/workers\"\n"
-                "take_lock() { return 0; }\nrelease_lock() { return 0; }\n" + stubs)
+                "take_lock() { return 0; }\nrelease_lock() { return 0; }\n" + NAMED_ARGS + stubs)
         return subprocess.run(["/bin/bash", "-s", "--", *args], input=stub + script, text=True, capture_output=True, check=False)
 
     def test_the_record_target_line_tells_absent_from_present(self) -> None:
         for meta, want in (("kind=claude\ntarget_repo=o/r\n", "target_repo=o/r"), ("kind=claude\n", ""),
                            ("target_repo=\nkind=claude\n", "target_repo=")):
-            done = self.far_side(farside.RECORD_TARGET, meta, ["w"])
+            done = self.far_side(farside.RECORD_TARGET, meta, words(farside.RECORD_ARGS, name="w"))
             self.assertEqual((done.returncode, done.stdout.rstrip("\n")), (0, want), meta)
-        self.assertEqual(self.far_side(farside.RECORD_TARGET, "", ["none"]).stdout, "", "no record names nothing")
+        self.assertEqual(self.far_side(farside.RECORD_TARGET, "", words(farside.RECORD_ARGS, name="none")).stdout, "", "no record names nothing")
 
     def test_a_read_error_past_the_readable_check_never_reads_as_naming_nothing(self) -> None:
         # The meta passes -f and -r; the reader itself fails (grep's status 2), as an I/O error would.
         failing = "grep() { return 2; }\n"
-        done = self.far_side(farside.RECORD_TARGET, "kind=claude\n", ["w"], failing)
+        done = self.far_side(farside.RECORD_TARGET, "kind=claude\n", words(farside.RECORD_ARGS, name="w"), failing)
         self.assertEqual((done.returncode, done.stdout.strip()), (1, f"cannot read {self.dir}/state/workers/w/meta"))
         # ...and under the lock, against an admitted legacy (empty) line, both verbs refuse.
-        done = self.far_side(farside.CLOSE, "kind=claude\n", ["w", "1", ""], failing)
+        done = self.far_side(farside.CLOSE, "kind=claude\n", words(farside.CLOSE_ARGS, name="w", cwait="1"), failing)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("CLOSE REFUSED far/w: its record's repository could not be read or changed", done.stdout)
-        done = self.far_side(farside.UNSTICK, "kind=claude\n", ["w", "0", "1234", "mid", "5", "", "0", "", "", "", "", ""], failing)
+        unstick = {"name": "w", "kill": "0", "stamp": "1234", "mid": "mid", "dwait": "5", "given": "0"}
+        done = self.far_side(farside.UNSTICK, "kind=claude\n", words(farside.UNSTICK_ARGS, **unstick), failing)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("UNSTICK REFUSED far/w: its record's repository could not be read or changed", done.stdout)
 
@@ -1295,7 +1300,7 @@ class WorkerRepoFence(unittest.TestCase):
         released = os.path.join(self.dir, "released")
         stub = (f"set -uo pipefail\nBOX=far\nSTATE={shlex.quote(state)}\nWORKERS=\"$STATE/workers\"\n"
                 f"take_lock() {{ return 0; }}\nrelease_lock() {{ : > {shlex.quote(released)}; }}\n")
-        done = subprocess.run(["/bin/bash", "-s", "--", "w"], input=stub + farside.RECORD_TARGET,
+        done = subprocess.run(["/bin/bash", "-s", "--", *words(farside.RECORD_ARGS, name="w")], input=stub + NAMED_ARGS + farside.RECORD_TARGET,
                               text=True, capture_output=True, check=False, timeout=20)
         self.assertEqual((done.returncode, done.stdout.strip()), (1, f"cannot read {record}/meta"), done.stderr)
         self.assertTrue(os.path.exists(released), "the worker's lock is released on the refusal")
@@ -1303,7 +1308,7 @@ class WorkerRepoFence(unittest.TestCase):
     def test_the_record_is_read_under_the_workers_lock_and_refused_while_another_holds_it(self) -> None:
         # A launch --replace holds the lock from archiving the old meta to writing the new one.
         held = 'take_lock() { echo "held by pid 7"; return 1; }\n'
-        done = self.far_side(farside.RECORD_TARGET, "kind=claude\ntarget_repo=o/r\n", ["w"], held)
+        done = self.far_side(farside.RECORD_TARGET, "kind=claude\ntarget_repo=o/r\n", words(farside.RECORD_ARGS, name="w"), held)
         self.assertEqual((done.returncode, done.stdout.strip()),
                          (1, "another launch or unstick of this name is in progress (held by pid 7)"))
         self.assertIn('take_lock "$wlock" 0 "lock"', farside.RECORD_TARGET)
@@ -1318,11 +1323,13 @@ class WorkerRepoFence(unittest.TestCase):
             self.assertEqual(later, [])
 
     def test_close_refuses_under_the_lock_a_record_whose_repository_changed(self) -> None:
-        done = self.far_side(farside.CLOSE, "kind=claude\ntarget_repo=o/other\n", ["w", "1", "target_repo=o/r"])
+        done = self.far_side(farside.CLOSE, "kind=claude\ntarget_repo=o/other\n",
+                             words(farside.CLOSE_ARGS, name="w", cwait="1", exp_target="target_repo=o/r"))
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("CLOSE REFUSED far/w: its record's repository could not be read or changed after the lease was checked", done.stdout)
         done = self.far_side(farside.UNSTICK, "kind=claude\ntarget_repo=o/other\n",
-                             ["w", "0", "1234", "mid", "5", "", "0", "", "", "", "target_repo=o/r", ""])
+                             words(farside.UNSTICK_ARGS, name="w", kill="0", stamp="1234", mid="mid", dwait="5", given="0",
+                                   exp_target="target_repo=o/r"))
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("UNSTICK REFUSED far/w: its record's repository could not be read or changed after the lease was checked", done.stdout)
         for script in (farside.RECORD_TARGET, farside.UNSTICK, farside.CLOSE):
@@ -1365,9 +1372,14 @@ class WorkerRepoFence(unittest.TestCase):
             rc = workers.cmd_launch(cfg, ["local", "w", "--target-repo", "Example/Project", "--kind", "codex",
                                           "--cwd", "/checkout", "--brief", brief.name, "--", "--model", "m"])
         self.assertEqual(rc, 0)
-        # The far side's 15 positional words, the target and plan_only last, then the CLI args (LAUNCH_WORKTREE's shift 15).
-        self.assertEqual(seen[-1][13:], ["example/project", "0", "--model", "m"])
-        self.assertIn('target="${14}" plan_only="${15}"; shift 15', farside.LAUNCH_WORKTREE)
+        given, extra = sent(seen[-1])
+        self.assertEqual((given["target"], given["plan_only"], extra), ("example/project", "0", ["--model", "m"]))
+
+
+def launch_words(name: str, **given: str) -> list[str]:
+    """A codex launch's words, with a test's defaults for the arguments that cannot be empty."""
+    return words(farside.LAUNCH_ARGS, **{"name": name, "kind": "codex", "coord": "coord", "replace": "0", "stamp": "stamp",
+                                         "fetch_timeout": "5", "fbox": "far", "plan_only": "0", **given})
 
 
 def cast_args(value: object) -> list[str]:
@@ -2175,10 +2187,10 @@ exec "$REAL_TMUX" -f /dev/null "$@"
             if refuse:
                 (record / "run.sh").mkdir()
             script = farside.UNSTICK
-            args = ["w", "0", "stamp", "mid", "5", "", "1", "", "", "", "", ""]
+            args = words(farside.UNSTICK_ARGS, name="w", kill="0", stamp="stamp", mid="mid", dwait="5", given="1")
         else:
             script = farside.LAUNCH
-            args = ["w", "codex", self.dir, "", "", "", "", "coord", "0", "stamp", "5", "", "far", "", "0"]
+            args = launch_words("w", cwd=self.dir)
             if refuse:
                 env["REFUSE_WORKER"] = "1"
         done = subprocess.run(
@@ -2247,7 +2259,7 @@ exec "$REAL_TMUX" -f /dev/null "$@"
             del env["GIT_DIR"]
         (root / "incoming").mkdir()
         (root / "incoming/w-stamp.md").write_text("hello\n")
-        args = ["w", "codex", str(repo), "", "", base, "", "coord", "0", "stamp", "5", "", "far", "o/r", "1"]
+        args = launch_words("w", cwd=str(repo), base=base, target="o/r", plan_only="1")
         done = subprocess.run(["bash", "-s", "--", *args], input=farside.HELPERS + farside.ghprobe("5") + farside.LAUNCH,
                               env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(done.returncode, 0, done)
@@ -2282,12 +2294,11 @@ exec "$REAL_TMUX" -f /dev/null "$@"
 
         with half_made_worktree(str(root / "repo"), of="fetch") as fetches:  # another add's (ludics#2241)
             env["PATH"] = os.environ["PATH"]
-            self.assertEqual(far(farside.LAUNCH_FETCH, str(root / "repo"), "origin/main", "10"), want)
+            self.assertEqual(far(farside.LAUNCH_FETCH, *words(farside.LAUNCH_FETCH_ARGS, repo=str(root / "repo"), base="origin/main", fetch_timeout="10")), want)
             self.assertEqual(len(fetches()), 2)
         with half_made_worktree(str(root / "repo")) as adds:  # another add's (ludics#2187)
             env["PATH"] = os.environ["PATH"]
-            made = far(farside.LAUNCH_PREPARE, "w", "codex", "", str(root / "repo"), "claude/w", want, "", "coord", "0", "stamp",
-                       "5", "", "far", "o/r", "1")
+            made = far(farside.LAUNCH_PREPARE, *launch_words("w", repo=str(root / "repo"), branch="claude/w", base=want, target="o/r", plan_only="1"))
             self.assertEqual(len(adds()), 2)
         read = subprocess.run([real, "-C", made, "rev-parse", "HEAD", "--path-format=absolute", "--git-common-dir"],
                               check=True, capture_output=True, text=True).stdout.splitlines()
@@ -2305,8 +2316,8 @@ exec "$REAL_TMUX" -f /dev/null "$@"
                "CDPATH": str(root / "links")}
 
         def prepared(name: str, repo: str, where: Path) -> subprocess.CompletedProcess[str]:
-            return subprocess.run(["bash", "-s", "--", name, "codex", "", repo, f"claude/{name}", want, "", "coord", "0", "stamp",
-                                   "5", "", "far", "o/r", "1"], input=farside.HELPERS + farside.ghprobe("5") + farside.LAUNCH_PREPARE,
+            return subprocess.run(["bash", "-s", "--", *launch_words(name, repo=repo, branch=f"claude/{name}", base=want, target="o/r",
+                                                               plan_only="1")], input=farside.HELPERS + farside.ghprobe("5") + farside.LAUNCH_PREPARE,
                                   cwd=where, env=env, capture_output=True, text=True, timeout=30)
 
         for name, repo, where in (("name", "repo", root), ("dot", ".", root / "repo"), ("link", "repo", root / "links"),
@@ -2328,8 +2339,8 @@ exec "$REAL_TMUX" -f /dev/null "$@"
         subprocess.run(["git", "clone", "-q", str(root / "repo"), str(root / "repo\n")], check=True)
         (root / "repo\n/src").mkdir()
         env = {**os.environ, "STATE": self.dir, "BOX": "far", "BOX_IS_LOCAL": "0", "TMUX_SOCKET": self.sock}
-        done = subprocess.run(["bash", "-s", "--", "w", "codex", "", ".", "claude/w", want, "", "coord", "0", "stamp", "5", "",
-                               "far", "o/r", "1"], input=farside.HELPERS + farside.ghprobe("5") + farside.LAUNCH_PREPARE,
+        done = subprocess.run(["bash", "-s", "--", *launch_words("w", repo=".", branch="claude/w", base=want, target="o/r", plan_only="1")],
+                              input=farside.HELPERS + farside.ghprobe("5") + farside.LAUNCH_PREPARE,
                               cwd=root / "repo\n/src", env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual((done.returncode, done.stdout),
                          (1, "LAUNCH REFUSED far/w: the path of the checkout at . is empty or holds a newline\n"))
@@ -2350,7 +2361,7 @@ exec "$REAL_TMUX" -f /dev/null "$@"
         self.addCleanup(closed.chmod, 0o700)
         (root / "incoming").mkdir()
         (root / "incoming/w-stamp.md").write_text("hello\n")
-        args = ["w", "codex", str(closed), "", "", "", "", "coord", "0", "stamp", "5", "", "far", "o/r", "1"]
+        args = launch_words("w", cwd=str(closed), target="o/r", plan_only="1")
         done = subprocess.run(["bash", "-s", "--", *args], input=farside.HELPERS + farside.ghprobe("5") + farside.LAUNCH,
                               cwd=root / "launcher", env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual((done.returncode, done.stdout), (1, f"LAUNCH REFUSED far/w: cannot enter {closed}\n"))

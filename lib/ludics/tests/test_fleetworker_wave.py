@@ -344,7 +344,7 @@ def last_results_jq(streams: Sequence[str]) -> list[str]:
             with open(os.path.join(record, "stream.jsonl"), "w") as f:
                 f.write(stream)
         script = (f"STATE={shlex.quote(state)}\nBOX=box\nTMUX_SOCKET=\n" + farside.HELPERS
-                  + 'for w in "$@"; do (set -- "$w"\n' + farside.LOG_LAST_RESULT + "\n); printf '\\0%s\\0' \"$?\"; done\n")
+                  + 'for w in "$@"; do (set -- name="$w"\n' + farside.LOG_LAST_RESULT + "\n); printf '\\0%s\\0' \"$?\"; done\n")
         done = subprocess.run(["bash", "-c", script, "last-result", *names], capture_output=True, check=False)
     parts = done.stdout.decode("utf-8", "surrogateescape").split("\0")
     err = done.stderr.decode("utf-8", "replace")

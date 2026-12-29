@@ -374,6 +374,7 @@ from ludics import bgrun, cli, integrationlegs, proc
 from ludics.fleetworker.config import Config, fetch_timeout_s
 from ludics.fleetworker import gate, lease, revision
 from ludics.fleetworker.execution import field, gh_timeout, listing, pending_windows, record_of, records_of, same_checkout
+from ludics.fleetworker.farargs import NamedArgs
 from ludics.fleetworker.farside import WHOLE_STATUS
 from ludics.fleetworker.identity import die, my_token
 from ludics.fleetworker.leg import BASE, FLOOR, PIN, WORKTREE, disk_claims, min_free_gib
@@ -424,8 +425,9 @@ HALT_TEST = re.compile(r"(?<![^\s(,;])test=([A-Za-z0-9_@./+-]+)")
 # credit branch, tested sha and request (empty when inapplicable), this run's request id, then the command. Prints `base=` (THE BASE's words), `dir=` and `slot=held|ended|unsettled`
 # (and `said=`: for ended the log's first line, for unsettled bg-run.sh wait's), or one
 # TIP-RUN REFUSED line, exit 1, when nothing was started.
-FAR = WHOLE_STATUS + PIN + WORKTREE + FLOOR + BASE + r"""co="$1" sha="$2" runs="$3" fw="$4" kind="$5" settle="$6" backend="$7" min_free="$8" base="$9" base_how="${10}" fetch_timeout="${11}" reserved="${12}" credit_branch="${13}" tested="${14}" tested_run="${15}" request="${16}"; shift 16
-refuse() { printf '%s\n' "TIP-RUN REFUSED: $*"; exit 1; }
+FAR_ARGS = NamedArgs("tip-run", "co sha runs fw kind settle backend min_free base base_how fetch_timeout reserved credit_branch tested"
+                                " tested_run request", rest=True)
+FAR = WHOLE_STATUS + PIN + WORKTREE + FLOOR + BASE + FAR_ARGS.take + r"""refuse() { printf '%s\n' "TIP-RUN REFUSED: $*"; exit 1; }
 [ -n "$runs" ] || runs="$(expand_tilde "$STATE")/tip-runs"
 [ -n "$fw" ] || fw="$(expand_tilde "$SKILLS_REPO")/issue-wave/scripts/fleet-worker.sh"
 [ -x "$fw" ] || refuse "no executable fleet-worker.sh at $fw on $BOX"
@@ -1229,11 +1231,16 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
     backend = loop_backend(fields)  # a GPU loop's: the far side checks it and the record is marked
     checked = backend or parsed.pin_backend  # THE PINNED CC LOOP: checked, never marked
     base, base_how = (parsed.base, "--base") if parsed.base else (parsed.tip, "--tip") if parsed.tip else ("", "")
-    far = [parsed.checkout, sha, parsed.runs, fw, kind, str(SETTLE), checked, min_free, base, base_how, fetch_timeout,
-           parsed.reserved]
+
+    def far_words(credit_branch: str, tested: str, tested_run: str) -> list[str]:
+        return [*FAR_ARGS.words(
+            co=parsed.checkout, sha=sha, runs=parsed.runs, fw=fw, kind=kind, settle=str(SETTLE), backend=checked,
+            min_free=min_free, base=base, base_how=base_how, fetch_timeout=fetch_timeout, reserved=parsed.reserved,
+            credit_branch=credit_branch, tested=tested, tested_run=tested_run, request=request_id), *parsed.command]
+
     offer = candidates(parsed, fields, records)
     script = prelude(cfg, box) + disk_claims(records, box, request_id) + FAR
-    done = run_on(cfg, box, script, [*far, *offer, request_id, *parsed.command], capture=True)
+    done = run_on(cfg, box, script, far_words(*offer), capture=True)
     answer = far_facts(done.out).get("credit")
     if offer[0] and done.rc == 0 and answer:
         tested, _, citation = answer.partition(" ")
@@ -1256,7 +1263,7 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
             cli.say(f"TIP-RUN UNKNOWN {request_id}: could not confirm the credit; reconcile it")
             return 4
         aside(f"TIP-RUN NOTE {request_id}: credit refused, starting the suite")
-        done = run_on(cfg, box, script, [*far, "", "", "", request_id, *parsed.command], capture=True)
+        done = run_on(cfg, box, script, far_words("", "", ""), capture=True)
     text = done.out.rstrip("\n")
     if done.unreachable:
         uncertain = {"request_id": request_id, "state": "uncertain",
@@ -1310,8 +1317,8 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
 # Prints wait's one line and exits with its code
 # (its heartbeats go to stderr, passed through), or one TIP-RUN REFUSED line, exit 1, for a
 # directory that is not there.
-WAIT_HEAD = r"""dir="$1" within="$2"
-[ -d "$dir" ] || { echo "TIP-RUN REFUSED: no run directory $dir on $BOX"; exit 1; }
+WAIT_ARGS = NamedArgs("tip-run-wait", "dir within")
+WAIT_HEAD = WAIT_ARGS.take + r"""[ -d "$dir" ] || { echo "TIP-RUN REFUSED: no run directory $dir on $BOX"; exit 1; }
 exec bash -s -- wait "$dir" --within "$within"
 """
 
@@ -1394,7 +1401,7 @@ def cmd_wait(cfg: Config, parsed: WaitArgs) -> int:
     except OSError as exc:
         die(f"execution tip-run --wait: cannot read {bg_script} ({exc.strerror})")
     script = prelude(cfg, box) + WAIT_HEAD + source
-    done = run_on(cfg, box, script, [run_dir, str(parsed.within)], capture=True)
+    done = run_on(cfg, box, script, WAIT_ARGS.words(dir=run_dir, within=str(parsed.within)), capture=True)
     lines = done.out.rstrip("\n").split("\n")
     said = lines[-1] if lines else ""
     if done.unreachable:
@@ -1434,8 +1441,8 @@ def concluded(cfg: Config, record: dict[str, Any], tip: str) -> int:
 # Far side of THE HALT NOTE's test match, on the box holding the run's directory. Args: the log,
 # then the names. Prints `log=1` (else `log=0` alone), then `named=<name>` for each name the log
 # holds as a fixed string between non-word characters, `unread=<name>` for one grep could not read.
-LOG_NAMES = r"""log="$1"; shift
-[ -f "$log" ] || { printf 'log=0\n'; exit 0; }
+LOG_NAMES_ARGS = NamedArgs("log-names", "log", rest=True)
+LOG_NAMES = LOG_NAMES_ARGS.take + r"""[ -f "$log" ] || { printf 'log=0\n'; exit 0; }
 printf 'log=1\n'
 for name in "$@"; do
   LC_ALL=C grep -a -F -w -q -e "$name" "$log" </dev/null 2>/dev/null; grc=$?
@@ -1446,9 +1453,10 @@ done
 
 # Far side of ``red_lines``, on the box holding the run's directory. Args: the log, a grep -E pattern.
 # Prints `log=1` then the first matching lines, `log=0` for no log; exits 3 when grep could not read either.
-LOG_LINES = r"""[ -f "$1" ] || { printf 'log=0\n'; exit 0; }
+LOG_LINES_ARGS = NamedArgs("log-lines", "log pattern")
+LOG_LINES = LOG_LINES_ARGS.take + r"""[ -f "$log" ] || { printf 'log=0\n'; exit 0; }
 printf 'log=1\n'
-LC_ALL=C grep -a -E -m 200 -e "$2" "$1" </dev/null 2>/dev/null; grc=$?
+LC_ALL=C grep -a -E -m 200 -e "$pattern" "$log" </dev/null 2>/dev/null; grc=$?
 [ "$grc" -le 1 ] || exit 3
 """
 
@@ -1456,7 +1464,7 @@ LC_ALL=C grep -a -E -m 200 -e "$2" "$1" </dev/null 2>/dev/null; grc=$?
 def red_lines(cfg: Config, box: str, run_dir: str, pattern: str) -> list[str] | str:
     """The distinct lines of the run's log that <pattern> matches, blanks folded (waveloop.py, THE RED
     LINES), or why they could not be read."""
-    done = run_on(cfg, box, prelude(cfg, box) + LOG_LINES, [f"{run_dir}/log", pattern], capture=True)
+    done = run_on(cfg, box, prelude(cfg, box) + LOG_LINES, LOG_LINES_ARGS.words(log=f"{run_dir}/log", pattern=pattern), capture=True)
     if done.unreachable:
         return no_answer(done, box)
     lines = done.out.rstrip("\n").split("\n")  # grep's records: a progress line's carriage returns split none
@@ -1471,7 +1479,8 @@ def red_lines(cfg: Config, box: str, run_dir: str, pattern: str) -> list[str] | 
 # marker's path, in a state directory that can be searched: the registry's ``absent``), `halt=1`
 # then the marker's text, or `halt=unread` (a state directory that cannot be searched, or a marker
 # there that cannot be read: a non-regular file, an unreadable file, a dangling or looping link).
-HALT_READ = lease.LEASES + lease.HALT_STATE + r"""caller_halt "${1:-}" || { printf 'halt=unread\n'; exit 0; }
+HALT_READ_ARGS = NamedArgs("halt-read", "token")
+HALT_READ = lease.LEASES + lease.HALT_STATE + HALT_READ_ARGS.take + r"""caller_halt "$token" || { printf 'halt=unread\n'; exit 0; }
 if [ "$halt_present" = 0 ]; then printf 'halt=0\n'; exit 0; fi
 printf 'halt=1\n%s\n' "$halt_text"
 """
@@ -1480,7 +1489,7 @@ printf 'halt=1\n%s\n' "$halt_text"
 def read_halt(cfg: Config) -> str | None | tuple[str]:
     """THE HALT NOTE's halt: the reason the standing halt's marker states, None with no halt, or
     (why,) when it could not be read (a marker the registry would refuse, as empty, included)."""
-    done = run_on(cfg, cfg.anchor, prelude(cfg, cfg.anchor) + HALT_READ, [my_token(cfg)], capture=True)
+    done = run_on(cfg, cfg.anchor, prelude(cfg, cfg.anchor) + HALT_READ, HALT_READ_ARGS.words(token=my_token(cfg)), capture=True)
     if done.unreachable:
         return (no_answer(done, f"the anchor {cfg.anchor}"),)
     said, _, marker = done.out.partition("\n")
@@ -1523,7 +1532,7 @@ def commit_match(cfg: Config, repo: str, commit: str, sha: str) -> str | None | 
 
 def log_names(cfg: Config, box: str, run_dir: str, names: list[str]) -> set[str] | str:
     """The names the run's log holds (LOG_NAMES), or why the log could not be read."""
-    done = run_on(cfg, box, prelude(cfg, box) + LOG_NAMES, [f"{run_dir}/log", *names], capture=True)
+    done = run_on(cfg, box, prelude(cfg, box) + LOG_NAMES, [*LOG_NAMES_ARGS.words(log=f"{run_dir}/log"), *names], capture=True)
     if done.unreachable:
         return no_answer(done, box)
     lines = done.out.rstrip("\n").split("\n")
