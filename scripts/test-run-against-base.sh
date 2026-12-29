@@ -3076,7 +3076,7 @@ for option in --mutants --check-mutants; do
   run_rab test-parts.sh --also test-parts.sh --red '^FAIL' "a  b" "$option" "$TMP/m.toml" --jobs 3
   refused=$rc
   said=$out
-  fixed=$(sed -nE "s/.*every other word stays the suite's\\): //p" <<<"$said")
+  fixed=$(sed -nE "s/.* stays the suite's: //p" <<<"$said")
   as_printed "${fixed:-false}"
   want='ARGC=3 ARGS=[a  b --jobs 3]'
   [ "$option" = --mutants ] && ran=2 || ran=0
@@ -3088,7 +3088,7 @@ for option in --mutants --check-mutants; do
   fi
 done
 run_rab test-parts.sh --also test-parts.sh "a  b" --mutants "$TMP/m.toml"
-as_printed "$(sed -nE 's/.* itself: (.*)\)$/\1/p' <<<"$out")"
+as_printed "$(sed -nE 's/.* itself: (.*)\)$/\1/p' <<<"$out" | grep .)"
 if [ "$rc" -eq 1 ] && grep -qxF "ARGC=3 ARGS=[a  b --mutants $TMP/m.toml]" <<<"$out"; then
   ok "...and the other printed command gives the suite the word itself"
 else
@@ -3100,6 +3100,32 @@ if [ "$rc" -eq 125 ] && grep -qF -- '--jobs 2 test-parts.sh --mutants FILE one' 
 else
   ko "a misplaced --mutants with no file: rc=$rc -- $out"
 fi
+# Beside a stray `--` too, wherever it stands, one printed command is enough.
+stray() { # WANT-ARGC-LINE ARGS...: the refusal's first printed command makes the batch, whose suite gets those words
+  local want=$1 fixed
+  shift
+  run_rab "$@"
+  local refused=$rc said=$out
+  fixed=$(sed -nE -e 's/ \(or[, ].*//' -e "s/.*(stays the suite's|drop the \`--\`): //p" <<<"$said")
+  as_printed "${fixed:-false}"
+  if [ "$refused" -eq 125 ] && ! grep -q '^ARGC=' <<<"$said" && [ "$rc" -eq 0 ] && [ "$(grep -cxF "$want" <<<"$out")" -eq 2 ]; then
+    ok "...and the command printed for $(printf '%q ' "$@" | sed "s|$TMP/||g")is the batch"
+  else
+    ko "a stray -- with a misplaced --mutants: rc=$refused -- $said -- then [$fixed]: rc=$rc -- $out"
+  fi
+}
+stray 'ARGC=1 ARGS=[one]' test-parts.sh --also test-parts.sh -- one --mutants "$TMP/m.toml"
+stray 'ARGC=1 ARGS=[one]' --also test-parts.sh --red '^FAIL' -- test-parts.sh one --mutants "$TMP/m.toml"
+stray 'ARGC=2 ARGS=[--base one]' test-parts.sh --also test-parts.sh --red '^FAIL' -- --base one --mutants "$TMP/m.toml"
+# Only the two words as they are spelled: a startup file that makes bash match without regard to case adds none.
+for word in --MUTANTS --CHECK-MUTANTS; do
+  BASH_ENV="$TMP/startup.sh" run_rab test-parts.sh --also test-parts.sh --base fixed one "$word" x
+  if [ "$rc" -eq 0 ] && grep -qxF "ARGC=3 ARGS=[one $word x]" <<<"$out"; then
+    ok "...and $word is the suite's word, under a startup file too"
+  else
+    ko "$word among the suite's words: rc=$rc -- $out"
+  fi
+done
 # The line about the whole suite, for a batch of either form (the other two are above).
 printf '%s\n' 'lib.sh s/+/-/' >"$BM"
 arg_mutant "a" >"$TMP/m.toml"
@@ -3594,6 +3620,7 @@ done
 ls "$at" | grep -c '^on' >"$at/seen.$name"
 sleep 1
 ls "$at" | grep -c '^on' >>"$at/seen.$name"
+[ "$name" != c ] || sleep 3
 : >"$at/done.$name"
 rm "$at/on.$name"
 EOF
@@ -3618,11 +3645,14 @@ else
   ko "runs with no mutant side by side: rc=$rc, at most $(most_lists) at once -- $out"
 fi
 if [ "$(grep -cxF 'after 3' <<<"$out")" -eq 3 ]; then ok "...and the first mutant starts when all of them have ended"; else ko "a mutant before the runs with none ended -- $out"; fi
-caps=$(sed -nE 's/^run-against-base: batch: the run with no mutant \(.*\) took ([0-9]+)s, so each mutant \(.*\) is stopped after ([0-9]+)s .*/\1 \2/p' <<<"$out")
-if [ "$(grep -c . <<<"$caps")" -eq 3 ] && [ -z "$(awk '$2 != 6 * $1' <<<"$caps")" ]; then
-  ok "...and each list's cap is 6 times what its own run took"
+# `c` takes three seconds more, so its cap is no other list's.
+caps=$(sed -nE 's/^run-against-base: batch: the run with no mutant \(.* ([abc])\) took ([0-9]+)s, so each mutant \(.*\) is stopped after ([0-9]+)s .*/\1 \3 \2/p' <<<"$out" | sort)
+ran=$(awk '/^run-against-base: batch: \[[1-3]\/3\] / { name = $NF } /^run-against-base: timeout: / && name { print name, $NF + 0 }' <<<"$out" | sort)
+if [ "$(grep -c . <<<"$caps")" -eq 3 ] && [ -z "$(awk '$2 != 6 * $3' <<<"$caps")" ] && [ "$ran" = "$(cut -d' ' -f1,2 <<<"$caps")" ] \
+  && [ "$(awk '{ print $2 }' <<<"$caps" | sort -n | tail -n 1)" = "$(awk '$1 == "c" { print $2 }' <<<"$caps")" ] && [ "$(awk '{ print $2 }' <<<"$caps" | sort -u | grep -c .)" -ge 2 ]; then
+  ok "...and each mutant's cap is 6 times what its own list's run took"
 else
-  ko "caps of runs with no mutant side by side: [$caps] -- $out"
+  ko "caps of runs with no mutant side by side: [$caps], ran under [$ran] -- $out"
 fi
 LISTS_WAIT=2 lists_run $((box * 2 / 3)) a b c
 if [ "$rc" -eq 0 ] && [ "$(most_lists)" = 1 ]; then

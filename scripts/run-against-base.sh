@@ -207,10 +207,10 @@
 # uncommitted edits` when it was a snapshot of an edited working tree. A run's output is shown whole
 # once the batch sees that it has ended, under its `batch: [<k>/<n>]` header, so not in the order of the
 # file. THE CAP grows by one time of the run with no mutant for each run beside it, since they share the box.
-# That rule is the same where the runs with no mutant went side by side: what one took then counts some of
-# what the others cost it, so its mutants' cap may be longer than after a run alone, and never shorter. A
-# cap too long costs time on a mutant that hangs; one too short would call a kill a hang. Each run, with a
-# mutant or with none, may hold as much as MEMORY says, so <n> is lowered, and the batch says so, until that many
+# That rule is the same where the runs with no mutant went side by side. The time is the one observed, in
+# whole seconds, so what the others cost a run may lengthen its mutants' cap; the rule takes nothing off for
+# that, since a cap too long costs time on a mutant that hangs, and one too short calls a kill a hang.
+# Each run, with a mutant or with none, may hold as much as MEMORY says, so <n> is lowered, and the batch says so, until that many
 # limits fit the box's physical memory; where not one does, or with no limit (0) for an <n> above 1,
 # the batch is refused (125). BOUNDARY: the
 # memory is all that the box has, not what is free, nor a container's share. The CPUs are not counted,
@@ -381,6 +381,22 @@ esac
 # shellcheck disable=SC2016 # expanded by the inner bash
 [ -z "$(BASH_ENV='' "$BASH" -c 'kill -INT $$; echo ignored' 2>/dev/null)" ] \
   || die "SIGINT is ignored here (a script's \`&\` does that), and the suite would inherit it, so its result would not be the base's: nothing ran. Start the helper in the foreground, or through issue-wave/scripts/bg-run.sh"
+# split_words <word>...: of the suite's words, sets moved to each --mutants and --check-mutants with its file (FILE
+# where none follows), and kept to the others. By `[`, not `case`, which a caller's startup file can make
+# blind to capitals: only these two words, as they are spelled, are not the suite's (#2325).
+split_words() {
+  moved=()
+  kept=()
+  while [ $# -gt 0 ]; do
+    if [ "$1" = --mutants ] || [ "$1" = --check-mutants ]; then
+      moved+=("$1" "${2-FILE}")
+      [ $# -eq 1 ] || shift
+    else
+      kept+=("$1")
+    fi
+    shift
+  done
+}
 CMD_MODE=
 suite_arg=
 have_suite=
@@ -437,7 +453,12 @@ while [ $# -gt "$SUITE_WORDS" ]; do
       # tree's suite) drops the `--`; the command form runs the run tree's copy of a checkout file.
       shift
       [ $# -ge 1 ] || die "$(shell_join ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} --) names no suite path and no program after the --; usage: run-against-base.sh [options] <suite-path> [options] [suite args...], or run-against-base.sh [options] --command [options] -- <program> [args...]"
-      die "a \`--\` ends the options only in the command form, after --command; for the working tree's suite, drop the \`--\`: $(shell_join "$SELF" ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} "$@") (or for the command form, which runs the run tree's copy of a checkout file unless --also carries it: $(shell_join "$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} -- "$@"))"
+      split_words "$@"
+      fixed=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} -- "$@")
+      # A program may take --mutants itself; --jobs and --red take a batch.
+      [ -n "$MUTANTS_FILE" ] || [ $((${#LEAD[@]} + ${#RED_ARGS[@]})) -eq 0 ] \
+        || fixed=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} ${moved[@]+"${moved[@]}"} -- ${kept[@]+"${kept[@]}"})
+      die "a \`--\` ends the options only in the command form, after --command; for the working tree's suite, drop the \`--\`: $(shell_join "$SELF" ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} ${moved[@]+"${moved[@]}"} ${kept[@]+"${kept[@]}"}) (or for the command form, which runs the run tree's copy of a checkout file unless --also carries it: $(shell_join "${fixed[@]}"))"
     fi
     [ -n "$CMD_MODE" ] || break
     shift
@@ -532,6 +553,14 @@ if [ -n "$CMD_MODE" ]; then
   shift
 fi
 
+# A batch's option among the suite's words, which the suite form refuses below, is a batch asked for. A batch's own
+# run is not looked at: its words are the suite's, by count.
+moved=()
+[ -n "$CMD_MODE" ] || [ "$SUITE_WORDS" -gt 0 ] || split_words "$@"
+batch=$MUTANTS_FILE
+[ "${#moved[@]}" -eq 0 ] || batch=1
+[ "${#RED_ARGS[@]}" -eq 0 ] || [ -n "$batch" ] || die "--red names a mutant batch's red lines; it takes --mutants <file>"
+[ "${#LEAD[@]}" -eq 0 ] || [ -n "$batch" ] || die "--jobs runs a batch's mutants side by side; it takes --mutants <file>"
 # check_ere <what> <pattern>: grep -E accepts it (exit 1 on empty input; a malformed pattern is 2).
 check_ere() {
   printf '' | grep -a -E -e "$2" >/dev/null 2>&1
@@ -851,6 +880,24 @@ else
     *) cmd_run=("./$suite_arg") ;;
     esac
   fi
+  if [ "${#moved[@]}" -gt 0 ]; then
+    other=
+    # --jobs and --red take a batch, which that command may not have.
+    if [ -n "$MUTANTS_FILE" ] || [ $((${#LEAD[@]} + ${#RED_ARGS[@]})) -eq 0 ]; then
+      verbatim=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" "$@")
+      other=" (or, for a suite that takes ${moved[0]} itself: $(shell_join "${verbatim[@]}"))"
+    fi
+    set -- ${kept[@]+"${kept[@]}"}
+    while [ $# -gt 0 ] && [ "$1" = -- ]; do shift; done
+    fixed=("$SELF" ${LEAD[@]+"${LEAD[@]}"} "$suite_arg" ${OPTS[@]+"${OPTS[@]}"} "${moved[@]}" ${@+"$@"})
+    case "${1-}" in
+    # Right after the suite path the word would be the helper's.
+    --base | --also | --mutate | --revert | --timeout | --tally | --red)
+      fixed=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} "${moved[@]}" --also "$suite_arg" -- "${cmd_run[@]}" "$@")
+      ;;
+    esac
+    die "${moved[0]} stands among the suite's arguments, so it would be an argument of $(printf '%q' "$rel") and no option of the helper; it goes before them, every other word but a leading \`--\` stays the suite's: $(shell_join "${fixed[@]}")$other"
+  fi
   # In the suite form there is no `--` separator (`--` belongs in `--command [options] -- ...`):
   # the first non-option word ends the helper's options, and every word from it on goes to the
   # suite. A leading bare `--` handed to unittest or a shell suite exits nonzero while testing
@@ -881,40 +928,7 @@ else
       ;;
     esac
   fi
-  # A batch's option after the suite's own first word would be the suite's (#2325). A batch's own run is not
-  # looked at: its words are the suite's, by count.
-  if [ "$SUITE_WORDS" -eq 0 ]; then
-    orig_args=("$@")
-    moved=()
-    kept=()
-    while [ $# -gt 0 ]; do
-      case "$1" in
-      --mutants | --check-mutants)
-        moved+=("$1" "${2-FILE}")
-        shift
-        [ $# -eq 0 ] || shift
-        ;;
-      *)
-        kept+=("$1")
-        shift
-        ;;
-      esac
-    done
-    set -- ${orig_args[@]+"${orig_args[@]}"}
-    if [ "${#moved[@]}" -gt 0 ]; then
-      fixed=("$SELF" ${LEAD[@]+"${LEAD[@]}"} "$suite_arg" ${OPTS[@]+"${OPTS[@]}"} "${moved[@]}" "${kept[@]}")
-      other=
-      # --jobs and --red take a batch, which that command would not have.
-      if [ "${#LEAD[@]}" -eq 0 ] && [ "${#RED_ARGS[@]}" -eq 0 ]; then
-        verbatim=("$SELF" --command ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" "$@")
-        other=" (or, for a suite that takes ${moved[0]} itself: $(shell_join "${verbatim[@]}"))"
-      fi
-      die "${moved[0]} stands after $(printf '%q' "${kept[0]}"), the suite's first argument, so it would be an argument of $(printf '%q' "$rel") and no option of the helper; put it right after the suite path (every other word stays the suite's): $(shell_join "${fixed[@]}")$other"
-    fi
-  fi
 fi
-[ "${#RED_ARGS[@]}" -eq 0 ] || [ -n "$MUTANTS_FILE" ] || die "--red names a mutant batch's red lines; it takes --mutants <file>"
-[ "${#LEAD[@]}" -eq 0 ] || [ -n "$MUTANTS_FILE" ] || die "--jobs runs a batch's mutants side by side; it takes --mutants <file>"
 # A batch's heading names the checkout's commit in full, and whether everything in it was committed as
 # the batch started: untracked files count, whatever status.showUntrackedFiles says, and a status git
 # cannot read is never called clean. BOUNDARY: an edit made while the batch runs is the caller's own
