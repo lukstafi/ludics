@@ -184,6 +184,15 @@ class Live(unittest.TestCase):
         repeated = {s for s in suitemap.suites(Tree(str(ROOT))) if s.startswith("ship-pr/scripts/test-pr-review-")}
         self.assertEqual(jobs.suites["pr-review-hostile"], repeated)
 
+    def test_a_changed_unit_module_runs_the_job_that_traces_it(self) -> None:
+        tree = Tree(str(ROOT))
+        blocks = cijobs.job_blocks(cijobs.code((ROOT / SKILL_SCRIPTS).read_text()))
+        self.assertEqual([job for job, lines in blocks.items() if "ludics.suitetrace" in cijobs.words(lines)], [cijobs.PYRIGHT_JOB])
+        jobs = cijobs.read_jobs(tree)
+        for suite in suitemap.suites(tree):
+            if suite.startswith(owed.UNITS):
+                self.assertIn(cijobs.PYRIGHT_JOB, cijobs.reached(owed.Change(suite), [], tree, {}, jobs) or (), suite)
+
     def test_every_other_file_has_its_line(self) -> None:
         tree = Tree(str(ROOT))
         mapping = suitemap.read_suite_map(Report(actions=False), tree)

@@ -178,6 +178,9 @@ jobs:
 {provisioned("")}      - name: again
         run: scripts/a.sh
 {AGAIN}        run: scripts/a.sh
+      - name: of a pull request
+        if: {localci.PULL_REQUEST}
+        run: scripts/changed.sh HEAD^1
       - run: scripts/only-hosted.sh
       - name: over a real Bash 5
         env:
@@ -224,14 +227,14 @@ class Controls(unittest.TestCase):
         return lost("ubuntu", "w.yml", text, reader, after)
 
     def test_a_workflow_with_every_kind_of_step_loses_nothing(self) -> None:
-        self.assertEqual(scanned(EVERY_KIND), {"one": (0, 11), "hosted": (0, 1), "rows": (3, 3)})
+        self.assertEqual(scanned(EVERY_KIND), {"one": (0, 12), "hosted": (0, 1), "rows": (3, 3)})
         self.assertEqual(self.lost(), [])
 
     def test_whatever_is_dropped_from_the_plan_is_noticed(self) -> None:
         """Each row, each planned step of each row, each notice and each check."""
         read = plan(EVERY_KIND)
         self.assertEqual([len(job.steps) for job in read.jobs], [3, 2, 2, 2])
-        self.assertEqual((len(read.hosted), len(read.checks)), (5, 4))
+        self.assertEqual((len(read.hosted), len(read.checks)), (6, 4))
         fewer = [(line, replace(read, hosted=read.hosted[:n] + read.hosted[n + 1:])) for n, line in enumerate(read.hosted)]
         fewer += [(line, replace(read, checks=read.checks[:n] + read.checks[n + 1:])) for n, line in enumerate(read.checks)]
         for at, job in enumerate(read.jobs):
@@ -248,7 +251,7 @@ class Controls(unittest.TestCase):
         is dropped, and the other way round."""
         read_step = localci.read_step
         noticed: list[str] = []
-        for at in range(14):
+        for at in range(15):
             for what in ("planned", "checks", "hosted"):
                 calls: list[Raw] = []
                 had: list[bool] = []
@@ -269,12 +272,12 @@ class Controls(unittest.TestCase):
                     return step
 
                 left = self.lost(reader=forgets)
-                self.assertEqual(len(calls), 28)
+                self.assertEqual(len(calls), 30)
                 if any(had):
                     with self.subTest(what, step=calls[2 * at]):
                         self.assertNotEqual(left, [])
                         noticed.append(what)
-        self.assertEqual({what: noticed.count(what) for what in noticed}, {"planned": 5, "checks": 3, "hosted": 4})
+        self.assertEqual({what: noticed.count(what) for what in noticed}, {"planned": 5, "checks": 3, "hosted": 5})
 
     def test_a_step_never_read_is_noticed(self) -> None:
         raw_step = localci.raw_step
@@ -288,7 +291,7 @@ class Controls(unittest.TestCase):
             return raw
 
         with mock.patch.object(localci, "raw_step", skips):
-            self.assertIn("one: 11 steps, 10 read", self.lost())
+            self.assertIn("one: 12 steps, 11 read", self.lost())
 
     def test_an_equivalent_spelling_loses_nothing(self) -> None:
         last = EVERY_KIND.replace(STRATEGY, "") + STRATEGY
@@ -398,6 +401,8 @@ class Boundary(unittest.TestCase):
             ("run: echo first", "run: sudo apt-get install -y tmux"),
             ("if: ${{ !cancelled() }}", "if: ${{ always() }}"),
             ("if: ${{ !cancelled() }}", "if: failure() || cancelled()"),
+            ("if: ${{ !cancelled() }}", "if: ${{ github.event_name == 'pull_request' }}"),
+            ("actions/checkout@v4\n", f"actions/checkout@v4\n        if: {localci.PULL_REQUEST}\n"),
             ("  one:\n", '  "one":\n'),
             ("  one:\n", "  one: # the first\n"),
             ("    name: the one\n", "\tname: the one\n"),

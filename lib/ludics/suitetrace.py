@@ -1,7 +1,7 @@
 """Find the suite-map lines that miss a CI job, by running the suites and recording what runs (#2036).
 
-    scripts/py -m ludics.suitetrace run OUT [--row I/N | --only SUITE] [--jobs K]
-    scripts/py -m ludics.suitetrace judge OUT [--only SUITE]
+    scripts/py -m ludics.suitetrace run OUT [--row I/N | --only SUITE | --changed BASE] [--jobs K]
+    scripts/py -m ludics.suitetrace judge OUT [--only SUITE | --changed BASE]
 
 cijobs.py skips a job of skill-scripts.yml on a pull request when no line of the suite map
 (lib/ludics/README.md) sends the changed module there, so a line that is too short hides a broken
@@ -9,7 +9,8 @@ change until main's push run. owed.py picks from the same lines the suites and l
 worker runs before a push (#2103). ``run`` runs each suite of the skippable jobs, and each unit module
 (#2182), on a traced clone of HEAD and writes one JSON file per run into OUT; ``judge`` holds this
 checkout's map against them and names each line that misses a job, and each run a line leaves out.
-.github/workflows/suite-map-weekly.yml runs both.
+.github/workflows/suite-map-weekly.yml runs both, and skill-scripts.yml for the unit modules a pull
+request changes (THE CHANGED MODULES).
 
 THE TRACE. HOOK is appended to the clone's ``lib/ludics/__init__.py``, so each interpreter that
 imports the package records from its start, in whatever copy of it a suite makes and under whatever
@@ -78,6 +79,13 @@ unit modules reach a name. The exit status is of those traces. So for a unit mod
     scripts/py -m ludics.suitetrace run OUT --only lib/ludics/tests/test_cijobs.py
     scripts/py -m ludics.suitetrace judge OUT --only lib/ludics/tests/test_cijobs.py
 
+THE CHANGED MODULES (#2255). ``--changed BASE`` stands for each unit module that differs from BASE, as ``owed``
+reads a diff: added, edited, or renamed to its name here. They are traced and judged as ONE SUITE says of a unit
+module, in one report. With none, both commands say so and exit 0; a removed one is none. A pull request's
+``python`` job runs both, so one that breaks its own module's trace is red there, and not first on a Sunday. Not seen
+there, and left to the weekly run: a trace that a change to anything else breaks (a harness, the code under test),
+a LEFT OUT line that depends on how many unit modules reach a name, and a fault under another Python than that job's.
+
 THE VERDICT. ``judge`` exits 0 only when every suite was traced, each ended 0, and no line misses a
 job; 1 when a line does; 2 when a trace is missing, unreadable, of a suite that failed, or of a commit
 whose files outside Markdown are not this checkout's, since what a suite would have run is unknown. ``run`` exits 1 when a suite failed. Before each suite it runs PROBE in the
@@ -117,7 +125,8 @@ from ludics.checkprompts.bytes_view import lat, u
 from ludics.checkprompts.tree import Report, Tree
 from ludics.shellquote import shell_quote
 
-USAGE = "usage: scripts/py -m ludics.suitetrace (run OUT [--row I/N | --only SUITE] [--jobs K] | judge OUT [--only SUITE])"
+USAGE = ("usage: scripts/py -m ludics.suitetrace (run OUT [--row I/N | --only SUITE | --changed BASE] [--jobs K]"
+         " | judge OUT [--only SUITE | --changed BASE])")
 KNOB = re.compile(r"(?:.*_)?TEST_.*")  # as SHIP_PR_TEST_CASES, TEST_FLEET_WORKER_WATCH
 CUTS = "FLEET_WORKER_TEST_CUTS"  # the launcher's own cut list, which selects a section by its exact name
 SHARE = re.compile(r"Shared setup is what at least ([1-9][0-9]*)/([1-9][0-9]*) of a suite's sections reach\.")
@@ -241,6 +250,15 @@ def of_suite(found: list[Item], path: str) -> list[Item]:
     if not chosen:
         cli.exit_with(2, f"{shell_quote(path)} is not the path of a traced suite (suitetrace.py, ONE SUITE)")
     return chosen
+
+
+def of_changes(found: list[Item], base: str) -> list[Item]:
+    """THE CHANGED MODULES' runs."""
+    changed = {change.path for change in owed.changes(["--base", base])}
+    return [item for item in found if item.unit and item.suite in changed]
+
+
+SELECT: Mapping[str, Callable[[list[Item], str], list[Item]]] = {"--only": of_suite, "--changed": of_changes}
 
 
 def environment() -> dict[str, str]:
@@ -610,16 +628,23 @@ def not_inputs(traces: list[Trace], tree: Tree, mapping: sm.SuiteMap) -> dict[st
     return found
 
 
-def judge(out: Path, tree: Tree, only: str | None = None) -> int:
+def none_changed(base: str) -> int:
+    cli.say(f"no unit module differs from {shell_quote(base)}, so there is nothing to trace")
+    return 0
+
+
+def judge(out: Path, tree: Tree, select: tuple[str, str] | None = None) -> int:
     mapping = sm.read_suite_map(Report(actions=False), tree)
     if mapping is None:
         cli.exit_with(2, "invalid suite map, nothing judged")
     share, few = shared_setup(tree), int(said(tree, FEW, "listed of the unit modules")[1])
     jobs = cijobs.read_jobs(tree)
+    asked = items(tree, jobs)
+    if select is not None and not (asked := SELECT[select[0]](asked, select[1])):
+        return none_changed(select[1])
     sources = Sources(tree)
-    asked = items(tree, jobs) if only is None else of_suite(items(tree, jobs), only)
-    # Of a unit module on its own, how many of the others reach a name is unknown.
-    alone = only is not None and asked[0].unit
+    # Of unit modules without the rest, how many of the others reach a name is unknown.
+    alone = select is not None and asked[0].unit
     read = [(item, read_trace(item, out, set(sources.of))) for item in asked]
     traces = [one for _, one in read if isinstance(one, Trace)]
     runs = [(one.item, reach(one, sources)) for one in traces]
@@ -630,7 +655,9 @@ def judge(out: Path, tree: Tree, only: str | None = None) -> int:
     whole = [run for run in runs if (UNIT_MODULES if run[0].unit else run[0].suite) not in short]
     imports = {item.suite: owed.imported(tree.read(item.suite) or "") for item, _ in whole if item.unit}
     left = left_out(whole, sources, mapping, share, 0 if alone else few, imports)
-    maybe = left_out(whole, sources, mapping, share, len(whole), imports).keys() - left.keys() if alone else set[str]()
+    # By run, as a line that leaves out one of several modules for sure may leave out another.
+    maybe = [key for key, gap in left_out(whole, sources, mapping, share, len(whole), imports).items()
+             if key not in left or gap.titles - left[key].titles] if alone else []
     unlisted = not_inputs(traces, tree, mapping)
     unknown = [f"{item.shown}: {one}" for item, one in read if isinstance(one, str)]
     unknown += [f"{one.item.shown}: it exited {one.rc}, so its trace may be short" for one in traces if one.rc]
@@ -661,17 +688,20 @@ def run(args: list[str]) -> int:
     match args:
         case ["judge", out]:
             return judge(Path(out), tree)
-        case ["judge", out, "--only", only]:
-            return judge(Path(out), tree, only)
+        case ["judge", out, select, value] if select in SELECT:
+            return judge(Path(out), tree, (select, value))
         case ["run", out, *options] if len(options) % 2 == 0:
             given = dict(zip(options[::2], options[1::2], strict=True))
-            only = given.pop("--only", None)
-            row = re.fullmatch(r"([0-9]+)/([1-9][0-9]*)", "0/1" if only is not None else given.pop("--row", "0/1"))
+            select = next((name for name in SELECT if name in given), None)
+            value = given.pop(select) if select else ""
+            row = re.fullmatch(r"([0-9]+)/([1-9][0-9]*)", "0/1" if select else given.pop("--row", "0/1"))
             count = given.pop("--jobs", "1")
             if given or row is None or int(row[1]) >= int(row[2]) or not re.fullmatch("[1-9][0-9]*", count):
                 cli.exit_with(2, USAGE)
             found = items(tree, cijobs.read_jobs(tree))
-            chosen = found[int(row[1])::int(row[2])] if only is None else of_suite(found, only)
+            chosen = SELECT[select](found, value) if select else found[int(row[1])::int(row[2])]
+            if select and not chosen:
+                return none_changed(value)
             return run_items(chosen, Path(out).absolute(), int(count))
         case _:
             cli.exit_with(2, USAGE)
