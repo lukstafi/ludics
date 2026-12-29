@@ -1019,3 +1019,4 @@ def run(args: list[str]) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(cli.main("owed", run))
+# Throwaway for ludics#2255.
