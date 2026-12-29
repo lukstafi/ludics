@@ -78,8 +78,8 @@
 #     verdict, and a run with no matching line says so instead of showing its last line; an empty
 #     or malformed pattern, and --red without --mutants, exit 125 (#779);
 #   - every --red given counts, each checked alone, and RUN_AGAINST_BASE_RED counts when none is given; a
-#     --mutants or --check-mutants after the suite's own arguments exits 125 with the corrected command, and
-#     nothing runs (#2325);
+#     --mutants or --check-mutants after the suite's own arguments exits 125 with the corrected command, or
+#     beside a stray `--` in words, and nothing runs (#2325);
 #   - --mutants <file> runs one mutant per line (comments and blanks skipped) and reports each as
 #     killed with its red lines (at most 10 listed; this helper's own lines never count), killed
 #     with nothing red, timed out, SURVIVED or refused, with the closing count and exit 125 / 1 /
@@ -3076,7 +3076,7 @@ for option in --mutants --check-mutants; do
   run_rab test-parts.sh --also test-parts.sh --red '^FAIL' "a  b" "$option" "$TMP/m.toml" --jobs 3
   refused=$rc
   said=$out
-  fixed=$(sed -nE "s/.* stays the suite's: //p" <<<"$said")
+  fixed=$(sed -nE "s/.* stays the suite's\): (.*) \(or, for a suite that takes $option itself, give it in the \`args\` of a spec's mutant\)\$/\1/p" <<<"$said")
   as_printed "${fixed:-false}"
   want='ARGC=3 ARGS=[a  b --jobs 3]'
   [ "$option" = --mutants ] && ran=2 || ran=0
@@ -3095,28 +3095,39 @@ else
   ko "a suite's own --mutants: rc=$rc -- $out"
 fi
 run_rab --jobs 2 test-parts.sh one --mutants
-if [ "$rc" -eq 125 ] && grep -qF -- '--jobs 2 test-parts.sh --mutants FILE one' <<<"$out" && ! grep -qF 'takes --mutants itself' <<<"$out"; then
+if [ "$rc" -eq 125 ] && grep -qF -- '--jobs 2 test-parts.sh --mutants FILE one (or, ' <<<"$out" && ! grep -qF -- '--command' <<<"$out"; then
   ok "...and one with no file after it, and --jobs before the suite path, is refused the same way"
 else
   ko "a misplaced --mutants with no file: rc=$rc -- $out"
 fi
-# Beside a stray `--` too, wherever it stands, one printed command is enough.
-stray() { # WANT-ARGC-LINE ARGS...: the refusal's first printed command makes the batch, whose suite gets those words
-  local want=$1 fixed
-  shift
+# Beside a stray `--` the words after it need not all be the suite's, so what to change is said, and no command
+# is printed. With a batch given, the `--command` form is not printed either: a mutant's `args` would replace
+# the suite, which there stands after its interpreter.
+in_words() { # LABEL PRINTED ARGS...: refused, with nothing run and as many commands printed
+  local label=$1 printed=$2
+  shift 2
   run_rab "$@"
-  local refused=$rc said=$out
-  fixed=$(sed -nE -e 's/ \(or[, ].*//' -e "s/.*(stays the suite's|drop the \`--\`): //p" <<<"$said")
-  as_printed "${fixed:-false}"
-  if [ "$refused" -eq 125 ] && ! grep -q '^ARGC=' <<<"$said" && [ "$rc" -eq 0 ] && [ "$(grep -cxF "$want" <<<"$out")" -eq 2 ]; then
-    ok "...and the command printed for $(printf '%q ' "$@" | sed "s|$TMP/||g")is the batch"
+  if [ "$rc" -eq 125 ] && ! grep -qE '^ARGC=|batch:' <<<"$out" && [ "$(grep -oF "$RAB " <<<"$out" | grep -c .)" -eq "$printed" ] \
+    && grep -qF -- '--mutants stands among' <<<"$out" && grep -qF "in the \`args\` of a spec's mutant" <<<"$out"; then
+    ok "...and $label is refused in words, with $printed command(s)"
   else
-    ko "a stray -- with a misplaced --mutants: rc=$refused -- $said -- then [$fixed]: rc=$rc -- $out"
+    ko "in words, $label: rc=$rc -- $out"
   fi
 }
-stray 'ARGC=1 ARGS=[one]' test-parts.sh --also test-parts.sh -- one --mutants "$TMP/m.toml"
-stray 'ARGC=1 ARGS=[one]' --also test-parts.sh --red '^FAIL' -- test-parts.sh one --mutants "$TMP/m.toml"
-stray 'ARGC=2 ARGS=[--base one]' test-parts.sh --also test-parts.sh --red '^FAIL' -- --base one --mutants "$TMP/m.toml"
+printf '%s\n' 'raise SystemExit(0)' >"$R/scripts/test-plain.py"
+in_words "one after a stray --" 0 test-parts.sh --also test-parts.sh -- one --mutants "$TMP/m.toml"
+in_words "one after a stray -- and a word like an option" 0 test-plain.py --also test-plain.py -- --base fixed --mutants "$TMP/m.toml"
+in_words "a second one, of a suite under python3" 1 test-plain.py --also test-plain.py --mutants "$TMP/m.toml" one --mutants "$BM"
+rm -f "$R/scripts/test-plain.py"
+# With no --command, the words after a `--` hold options still to be read: --mutants is the value of --red here.
+run_rab --also test-parts.sh --mutants "$TMP/m.toml" -- test-parts.sh --red --mutants one
+refused=$rc
+as_printed "$(sed -nE 's/.*drop the `--`: (.*) \(or for the command form.*/\1/p' <<<"$out" | grep .)"
+if [ "$refused" -eq 125 ] && [ "$(grep -cxF 'ARGC=1 ARGS=[one]' <<<"$out")" -eq 2 ] && grep -qF 'batch: [1] a: MISSED, exit 1, nothing red' <<<"$out"; then
+  ok "...and the command printed for a -- with no --command keeps each option's value"
+else
+  ko "a -- with no --command and --red --mutants: rc=$refused, then $rc -- $out"
+fi
 # Only the two words as they are spelled: a startup file that makes bash match without regard to case adds none.
 for word in --MUTANTS --CHECK-MUTANTS; do
   BASH_ENV="$TMP/startup.sh" run_rab test-parts.sh --also test-parts.sh --base fixed one "$word" x

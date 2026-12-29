@@ -51,7 +51,10 @@
 # so a stray `--` never reaches unittest or a shell suite and exits nonzero while testing nothing
 # (#1296, #1338). So is --mutants or --check-mutants anywhere among the suite's arguments (#2325): there it
 # would be the suite's word, and the suite would run once on the base in place of the batch. No other word
-# there is looked at. A repeated --base or --timeout: the later one wins; every --red counts.
+# there is looked at. BOUNDARY: the corrected command is printed only where no `--` stands before the suite's
+# words; beside one, the refusal says what to change. The word is refused as the value of another of the
+# suite's options too (`-k --mutants`): with no option of a batch given, the message has the `--command` form
+# that runs it. A repeated --base or --timeout: the later one wins; every --red counts.
 #
 # COMMAND MODE (ludics-lite#765): `--command`, first or among the leading options (#1449), runs a
 # project's own runner instead of one suite file -- OCANNL's `tools/test-run.sh run
@@ -381,22 +384,6 @@ esac
 # shellcheck disable=SC2016 # expanded by the inner bash
 [ -z "$(BASH_ENV='' "$BASH" -c 'kill -INT $$; echo ignored' 2>/dev/null)" ] \
   || die "SIGINT is ignored here (a script's \`&\` does that), and the suite would inherit it, so its result would not be the base's: nothing ran. Start the helper in the foreground, or through issue-wave/scripts/bg-run.sh"
-# split_words <word>...: of the suite's words, sets moved to each --mutants and --check-mutants with its file (FILE
-# where none follows), and kept to the others. By `[`, not `case`, which a caller's startup file can make
-# blind to capitals: only these two words, as they are spelled, are not the suite's (#2325).
-split_words() {
-  moved=()
-  kept=()
-  while [ $# -gt 0 ]; do
-    if [ "$1" = --mutants ] || [ "$1" = --check-mutants ]; then
-      moved+=("$1" "${2-FILE}")
-      [ $# -eq 1 ] || shift
-    else
-      kept+=("$1")
-    fi
-    shift
-  done
-}
 CMD_MODE=
 suite_arg=
 have_suite=
@@ -453,12 +440,7 @@ while [ $# -gt "$SUITE_WORDS" ]; do
       # tree's suite) drops the `--`; the command form runs the run tree's copy of a checkout file.
       shift
       [ $# -ge 1 ] || die "$(shell_join ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} --) names no suite path and no program after the --; usage: run-against-base.sh [options] <suite-path> [options] [suite args...], or run-against-base.sh [options] --command [options] -- <program> [args...]"
-      split_words "$@"
-      fixed=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} -- "$@")
-      # A program may take --mutants itself; --jobs and --red take a batch.
-      [ -n "$MUTANTS_FILE" ] || [ $((${#LEAD[@]} + ${#RED_ARGS[@]})) -eq 0 ] \
-        || fixed=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} ${moved[@]+"${moved[@]}"} -- ${kept[@]+"${kept[@]}"})
-      die "a \`--\` ends the options only in the command form, after --command; for the working tree's suite, drop the \`--\`: $(shell_join "$SELF" ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} ${moved[@]+"${moved[@]}"} ${kept[@]+"${kept[@]}"}) (or for the command form, which runs the run tree's copy of a checkout file unless --also carries it: $(shell_join "${fixed[@]}"))"
+      die "a \`--\` ends the options only in the command form, after --command; for the working tree's suite, drop the \`--\`: $(shell_join "$SELF" ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} "$@") (or for the command form, which runs the run tree's copy of a checkout file unless --also carries it: $(shell_join "$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} -- "$@"))"
     fi
     [ -n "$CMD_MODE" ] || break
     shift
@@ -553,14 +535,23 @@ if [ -n "$CMD_MODE" ]; then
   shift
 fi
 
-# A batch's option among the suite's words, which the suite form refuses below, is a batch asked for. A batch's own
-# run is not looked at: its words are the suite's, by count.
+# A batch's option among the suite's words, which the suite form refuses below (#2325): moved is each one with
+# its file (FILE where none follows), kept the other words. By `[`, not `case`, which a caller's startup file can
+# make blind to capitals. A batch's own run is not looked at: its words are the suite's, by count.
 moved=()
-[ -n "$CMD_MODE" ] || [ "$SUITE_WORDS" -gt 0 ] || split_words "$@"
-batch=$MUTANTS_FILE
-[ "${#moved[@]}" -eq 0 ] || batch=1
-[ "${#RED_ARGS[@]}" -eq 0 ] || [ -n "$batch" ] || die "--red names a mutant batch's red lines; it takes --mutants <file>"
-[ "${#LEAD[@]}" -eq 0 ] || [ -n "$batch" ] || die "--jobs runs a batch's mutants side by side; it takes --mutants <file>"
+kept=()
+[ -n "$CMD_MODE" ] || [ "$SUITE_WORDS" -gt 0 ] || for word in "$@"; do
+  if [ $((${#moved[@]} % 2)) -eq 1 ]; then
+    moved+=("$word")
+  elif [ "$word" = --mutants ] || [ "$word" = --check-mutants ]; then
+    moved+=("$word")
+  else
+    kept+=("$word")
+  fi
+done
+[ $((${#moved[@]} % 2)) -eq 0 ] || moved+=(FILE)
+[ "${#RED_ARGS[@]}" -eq 0 ] || [ -n "$MUTANTS_FILE" ] || [ "${#moved[@]}" -gt 0 ] || die "--red names a mutant batch's red lines; it takes --mutants <file>"
+[ "${#LEAD[@]}" -eq 0 ] || [ -n "$MUTANTS_FILE" ] || [ "${#moved[@]}" -gt 0 ] || die "--jobs runs a batch's mutants side by side; it takes --mutants <file>"
 # check_ere <what> <pattern>: grep -E accepts it (exit 1 on empty input; a malformed pattern is 2).
 check_ere() {
   printf '' | grep -a -E -e "$2" >/dev/null 2>&1
@@ -881,22 +872,20 @@ else
     esac
   fi
   if [ "${#moved[@]}" -gt 0 ]; then
-    other=
-    # --jobs and --red take a batch, which that command may not have.
-    if [ -n "$MUTANTS_FILE" ] || [ $((${#LEAD[@]} + ${#RED_ARGS[@]})) -eq 0 ]; then
-      verbatim=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" "$@")
-      other=" (or, for a suite that takes ${moved[0]} itself: $(shell_join "${verbatim[@]}"))"
+    # A command is printed only where moving the option is all there is to do: these words then stay the suite's
+    # arguments, which a mutant's `args` replace. In the command form they would replace the suite too.
+    said="${moved[0]} stands among the suite's arguments, so it would be an argument of $(printf '%q' "$rel") and no option of the helper"
+    [ "$1" != -- ] \
+      || die "$said: drop the \`--\`, which the suite form has not, and put ${moved[0]} and its file right after the suite path; a word of the suite's own that is spelled like an option of the helper goes in the \`args\` of a spec's mutant"
+    # --jobs and --red take a batch, so that command is one for neither.
+    if [ -z "$MUTANTS_FILE" ] && [ "${#LEAD[@]}" -eq 0 ] && [ "${#RED_ARGS[@]}" -eq 0 ]; then
+      verbatim=("$SELF" --command ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" "$@")
+      other="for a suite that takes ${moved[0]} itself: $(shell_join "${verbatim[@]}")"
+    else
+      other="for a suite that takes ${moved[0]} itself, give it in the \`args\` of a spec's mutant"
     fi
-    set -- ${kept[@]+"${kept[@]}"}
-    while [ $# -gt 0 ] && [ "$1" = -- ]; do shift; done
-    fixed=("$SELF" ${LEAD[@]+"${LEAD[@]}"} "$suite_arg" ${OPTS[@]+"${OPTS[@]}"} "${moved[@]}" ${@+"$@"})
-    case "${1-}" in
-    # Right after the suite path the word would be the helper's.
-    --base | --also | --mutate | --revert | --timeout | --tally | --red)
-      fixed=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} "${moved[@]}" --also "$suite_arg" -- "${cmd_run[@]}" "$@")
-      ;;
-    esac
-    die "${moved[0]} stands among the suite's arguments, so it would be an argument of $(printf '%q' "$rel") and no option of the helper; it goes before them, every other word but a leading \`--\` stays the suite's: $(shell_join "${fixed[@]}")$other"
+    fixed=("$SELF" ${LEAD[@]+"${LEAD[@]}"} "$suite_arg" ${OPTS[@]+"${OPTS[@]}"} "${moved[@]}" "${kept[@]}")
+    die "$said; put it right after the suite path (every other word stays the suite's): $(shell_join "${fixed[@]}") (or, $other)"
   fi
   # In the suite form there is no `--` separator (`--` belongs in `--command [options] -- ...`):
   # the first non-option word ends the helper's options, and every word from it on goes to the
