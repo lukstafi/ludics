@@ -1083,7 +1083,7 @@ release_hold() { # release_hold <box> — end the recorded holder; always rc 0 (
                  # holder is reported by setting HOLD_ANOMALY, which the caller turns into rc 2,
                  # and a holder that outlived its channel by setting HOLD_LEAK, which becomes
                  # rc 3), always says what it did and never claims more than it observed
-  local f=$HOLD_STATE_DIR/hold-$1.pid rec p d t sc tok gp prot rel fifo out sargs i cleanup_locked=0 was_live=0 mutexed=1 had_rel=0
+  local f=$HOLD_STATE_DIR/hold-$1.pid rec p d t sc tok gp prot rel fifo out sargs i cleanup_locked=0 was_live=0 mutexed=1 why=""
   # Per box: `unhold rog minix` releases them in one process, and a verdict carried over from the
   # first box would decide what is kept or removed for the second.
   HOLD_CONFIRM=""
@@ -1105,22 +1105,27 @@ release_hold() { # release_hold <box> — end the recorded holder; always rc 0 (
   # goes on without the mutex: it is how a lane ends, and must work when all else is wedged.
   hold_mutex_take "$1" || mutexed=0
   hold_pid_live "$f" && was_live=1
-  if [ -n "${UNHOLD_IF:-}" ] &&
-     { [ "$mutexed" = 0 ] || [ "$(lock_holder "$(hold_lock_path "$1")")" != "$UNHOLD_IF" ] ||
-       { [ "$was_live" = 1 ] && [ -e "$rel" ]; }; }; then
-    hold_mutex_drop
-    echo "  wsl holder on $1 NOT released: its hold is now $(lock_holder "$(hold_lock_path "$1")"), or another unhold is ending it"
-    HOLD_OTHER=1; return 0
-  fi
-  # The marker, before anything is signalled: the client here, and below the sidecar and a guest shell
-  # that outlived its client. Without it an interrupted release reads as a holder the lane lost, so a
-  # conditional release that cannot write it ends nothing. Over a client that was already dead that
-  # is all it is for: it goes again unless it was there before, since that holder WAS lost.
+  # The conditional form ends a live holder, marked first, and nothing else. A marker means that a
+  # release ended the client, so over one that died on its own it writes none and signals nothing:
+  # that is the anomaly, and a guest shell left behind is for a plain unhold or the next --hold.
+  # A release interrupted between its marker and its kill leaves a marker beside a live holder; that
+  # instant is a plain unhold's too, and is not closed here.
   if [ -n "${UNHOLD_IF:-}" ]; then
-    [ ! -e "$rel" ] || had_rel=1
-    if ! : 2>/dev/null > "$rel" || { [ "$was_live$had_rel" = 00 ] && ! rm -f "$rel" 2>/dev/null; }; then
+    if [ "$mutexed" = 0 ] || [ "$(lock_holder "$(hold_lock_path "$1")")" != "$UNHOLD_IF" ]; then
+      why="its hold is now $(lock_holder "$(hold_lock_path "$1")"), or its mutex could not be taken"
+    elif [ -e "$rel" ]; then
+      why="another unhold is ending it, or was interrupted"
+    elif [ "$was_live" = 0 ]; then
       hold_mutex_drop
-      echo "  wsl holder on $1 NOT released: its release could not be marked at $rel"
+      echo "  ANOMALY: wsl holder on $1 had already exited (pid ${p:-?}): the lane lost it, and nothing was ended."
+      echo "    A plain unhold checks the VM for what it left."
+      HOLD_ANOMALY=1; return 0
+    elif ! : 2>/dev/null > "$rel"; then
+      why="its release could not be marked at $rel"
+    fi
+    if [ -n "$why" ]; then
+      hold_mutex_drop
+      echo "  wsl holder on $1 NOT released: $why"
       HOLD_OTHER=1; return 0
     fi
   fi

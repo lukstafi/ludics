@@ -1663,9 +1663,10 @@ out=$(unhold 2>&1); rc=$?
 [ "$rc" -eq 0 ] && ! alive "$lane_pid" \
   && ok "...and a plain unhold goes on without the marker (rc=$rc)" || ko "a plain unhold needed its marker (rc=$rc) -- $out"
 rm -f "$TMP/state/hold-rog.releasing"
-# ...nor does it touch the guest shell of a client that died on its own (#192), the one other thing
-# a release ends. With a marker to be had, the same release does end that shell, as the anomaly.
-for mark in no yes; do
+# ...nor does it touch the guest shell of a client that died on its own (#192). No marker is left to
+# say that a release ended that client, so a plain unhold still reports the loss, and ends the shell.
+# Beside an earlier release's marker the conditional form stands back too.
+for mark in none earlier; do
   reset_hold_state
   env WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_WSL_WAIT_SECONDS=1 WAKE_LAB_HOLD_WAIT_SECONDS=5 \
       WAKE_LAB_STATE_DIR="$TMP/state" SSH_UP="rog-lan rog-nv-wsl" SSH_HOLD_ANSWERS="$HOLDER_ANSWERS" \
@@ -1673,19 +1674,23 @@ for mark in no yes; do
   lane_pid=$(cut -d' ' -f1 "$TMP/state/hold-rog.pid" 2>/dev/null)
   kill "$lane_pid" 2>/dev/null
   for _ in 1 2 3 4 5; do alive "$lane_pid" || break; sleep 1; done
-  [ "$mark" = yes ] || ln -s "$TMP/nowhere/marker" "$TMP/state/hold-rog.releasing"
+  [ "$mark" = none ] || : > "$TMP/state/hold-rog.releasing"
   : > "$SSH_LOG"
-  out=$(WAKE_LAB_HOLD_TEARDOWN_SECONDS=2 if_held "$(head -1 "$WAKE_LAB_LOCK_DIR/rog.hold.lock")"); rc=$?
-  if [ "$mark" = no ]; then
-    [ "$rc" -eq 4 ] && [ ! -s "$SSH_LOG" ] && [ -s "$TMP/state/hold-rog.pid" ] \
-      && ok "unhold --if-held-by that cannot mark its release leaves a dead client's guest shell alone (rc=$rc)" \
-      || ko "an unmarked release reached a dead client's guest shell (rc=$rc) -- $out; $(cat "$SSH_LOG")"
-  else
-    [ "$rc" -eq 2 ] && grep -q -- '-e pkill -x -f' "$SSH_LOG" \
-      && ok "control: marked, it ends that shell and is the anomaly (rc=$rc)" \
-      || ko "the dead client's guest shell was not ended (rc=$rc) -- $out; $(cat "$SSH_LOG")"
+  out=$(if_held "$(head -1 "$WAKE_LAB_LOCK_DIR/rog.hold.lock")"); rc=$?
+  if [ "$mark" = earlier ]; then
+    [ "$rc" -eq 4 ] && [ ! -s "$SSH_LOG" ] && [ -s "$TMP/state/hold-rog.pid" ] && [ -e "$TMP/state/hold-rog.releasing" ] \
+      && ok "unhold --if-held-by leaves an earlier release's dead client to it (rc=$rc)" \
+      || ko "unhold --if-held-by took over an earlier release (rc=$rc) -- $out; $(cat "$SSH_LOG")"
+    continue
   fi
-  rm -f "$TMP/state/hold-rog.releasing"
+  [ "$rc" -eq 2 ] && grep -q 'ANOMALY: wsl holder on rog had already exited' <<<"$out" && [ ! -s "$SSH_LOG" ] \
+    && [ -s "$TMP/state/hold-rog.pid" ] && [ ! -e "$TMP/state/hold-rog.releasing" ] \
+    && ok "unhold --if-held-by over a holder that died on its own is the anomaly, ending and marking nothing (rc=$rc)" \
+    || ko "unhold --if-held-by over a lost holder (rc=$rc) -- $out; $(cat "$SSH_LOG")"
+  out=$(WAKE_LAB_HOLD_TEARDOWN_SECONDS=2 unhold 2>&1); rc=$?
+  [ "$rc" -eq 2 ] && grep -q -- '-e pkill -x -f' "$SSH_LOG" \
+    && ok "...and a plain unhold after it still reports the loss, and ends the shell (rc=$rc)" \
+    || ko "the loss was masked for the next unhold (rc=$rc) -- $out; $(cat "$SSH_LOG")"
 done
 # A renewal that a whole release overtakes, after its handshake and before its look at the record:
 # the perl that takes the holder mutex stands in for the pause. The second time a new holder has
@@ -1715,18 +1720,6 @@ for then in '' '"$WL" kick-wsl --hold rog'; do
     && ok "a --hold overtaken by a release${then:+ and a new holder} is refused, no line of another's touched (rc=$rc)" \
     || ko "a --hold overtaken by a release${then:+ and a new holder} (rc=$rc, line $line, holder ${new_pid:-none}) -- $out; $(cat "$TMP/overtake.out")"
 done
-# A holder that died on its own is a loss for the conditional release too: its own marker must not
-# pass for an earlier unhold's.
-reset_hold_state
-held_kick "rog-lan rog-nv-wsl" "$HOLDER_ANSWERS" >/dev/null 2>&1
-lane_pid=$(cut -d' ' -f1 "$TMP/state/hold-rog.pid" 2>/dev/null)
-kill -9 "$lane_pid" 2>/dev/null
-for _ in 1 2 3 4 5; do alive "$lane_pid" || break; sleep 1; done
-out=$(if_held "$(head -1 "$WAKE_LAB_LOCK_DIR/rog.hold.lock")"); rc=$?
-[ "$rc" -eq 2 ] && grep -q 'ANOMALY: wsl holder on rog had already exited' <<<"$out" \
-  && ok "unhold --if-held-by over a holder that died on its own is the anomaly (rc=$rc)" \
-  || ko "unhold --if-held-by masked a lost holder (rc=$rc) -- $out"
-reset_hold_state
 expect "--if-held-by with another verb is refused" 2 "--if-held-by belongs to unhold" -- \
   env WAKE_LAB_HOSTS="$TMP/hosts.sh" "$WL" down --if-held-by=x rog
 env WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_STATE_DIR="$TMP/state" SSH_UP="rog-lan" "$WL" unhold rog >/dev/null 2>&1

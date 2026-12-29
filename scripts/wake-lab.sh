@@ -29,8 +29,10 @@
 #   wake-lab.sh unhold box                end that holder (a lane ends by unhold, never by expiry);
 #                                         wake-lab-idle.sh does it for a hold that nothing uses.
 #                                         --if-held-by=TEXT: only the hold whose lock line, as
-#                                         status shows it, is TEXT; for any other, or when the
-#                                         release cannot be marked, exit 4 and nothing is ended
+#                                         status shows it, is TEXT, and only while its holder
+#                                         lives. Nothing is ended for any other, or when the
+#                                         release cannot be marked (exit 4), nor over a holder
+#                                         that had died on its own (exit 2)
 #   wake-lab.sh lock-path box             where that box's LANE lock lives, for a harness taking one;
 #                                         refused (exit 1, no path) unless this machine, FLEET_LOCAL_BOX,
 #                                         is the lab host, FLEET_LAB_HOST (default mac-studio)

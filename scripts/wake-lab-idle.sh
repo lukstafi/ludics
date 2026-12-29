@@ -122,6 +122,9 @@
 #     the whole lab;
 #   - work that starts between the last reading and `down`, as on any box parked here. `down` itself
 #     still refuses a lab lock or a measurement reservation.
+# An `unhold` that finds the holder already dead (its exit 2) ends nothing: the line reports the lost
+# hold, nothing is powered down, and the box reads busy, a guest without a hold, until the guest
+# stops, or a plain `unhold` or a new `--hold` has seen to what the holder left there.
 # An `unhold` that fails, or cannot show that its holder left the guest (its exit 3, #192), ends in
 # no `down`: the clock is cleared, the line says so, and the box stays up. Later runs then read a
 # guest without a hold, which is busy, until the guest stops or `unhold` is run again by hand.
