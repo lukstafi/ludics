@@ -2938,8 +2938,9 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
     told = re.compile(rb"([0-9]{1,3}) ([0-9a-f]{40}|[0-9a-f]{64}) (clean|UNREAD)")
     far = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": far: ([0-9]+)\r?\n\Z")
     yielded = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": held: ([0-9a-f]{40}|[0-9a-f]{64})\r?\n\Z")
-    graced = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": grace: ([0-9]{1,4})\r?\n\Z")
-    figure: str | None = None  # the far side's stop grace, once read
+    graced = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": grace: ([0-9]+)\r?\n\Z")
+    # The far side's stop grace, once read: any figure graces.runner takes, as one not read leaves both sides waiting.
+    figure: str | None = None
     held: Held | None = None
     ambiguous = False
     sentinel: int | None = None
@@ -2959,8 +2960,10 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
             if pid.start() > 0:
                 out.write(line[: pid.start()] + b"\n")
             return
-        if released and settled is not None and figure is None and (match := graced.fullmatch(line)):
+        if released and settled is not None and figure is None and (match := graced.search(line)):
             figure = match.group(1).decode()
+            if match.start() > 0:
+                out.write(line[: match.start()] + b"\n")
             return
         found = reported.search(line)
         if found:
