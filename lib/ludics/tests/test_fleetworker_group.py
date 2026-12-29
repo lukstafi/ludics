@@ -5,6 +5,7 @@ of its own, and a deadline, a signal to the wrapper, or the wrapper's death ends
 Every fixture's ``sleep`` carries an argument of this run's own (``600.566<pid><n>``), so a check
 for leftovers cannot see a sibling's processes, nor another case's."""
 
+import fcntl
 import os
 import resource
 import signal
@@ -26,7 +27,7 @@ MARK = f"600.566{os.getpid()}"
 # A wrapper that gets one signal at the moment it is told (#2333). It is a process of its own, so a wait
 # that never returns fails its case at a time limit instead of holding the run.
 WRAPPER = """
-import os, signal, subprocess, sys
+import os, signal, subprocess, sys, time
 from ludics.fleetworker import group
 
 moment, signum, deadline, script = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]) or None, sys.argv[4]
@@ -62,6 +63,15 @@ def blocking(*args, wait=group._await_exit):  # after the last look at what was 
     send()
     return wait(*args)
 
+def passing(*, now=time.monotonic, looks=[]):  # with the look at the clock that finds the deadline passed
+    looks.append(1)
+    if len(looks) != 2:
+        return now()
+    send()
+    return now() + 3600
+
+if moment == "passing":
+    time.monotonic = passing
 if moment == "lock":
     subprocess.Popen = Popen
 if moment == "blocking":
@@ -106,7 +116,11 @@ class Group(unittest.TestCase):
 
     def tearDown(self) -> None:
         for mark in self.marks:
-            subprocess.run(["pkill", "-KILL", "-f", f"sleep {mark}"], capture_output=True, check=False)
+            self.kill(mark)
+
+    def kill(self, mark: str) -> None:
+        """Every process whose command line holds the mark: the sleep, and a shell or a WRAPPER told of it."""
+        subprocess.run(["pkill", "-KILL", "-f", f"sleep {mark}"], capture_output=True, check=False)
 
     def mark(self) -> str:
         mark = f"{MARK}{len(self.marks) + 1:03d}"  # one width, so none is the start of another
@@ -196,8 +210,8 @@ class Group(unittest.TestCase):
                 try:
                     out, err = wrapper.communicate(timeout=max(0.1, until - time.monotonic()))
                 except subprocess.TimeoutExpired:
-                    wrapper.kill()  # its guardian then ends the command
-                    wrapper.communicate()
+                    self.kill(mark)  # the command too: it holds the pipes, and may have outlived its wrapper
+                    wrapper.communicate(timeout=10)
                     self.fail("the wrapper hung")
                 self.assertEqual(wrapper.returncode, 0, err)
                 self.assertNotIn("its guardian killed", err)
@@ -212,7 +226,8 @@ class Group(unittest.TestCase):
         # #2333: a handler that raised out of Popen's wait left its lock held, and the wrapper hung.
         moments = (("started", ""), ("lock", ""), ("blocking", ""), ("command", "sleep 0.3; kill -{} $PPID; "))
         self.signalled([Case(moment, signum, deadline, tell.format(int(signum)) + "sleep MARK & wait")
-                        for moment, tell in moments for deadline in (None, 60) for signum in group.FORWARDED])
+                        for moment, tell in moments for deadline in (None, 60) for signum in group.FORWARDED]
+                       + [Case("passing", signum, 60, "sleep MARK & wait") for signum in group.FORWARDED])
 
     def test_a_signal_to_the_wrapper_kills_a_command_that_ignores_sigterm(self) -> None:
         self.signalled([Case(moment, signal.SIGTERM, deadline, f"trap '' TERM; {tell}sleep MARK & wait")
@@ -245,13 +260,23 @@ class Group(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux", "a pidfd is Linux's")
     def test_a_system_without_a_pidfd_still_reads_the_end_and_the_deadline(self) -> None:
         for missing in (OSError("no pidfd"), AttributeError("pidfd_open")):  # the kernel's, the Python build's
-            with self.subTest(missing=missing), mock.patch.object(group.os, "pidfd_open", side_effect=missing):
+            with self.subTest(missing=missing), mock.patch.object(group.os, "pidfd_open", create=True, side_effect=missing):
                 self.assertEqual(self.run_group("sleep 0.3; exit 3", None), group.Exited(3))
                 self.assertEqual(self.run_group(f"exec sleep {self.mark()}", 1), group.Expired())
 
-    def test_a_wrapper_with_over_1024_descriptors_open_still_reads_the_status(self) -> None:
+    def allow_descriptors(self, needed: int) -> None:
+        """Let this process open descriptors up to ``needed`` for its case, or skip it where it may not."""
         limits = resource.getrlimit(resource.RLIMIT_NOFILE)
-        resource.setrlimit(resource.RLIMIT_NOFILE, (2048, limits[1]))
+        if limits[0] == resource.RLIM_INFINITY or limits[0] >= needed:
+            return
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (needed, limits[1]))
+        except (OSError, ValueError) as exc:
+            self.skipTest(f"no {needed} descriptors here: {exc}")
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, limits)
+
+    def test_a_wrapper_with_over_1024_descriptors_open_still_reads_the_status(self) -> None:
+        self.allow_descriptors(2048)
         held = [os.open(os.devnull, os.O_RDONLY)]
         try:
             while held[-1] < 1024:
@@ -260,7 +285,6 @@ class Group(unittest.TestCase):
         finally:
             for descriptor in held:
                 os.close(descriptor)
-            resource.setrlimit(resource.RLIMIT_NOFILE, limits)
 
     def test_an_alarm_armed_before_the_wrapper_is_kept_when_it_comes_first(self) -> None:
         mark = self.mark()
@@ -345,6 +369,22 @@ class Group(unittest.TestCase):
             signal.signal(signal.SIGHUP, before)
 
     def test_the_guardian_ends_the_group_of_a_wrapper_killed_outright(self) -> None:
+        self.killed_outright()
+
+    def test_the_guardian_sees_the_wrapper_die_whatever_the_number_of_its_pipe(self) -> None:
+        # PR #2356 review: past the range the guardian closes, its own copy of the write end hid the EOF.
+        self.allow_descriptors(65600)
+
+        def high(pipe: Callable[[], tuple[int, int]] = os.pipe) -> tuple[int, int]:
+            read, write = pipe()
+            moved = fcntl.fcntl(write, fcntl.F_DUPFD_CLOEXEC, 65536)
+            os.close(write)
+            return read, moved
+
+        with mock.patch.object(group.os, "pipe", high):
+            self.killed_outright()
+
+    def killed_outright(self) -> None:
         mark = self.mark()
         child = os.fork()
         if child == 0:

@@ -165,6 +165,7 @@ def start_guardian(label: str) -> int:
         raise
     if middle == 0:
         try:
+            os.close(from_wrapper)  # whatever its number: the guardian reads EOF only once no one can write
             for signum in FORWARDED:
                 signal.signal(signum, signal.SIG_DFL)
             os.setsid()
@@ -315,6 +316,8 @@ def run(command: Sequence[str], deadline: float | None, label: str,
         outcome: Outcome | None = None
         while not received and leader.poll() is None:
             left = None if until is None else until - time.monotonic()
+            if received:  # one that came since the look above goes before a deadline that has passed too
+                break
             if left is not None and left <= 0:
                 say(f"{label}: {bound} {deadline}s reached: ending the command's process group {pgid}"
                     f" (SIGTERM, then SIGKILL after {grace:g}s)")
