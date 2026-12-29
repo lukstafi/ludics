@@ -58,6 +58,7 @@ class Report(unittest.TestCase):
         self.caps: dict[str, int] = {}
         self.cuts: dict[str, str] = {}
         self.calls: list[tuple[str, ...]] = []
+        self.cut_at: int | None = None  # where a jobs answer stops short
         self.suites: list[str] = []  # the checkout's, each with a step of its own in the workflow
         self.mac: dict[str, tuple[int, ...]] = {}
         patched = mock.patch.object(owed, "MAC_SECONDS", self.mac)
@@ -103,9 +104,12 @@ class Report(unittest.TestCase):
                 return suite(RECORDS)
             return self.workflow(path).replace("timeout-minutes: 10", f"timeout-minutes: {self.caps.get(sha, 10)}").replace(
                 "CUTS: slot (one)", f"CUTS: {self.cuts.get(sha, 'slot (one)')}")
+        # Exactly this call: gh 2.46.0 has no --slurp, and it prints one document per page.
+        self.assertEqual(args, ("api", "--paginate", endpoint))
         self.assertIn("filter=all", endpoint)
         jobs = self.runs[int(endpoint.split("/")[-2])]
-        return json.dumps([{"jobs": jobs[:1]}, {"jobs": [*jobs[1:], {"name": "lint", "conclusion": "success"}]}])
+        pages = [{"jobs": jobs[:1]}, {"jobs": [*jobs[1:], {"name": "lint", "conclusion": "success"}]}]
+        return "".join(json.dumps(page) for page in pages)[:self.cut_at]
 
     @staticmethod
     def workflow(path: str, text: str = WORKFLOW) -> str:
@@ -432,6 +436,17 @@ class Report(unittest.TestCase):
             status, out = self.cli("skill-scripts.yml", "1")
         self.assertEqual(status, 2)
         self.assertIn("HTTP 403", out)
+
+    def test_the_jobs_of_every_page_are_read(self) -> None:
+        # Row 0 is on the first page, row 1 on the second. Neither takes its recorded time, which is what
+        # a row whose page was dropped would be charged.
+        self.green(1, {"wave": 220, "slot": 130})
+        self.assertEqual(self.rows("skill-scripts.yml", "1"),
+                         (0, ["p90 330 s, max 330 s (1 runs)", "p90 240 s, max 240 s (1 runs)"]))
+        self.cut_at = -1
+        status, out = self.cli("skill-scripts.yml", "1")
+        self.assertEqual(status, 2, out)
+        self.assertNotIn("row 0", out)
 
     def test_recent_passes_over_a_run_that_started_no_job(self) -> None:
         self.green(1)
