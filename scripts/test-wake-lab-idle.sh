@@ -41,6 +41,12 @@
 #     missing, an unanswered probe and one past its deadline; left alone when not up on Windows;
 #     a refused `down` clears the clock; and a site file with no kind_of reads every box as
 #     native Linux;
+#   - a WSL box under a hold (ludics#1727): `unhold` and then `down` after a period under one hold
+#     text, a changed, new, gone or unrecorded hold restarting the clock; every busy signal of that
+#     list, a lane lock on any box and each process form of the guest included, the guest probe
+#     being the script's own text over a fixture /proc; a signal gone at the next look is not one;
+#     the reading before the release and the one before `down`, each stopping what follows; and an
+#     `unhold` that fails, which ends in no `down`;
 #   - the usage exits: no site file, a site file without idle_sleep_after_of, an unknown option.
 set -u
 {
@@ -73,18 +79,38 @@ kind_of() { case "$1" in rog|minix) echo linux ;; elite) echo wsl ;; *) return 1
 idle_sleep_after_of() { case "$1" in elite) echo 1800 ;; *) return 1 ;; esac; }
 HOSTS
 # The fake wake-lab: `status` prints FAKE_STATUS as the box's line, `endpoint-map` the rows below
-# (FAKE_NO_ALIAS drops rog's linux alias and elite's lan alias), `sleep` exits FAKE_SLEEP_RC and
-# `down` FAKE_DOWN_RC. Every call is logged.
+# (FAKE_NO_ALIAS drops rog's linux alias and elite's lan alias, FAKE_NO_WSL elite's wsl alias,
+# FAKE_NO_MAP every row of the plain map's second reading, or of its FAKE_MAP_NTH), `sleep` exits FAKE_SLEEP_RC and `down` FAKE_DOWN_RC. Every call is logged.
+# FAKE_STATUS_LATER is elite's line from its second status on. With FAKE_HOLD, the text of a hold on elite, `status` names it under the line (FAKE_HOLD_LATER from
+# the second whole-lab status on), a status of no box gives every box's line, rog's as FAKE_ROG, and
+# `unhold` exits FAKE_UNHOLD_RC, after which elite's line is FAKE_STATUS_AFTER and its hold's text
+# FAKE_HOLD_AFTER, and from the second status after it on the line is FAKE_STATUS_END, where given.
+# Status number FAKE_STATUS_FAILS prints it all and then fails. FAKE_NO_MAP=cut prints elite's row
+# before that failure.
 cat >"$tmp/wake-lab.sh" <<'FAKE'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE_CALLS"
 case "$1" in
-  status) printf '%-6s %s\n' "$2" "$FAKE_STATUS"; echo '         lane lock: free, stale text'; echo ;;
+  status)
+    [ "$(grep -cx 'status elite' "$FAKE_CALLS")" -lt 2 ] || FAKE_STATUS=${FAKE_STATUS_LATER:-$FAKE_STATUS}
+    if grep -q '^unhold ' "$FAKE_CALLS"; then
+      [ "$(sed '1,/^unhold /d' "$FAKE_CALLS" | grep -c '^status')" -lt 2 ] || FAKE_STATUS_AFTER=${FAKE_STATUS_END:-$FAKE_STATUS_AFTER}
+      FAKE_STATUS=$FAKE_STATUS_AFTER; FAKE_HOLD=${FAKE_HOLD_AFTER:-}
+    elif [ "$(grep -cx status "$FAKE_CALLS")" -ge 2 ]; then FAKE_HOLD=${FAKE_HOLD_LATER:-${FAKE_HOLD:-}}; fi
+    [ -n "${2:-}" ] || { [ -z "$FAKE_ROG" ] || printf 'rog    %s\n' "$FAKE_ROG"; echo '         hold lock: held by wake-lab --hold (pid 1, since 20260101T000000Z) (line written 3d04h ago)'
+      echo 'minix  os=--  linux=--  lane-lock=free  hold-lock=free  reservations=0'; }
+    printf '%-6s %s\n' "${2:-elite}" "$FAKE_STATUS"; echo '         lane lock: free, stale text'
+    [ -z "${FAKE_HOLD:-}" ] || echo "         hold lock: held by $FAKE_HOLD (line written 2h13m ago)"
+    echo
+    [ "$(grep -c '^status' "$FAKE_CALLS")" != "${FAKE_STATUS_FAILS:-0}" ] || exit 1 ;;
+  unhold) echo "  wsl holder released on ${*: -1} (pid 2005 killed)"; exit "${FAKE_UNHOLD_RC:-0}" ;;
   endpoint-map)
+    [ -z "${FAKE_NO_MAP:-}" ] || [ -n "${2:-}" ] || [ "$(grep -cx endpoint-map "$FAKE_CALLS")" != "${FAKE_MAP_NTH:-2}" ] || { [ "$FAKE_NO_MAP" != cut ] || echo 'elite elite-nv-win elite-nv-wsl elite-lan'; exit 3; }
     if [ "${2:-}" = --roles ]; then
       if [ -n "${FAKE_NO_ALIAS:-}" ]; then echo 'rog win=rog-nv-win'; else echo 'rog linux=rog-nv-linux win=rog-nv-win'; fi
       echo 'minix linux=minix-amd-linux'
       if [ -n "${FAKE_NO_ALIAS:-}" ]; then echo 'elite win=elite-nv-win wsl=elite-nv-wsl'
+      elif [ -n "${FAKE_NO_WSL:-}" ]; then echo 'elite win=elite-nv-win lan=elite-lan'
       else echo 'elite win=elite-nv-win wsl=elite-nv-wsl lan=elite-lan'; fi
     else
       echo 'rog rog-nv-linux rog-nv-win'; echo 'minix minix-amd-linux'; echo 'elite elite-nv-win elite-nv-wsl elite-lan'
@@ -97,7 +123,10 @@ FAKE
 # The fake ssh: FAKE_SSH_DOWN=1 answers nothing (FAKE_SSH_DOWN_ALIAS: on that alias alone),
 # FAKE_SSH_HANG=1 never returns; otherwise the
 # probe text runs here, its /proc/loadavg read from $FAKE_LOADAVG, the rest of /proc and the cgroup
-# tree from $FAKE_ROOT, and its loginctl the fake below.
+# tree from $FAKE_ROOT, and its loginctl the fake below. On elite's guest alias /proc is $FAKE_GUEST
+# ($FAKE_GUEST_LATER from the second probe on, where given), and FAKE_BETWEEN runs in place of the
+# probe's pause between two looks. FAKE_GUEST_RC is how that connection ends once the probe is done,
+# and FAKE_LAN_RC the one over elite-lan.
 cat >"$tmp/bin/ssh" <<'SSH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE_SSH_CALLS"
@@ -105,9 +134,16 @@ printf '%s\n' "$*" >>"$FAKE_SSH_CALLS"
 case " $* " in *" ${FAKE_SSH_DOWN_ALIAS:-no such alias} "*) exit 255 ;; esac
 [ "${FAKE_SSH_HANG:-0}" = 1 ] && exec sleep 30
 cmd=${*: -1}
+case " $* " in *' elite-nv-wsl '*)
+  [ "$(grep -c elite-nv-wsl "$FAKE_SSH_CALLS")" -lt 2 ] || FAKE_GUEST=${FAKE_GUEST_LATER:-$FAKE_GUEST}
+  cmd=${cmd//sleep 2/${FAKE_BETWEEN:-:}}
+  bash -c "${cmd//\/proc\//$FAKE_GUEST/}"; exit "${FAKE_GUEST_RC:-$?}" ;;
+esac
 cmd=${cmd//\/proc\/loadavg/$FAKE_LOADAVG}
 cmd=${cmd//\/sys\/fs\/cgroup/$FAKE_ROOT/cgroup}
-XDG_SESSION_ID=${FAKE_OWN_SESSION:-7} bash -c "${cmd//\/proc\//$FAKE_ROOT/proc/}"
+XDG_SESSION_ID=${FAKE_OWN_SESSION:-7} bash -c "${cmd//\/proc\//$FAKE_ROOT/proc/}"; rc=$?
+case " $* " in *' elite-lan '*) rc=${FAKE_LAN_RC:-$rc} ;; esac
+exit "$rc"
 SSH
 # The fake loginctl: FAKE_SESSIONS holds "id:class:state" words; FAKE_LOGINCTL_FAIL=list fails the
 # listing, =class every Class query, =blank answers one with nothing and exit 0. A property name
@@ -145,10 +181,14 @@ case "$1" in
 esac
 LOGINCTL
 # The fake powershell, reached through the fake ssh: it keeps the stdin it was fed and answers
-# FAKE_WIN_PROBE (default: a quiet box) as a Windows box would, CR before the newline.
+# FAKE_WIN_PROBE (default: a quiet box) as a Windows box would, CR before the newline. After an
+# `unhold` it answers FAKE_WIN_AFTER, and from probe FAKE_WIN_NTH (default the second) on
+# FAKE_WIN_LATER, where given.
 cat >"$tmp/bin/powershell" <<'POWERSHELL'
 #!/usr/bin/env bash
 cat >"$FAKE_PS_STDIN"
+! grep -q '^unhold ' "$FAKE_CALLS" || FAKE_WIN_PROBE=${FAKE_WIN_AFTER:-IDLE_PROBE load=0.34 users=0 ssh=0 guests=0}
+[ "$(grep -c powershell "$FAKE_SSH_CALLS")" -lt "${FAKE_WIN_NTH:-2}" ] || [ -z "${FAKE_WIN_LATER:-}" ] || FAKE_WIN_PROBE=$FAKE_WIN_LATER
 printf '%s\r\n' 'some banner a profile printed' "${FAKE_WIN_PROBE-IDLE_PROBE load=0.34 users=0 ssh=0 guests=0}"
 POWERSHELL
 # The fake cat: the real one, after which each process list just read has changed: FAKE_STARTS (or
@@ -621,6 +661,12 @@ for s in 'router-active=0  lan=--  win=--  wsl=--  os=--  lane-lock=free  hold-l
   contains "$out" 'elite: not up on Windows' && [ ! -e "$state/elite" ] && ! downed && [ ! -s "$FAKE_SSH_CALLS" ] \
     && ok "WSL box not up on Windows ($(printf '%s' "$s" | tr ' ' '\n' | grep '^os=')): left alone, clock cleared, no probe" || ko "WSL not up ($s): $out"
 done
+printf '%s %s\n' "$T0" "$T0" >"$state/elite"
+wrun WAKE_LAB_IDLE_NOW=$((T0 + 60)) FAKE_LAN_RC=255 --
+contains "$out" 'elite: quiet for 60s' && [ "$(grep -c powershell "$FAKE_SSH_CALLS")" -eq 2 ] \
+  && ok "WSL box: a lan connection that fails after its line hands the probe to win" || ko "WSL lan failed late: $out -- $(cat "$FAKE_SSH_CALLS")"
+wbusy_case "a probe line whose connection then failed, on the one route that is up" "probe over elite-lan unanswered or unreadable" \
+  FAKE_LAN_RC=255 "FAKE_STATUS=$(printf '%s' "$WIN_QUIET" | sed 's/win=UP/win=--/')"
 # A site file with no kind_of reads every box as native Linux: a quiet Linux status still sleeps
 # it, and a Windows status leaves it alone rather than powering it down.
 printf 'idle_sleep_after_of() { case "$1" in elite) echo 1800 ;; *) return 1 ;; esac; }\n' >"$tmp/hosts-nokind.sh"
@@ -628,6 +674,220 @@ rm -f "$state/elite"
 run WAKE_LAB_HOSTS="$tmp/hosts-nokind.sh" "FAKE_STATUS=$WIN_QUIET" --
 contains "$out" 'elite: not up on native Linux' && ! downed && [ ! -s "$FAKE_SSH_CALLS" ] \
   && ok "no kind_of in the site file: a box up on Windows is left alone" || ko "no kind_of: $out"
+
+# --- a WSL box under a hold: released when nothing uses its guest, then powered down ---
+HELD_STATUS='router-active=1  lan=UP  win=UP  wsl=UP  os=wsl  lane-lock=free  hold-lock=held  reservations=0'
+HOLD='wake-lab --hold (pid 2005, since 20261210T133427Z)'
+HELD_WIN='IDLE_PROBE load=0.34 users=0 ssh=1 guests=1'
+WIN_CLEAR='IDLE_PROBE load=0.34 users=0 ssh=0 guests=0'
+export FAKE_GUEST=$tmp/guest
+gproc() { # gproc <pid> <uid> <ppid> <cgroup> <comm> <arg>...: a process of the guest
+  mkdir -p "$FAKE_GUEST/$1"
+  printf 'Name:\tx\nPPid:\t%s\nUid:\t%s\t%s\t%s\t%s\n' "$3" "$2" "$2" "$2" "$2" >"$FAKE_GUEST/$1/status"
+  printf '0::%s\n' "$4" >"$FAKE_GUEST/$1/cgroup"
+  printf '%s\n' "$5" >"$FAKE_GUEST/$1/comm"
+  printf '%s\0' "${@:6}" >"$FAKE_GUEST/$1/cmdline"
+}
+# A held guest nobody uses, as elite's reads: WSL's init tree, services, the user's manager and
+# session bus, WSL's boot login, the holder under its relay, and the probe's own session.
+user=/user.slice/user-1000.slice
+gproc 1 0 0 /init.scope systemd /sbin/init
+gproc 2 0 1 /../.. 'init-systemd(Ub' /init
+gproc 7 0 2 /../.. init plan9 --control-socket 7
+gproc 204 0 1 /system.slice/ssh.service sshd 'sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups'
+gproc 203 100 1 /system.slice/rsyslog.service rsyslogd /usr/sbin/rsyslogd -n
+gproc 465 0 2 $user/session-c1.scope login login -- lukstafi '' '' ''
+gproc 545 1000 465 $user/session-c1.scope bash -bash
+gproc 518 1000 1 $user/user@1000.service/init.scope systemd /usr/lib/systemd/systemd --user
+gproc 522 1000 518 $user/user@1000.service/init.scope '(sd-pam)' '(sd-pam)'
+gproc 1357 1000 518 $user/user@1000.service/session.slice/dbus.service dbus-daemon /usr/bin/dbus-daemon --session --address=systemd:
+gproc 584 0 2 /non-systemd SessionLeader /init
+gproc 587 0 584 /non-systemd 'Relay(588)' /init
+gproc 588 1000 587 /non-systemd sh sh -s wlh-82367-1798554585-14348
+gproc 900 0 204 $user/session-c9.scope sshd-session 'sshd-session: lukstafi [priv]'
+gproc 901 1000 900 $user/session-c9.scope bash bash -c probe
+mkdir -p "$FAKE_GUEST/self"; cp "$FAKE_GUEST/901/cgroup" "$FAKE_GUEST/self/cgroup"
+hrun() { # hrun [env assignments...] -- [args...]: wrun, elite under a hold with nobody in its guest
+  local envs=()
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+  [ "${1:-}" = -- ] && shift
+  wrun "FAKE_STATUS=$HELD_STATUS" "FAKE_STATUS_AFTER=$WIN_QUIET" "FAKE_HOLD=$HOLD" "FAKE_WIN_PROBE=$HELD_WIN" \
+    'FAKE_ROG=os=linux  linux=UP  lane-lock=free  hold-lock=held  reservations=4' ${envs[@]+"${envs[@]}"} -- "$@"
+}
+acts() { grep -E '^(unhold|down|sleep)' "$FAKE_CALLS" | sed "s/^unhold --if-held-by=$HOLD /unhold /" | tr '\n' ';'; }
+rm -rf "$state"
+hrun --
+contains "$out" 'elite: quiet under an unused hold; clock started, goes down after 1800s' && [ "$(wclock)" = "$T0 $T0 $HOLD" ] && [ -z "$(acts)" ] \
+  && ok "held WSL box: a first quiet run starts the clock and records the hold's text" || ko "held first run: clock=$(wclock) acts=$(acts) -- $out"
+[ "$(field 'd["verdict"], d["reason"], d["quiet_since"], d["park"], d["sessions"]' elite)" = "('quiet', '', $T0, 'down', None)" ] \
+  && ok "...and its state file reads as any quiet box's" || ko "held state file: $(field d elite)"
+grep -q -- '-o ControlPath=none .*elite-nv-wsl ' "$FAKE_SSH_CALLS" \
+  && ok "...its guest probed over the wsl alias, on an unshared connection" || ko "held guest probe: $(cut -c1-200 "$FAKE_SSH_CALLS")"
+hrun WAKE_LAB_IDLE_NOW=$((T0 + 1200)) --
+contains "$out" 'elite: quiet for 1200s of 1800s' && [ "$(wclock)" = "$T0 $((T0 + 1200)) $HOLD" ] && [ -z "$(acts)" ] \
+  && ok "held WSL box: a run inside the period releases nothing" || ko "held inside the period: clock=$(wclock) acts=$(acts) -- $out"
+hrun WAKE_LAB_IDLE_NOW=$((T0 + 1800)) -- --dry-run
+contains "$out" 'would run: wake-lab.sh unhold elite; wake-lab.sh down elite (dry run)' && [ -z "$(acts)" ] && [ "$(wclock)" = "$T0 $((T0 + 1800)) $HOLD" ] \
+  && ok "held WSL box: --dry-run names unhold and down and does neither" || ko "held dry run: acts=$(acts) -- $out"
+hrun WAKE_LAB_IDLE_NOW=$((T0 + 1800)) --
+contains "$out" 'elite: quiet for 1800s; hold (pid 2005, since 20261210T133427Z) unused; released, powered down (wake-lab.sh down elite)' \
+  && [ "$(acts)" = 'unhold elite;down elite;' ] && [ ! -e "$state/elite" ] && [ "$(field 'd["verdict"]' elite)" = parked ] \
+  && ok "held WSL box: the period's end is unhold and then down, the hold named in the line" || ko "held period's end: acts=$(acts) -- $out"
+
+# The clock runs under one hold text.
+hclock() { # hclock <label> <state file's line> <expected text> [env assignments...]: the clock restarts
+  printf '%s\n' "$2" >"$state/elite"
+  hrun WAKE_LAB_IDLE_NOW=$((T0 + 4000)) "${@:4}" --
+  contains "$out" "$3" && [ -z "$(acts)" ] && case "$(wclock)" in "$((T0 + 4000)) $((T0 + 4000))"*) true ;; *) false ;; esac \
+    && ok "hold clock restarts: $1" || ko "hold clock: $1 -- clock=$(wclock) acts=$(acts) -- $out"
+}
+hclock "another hold's text" "$T0 $((T0 + 3500)) ${HOLD/2005/2006}" "its hold is now $HOLD, not wake-lab --hold (pid 2006,"
+hclock "the same holder, asked for again since" "$T0 $((T0 + 3500)) ${HOLD/T133427Z/T120000Z}" "clock restarted"
+hclock "a period that began with no hold, or was recorded before ludics#1727" "$T0 $((T0 + 3500))" "not none; clock restarted"
+hclock "a hold gone since" "$T0 $((T0 + 3500)) $HOLD" "its hold is now gone" "FAKE_STATUS=$WIN_QUIET" "FAKE_WIN_PROBE=$WIN_CLEAR" FAKE_HOLD=
+
+# Every busy signal: nothing is released, nothing powered down.
+hbusy_case() { # hbusy_case <label> <expected text> [env assignments...]
+  printf '%s\n' "$T0 $((T0 + 9000)) $HOLD" >"$state/elite"
+  hrun WAKE_LAB_IDLE_NOW=$((T0 + 9500)) "${@:3}" --
+  if contains "$out" "elite: busy ($2" && [ ! -e "$state/elite" ] && [ -z "$(acts)" ]; then ok "held busy: $1"
+  else ko "held busy: $1 -- clock=$(wclock) acts=$(acts) -- $out"; fi
+}
+for f in lane-lock=held lane-lock=? reservations=1 reservations=?; do
+  hbusy_case "status $f" "status: $f" "FAKE_STATUS=$(printf '%s' "$HELD_STATUS" | sed "s/${f%%=*}=[^ ]*/$f/")"
+done
+hbusy_case "a hold lock that did not read" "status: hold-lock=?" "FAKE_STATUS=${HELD_STATUS/hold-lock=held/hold-lock=?}"
+hbusy_case "a guest that answers without a hold" "status: os=wsl" "FAKE_STATUS=${HELD_STATUS/hold-lock=held/hold-lock=free}"
+hbusy_case "a hold whose guest does not answer" "status: hold-lock=held" "FAKE_STATUS=${WIN_QUIET/hold-lock=free/hold-lock=held}"
+hbusy_case "a lane lock on another box" "status: lane-lock=held on rog" 'FAKE_ROG=os=linux  linux=UP  lane-lock=held  hold-lock=free  reservations=0'
+hbusy_case "a lane lock on another box that did not read" "status: lane-lock=? on rog" 'FAKE_ROG=os=--  linux=--  lane-lock=?  hold-lock=free  reservations=0'
+hbusy_case "another box with no status line" "status: no lane-lock field on rog" FAKE_ROG=
+for f in lane-lock=held reservations=1 hold-lock=free; do
+  hbusy_case "$f since the first look" "status: $f" "FAKE_STATUS_LATER=$(printf '%s' "$HELD_STATUS" | sed "s/${f%%=*}=[^ ]*/$f/")"
+done
+hbusy_case "an endpoint map that does not read" "the endpoint map did not read" FAKE_NO_MAP=1
+hbusy_case "an endpoint map that failed after its first rows" "the endpoint map did not read" FAKE_NO_MAP=cut
+hbusy_case "a first status that failed after its lines" "wake-lab.sh status failed" FAKE_STATUS_FAILS=1
+hbusy_case "a whole-lab status that failed after its lines" "the status of the whole lab did not read" FAKE_STATUS_FAILS=2
+hbusy_case "a last status that failed after its lines" "its status did not read again" FAKE_STATUS_FAILS=3
+hbusy_case "a guest probe whose connection failed after its line" "probe over elite-nv-wsl unanswered or unreadable" FAKE_GUEST_RC=255
+hbusy_case "a hold lock that a power verb holds" "not a hold of --hold: wake-lab down (pid 7," 'FAKE_HOLD=wake-lab down (pid 7, since 20261210T133427Z)'
+hbusy_case "a hold whose text did not read" "not a hold of --hold: an unnamed holder" 'FAKE_HOLD=an unnamed holder'
+hbusy_case "a hold with no text" "not a hold of --hold: its text did not read" FAKE_HOLD=
+hbusy_case "a logged-in Windows user" "1 logged-in user(s)" "FAKE_WIN_PROBE=${HELD_WIN/users=0/users=1}"
+hbusy_case "an ssh connection beside the holder's" "1 other ssh connection(s)" "FAKE_WIN_PROBE=${HELD_WIN/ssh=1/ssh=2}"
+hbusy_case "a holder whose own connection is not there" "the holder's own ssh connection is not there" "FAKE_WIN_PROBE=${HELD_WIN/ssh=1/ssh=0}"
+hbusy_case "a second guest" "2 running WSL guest(s)" "FAKE_WIN_PROBE=${HELD_WIN/guests=1/guests=2}"
+hbusy_case "a load over the bound" "load 1.50 over 1.0" "FAKE_WIN_PROBE=${HELD_WIN/load=0.34/load=1.50}"
+hbusy_case "a load over the bound beside a connection gone at the next look" "load 1.50 over 1.0" \
+  "FAKE_WIN_PROBE=IDLE_PROBE load=1.50 users=0 ssh=2 guests=1" "FAKE_WIN_LATER=$HELD_WIN"
+for f in load users ssh guests; do
+  hbusy_case "a Windows probe whose $f reads ?" "probe over elite-lan unanswered or unreadable" "FAKE_WIN_PROBE=$(printf '%s' "$HELD_WIN" | sed "s/$f=[^ ]*/$f=?/")"
+done
+hbusy_case "no wsl alias on the endpoint row" "no wsl alias on its endpoint-map row" FAKE_NO_WSL=1
+hbusy_case "a guest probe that is not answered" "probe over elite-nv-wsl unanswered or unreadable" FAKE_SSH_DOWN_ALIAS=elite-nv-wsl
+guest_busy() { # guest_busy <label> <counted names> <gproc argument>...: one more process in the guest
+  gproc "${@:3}"
+  hbusy_case "in the guest, $1" "in the guest: $2)" FAKE_BETWEEN=:
+  rm -rf "${FAKE_GUEST:?}/${3:?}"
+}
+tmux=$user/session-c5.scope
+gproc 700 1000 1 $tmux 'tmux: server' tmux new-session -d -s w
+guest_busy "a claude in a detached tmux session" tmux:server,claude 701 1000 700 $tmux claude claude -p
+guest_busy "a codex there" tmux:server,codex 701 1000 700 $tmux codex codex exec
+guest_busy "an agy there" tmux:server,agy 701 1000 700 $tmux agy agy -p
+rm -rf "$FAKE_GUEST/700"
+guest_busy "a test slot's holder" python3 700 1000 1 $tmux python3 python3 -m ludics.fleetworker execution slot --cpu -- dune build
+guest_busy "an ssh login" sshd-session 700 0 204 $user/session-c5.scope sshd-session 'sshd-session: lukstafi [priv]'
+guest_busy "a user's unit" claude 700 1000 1 /system.slice/run-u5.service claude claude -p
+guest_busy "a user's background service" python3 700 1000 518 $user/user@1000.service/app.slice/x.service python3 python3 x.py
+guest_busy "another program under the user's manager" sleep 700 1000 518 $user/user@1000.service/init.scope sleep sleep 9
+guest_busy "a program in the session bus's place" bash 700 1000 518 $user/user@1000.service/session.slice/dbus.service bash bash
+guest_busy "a console shell" bash 700 1000 587 /non-systemd bash -bash
+guest_busy "root's console shell" bash 700 0 587 /non-systemd bash -bash
+guest_busy "a command in WSL's boot login" sleep 700 1000 545 $user/session-c1.scope sleep sleep 9
+guest_busy "a login shell elsewhere" bash 700 1000 900 $user/session-c5.scope bash -bash
+guest_busy "a login that WSL's init did not start" login 700 0 204 $user/session-c5.scope login login -- lukstafi
+guest_busy "a near miss of the holder's command" sh 700 1000 587 /non-systemd sh sh -s wlh-1-2-3 x
+guest_busy "the holder's command outside a relay" sh 700 1000 700 /non-systemd sh sh -s wlh-1-2-3
+guest_busy "a user's program named as a relay" 'Relay(5)' 700 1000 584 /non-systemd 'Relay(5)' /init
+for f in cgroup comm status; do
+  gproc 700 0 1 /system.slice/x.service x x; rm -f "$FAKE_GUEST/700/$f"
+  hbusy_case "a process whose $f does not read" "a process in the guest did not read: $([ "$f" = comm ] && echo '?' || echo x))"
+done
+gproc 700 1000 1 $tmux x x; rm -f "$FAKE_GUEST/700/cmdline"
+hbusy_case "a process whose command line does not read" "a process in the guest did not read: x)"
+rm -rf "$FAKE_GUEST/700"
+for f in cgroup comm status; do
+  mv "$FAKE_GUEST/203/$f" "$tmp/unread"
+  hbusy_case "a service whose $f reads only at the next look" "a process in the guest did not read: " "FAKE_BETWEEN=mv $tmp/unread $FAKE_GUEST/203/$f"
+  [ ! -e "$tmp/unread" ] || mv "$tmp/unread" "$FAKE_GUEST/203/$f"
+done
+printf '0::/system.slice/ssh.service\n' >"$FAKE_GUEST/self/cgroup"
+hbusy_case "a guest probe with no session scope of its own" "probe over elite-nv-wsl unanswered or unreadable"
+cp "$FAKE_GUEST/901/cgroup" "$FAKE_GUEST/self/cgroup"
+mv "$FAKE_GUEST/1" "$tmp/hidden"
+hbusy_case "a guest whose /proc hides other users' processes" "probe over elite-nv-wsl unanswered or unreadable"
+mv "$tmp/hidden" "$FAKE_GUEST/1"
+hbusy_case "a guest whose processes do not list" "probe over elite-nv-wsl unanswered or unreadable" SHELLOPTS=noglob
+
+# The first map picks the boxes of a run that names none.
+printf '%s\n' "$T0 $((T0 + 9000)) $HOLD" >"$state/elite"
+hrun WAKE_LAB_IDLE_NOW=$((T0 + 9500)) FAKE_NO_MAP=cut FAKE_MAP_NTH=1 --
+contains "$out" 'the endpoint map did not read; no box looked at' && [ "$rc" -eq 0 ] && [ -z "$(acts)" ] && ! grep -q '^status' "$FAKE_CALLS" \
+  && ok "a first endpoint map that failed after elite's row: no box is looked at, nothing released" || ko "failed first map: rc=$rc acts=$(acts) -- $out"
+{ cat "$tmp/hosts-wsl.sh"; echo 'kind_of() { echo wsl; return 1; }'; } >"$tmp/hosts-badkind.sh"
+hrun WAKE_LAB_IDLE_NOW=$((T0 + 9500)) WAKE_LAB_HOSTS="$tmp/hosts-badkind.sh" --
+contains "$out" "elite: kind_of failed after it gave 'wsl'; skipped" && [ -z "$(acts)" ] && ! grep -q '^status' "$FAKE_CALLS" \
+  && ok "a kind_of that failed after its answer: the box is skipped" || ko "failed kind_of: acts=$(acts) -- $out"
+
+# What comes and goes is not somebody using the box: one look that finds nobody is a reading.
+hquiet() { # hquiet <label> [env assignments...]
+  printf '%s\n' "$T0 $T0 $HOLD" >"$state/elite"
+  hrun WAKE_LAB_IDLE_NOW=$((T0 + 60)) "${@:2}" --
+  contains "$out" 'elite: quiet for 60s' && ok "held quiet: $1" || ko "held quiet: $1 -- $out"
+}
+hquiet "an ssh connection gone at the next look" "FAKE_WIN_PROBE=${HELD_WIN/ssh=1/ssh=2}" "FAKE_WIN_LATER=$HELD_WIN"
+gproc 700 1000 1 $user/session-c5.scope bash bash -s
+hquiet "a guest session gone at the next look" "FAKE_BETWEEN=rm -rf $FAKE_GUEST/700"
+gproc 701 1000 587 /non-systemd sh sh -s wlh-1-2-3
+hquiet "a leaked holder beside the hold's own"
+rm -rf "$FAKE_GUEST/701"
+
+# The end of the period: the last reading before the release, the release, the reading before down.
+hend() { # hend <label> <expected text> <expected acts> [env assignments...]: nothing is powered down
+  printf '%s\n' "$T0 $((T0 + 3500)) $HOLD" >"$state/elite"
+  hrun WAKE_LAB_IDLE_NOW=$((T0 + 4000)) "${@:4}" --
+  if contains "$out" "$2" && [ "$(acts)" = "$3" ] && [ ! -e "$state/elite" ] && [ "$rc" -eq 0 ]; then ok "held period's end: $1"
+  else ko "held period's end: $1 -- clock=$(wclock) acts=$(acts) -- $out"; fi
+}
+cp -R "$FAKE_GUEST" "$tmp/guest-later"
+FAKE_GUEST=$tmp/guest-later gproc 700 1000 1 $tmux claude claude -p
+hend "a worker that came in before the release" "busy on the reading before the release (in the guest: claude)" "" "FAKE_GUEST_LATER=$tmp/guest-later"
+hend "a hold that changed before the release" "before the release (its hold is now ${HOLD/2005/2006})" "" "FAKE_HOLD_LATER=${HOLD/2005/2006}"
+[ "$(field 'd["verdict"]' elite)" = busy ] && ok "...which its state file calls busy" || ko "changed hold state file: $(field d elite)"
+hend "a hold renewed as unhold looked at it" "but unhold ended nothing: wsl holder released on elite (pid 2005 killed); quiet clock cleared" "unhold elite;" FAKE_UNHOLD_RC=4
+hend "an unhold that failed" "wake-lab.sh unhold elite exited 1: wsl holder released on elite (pid 2005 killed); left up" "unhold elite;" FAKE_UNHOLD_RC=1
+hend "a holder that had already exited" "unhold elite exited 2: the holder had already exited; left up" "unhold elite;" FAKE_UNHOLD_RC=2
+hend "a holder that outlived the release" "unhold elite exited 3: its holder may still be running in the guest; run unhold again; left up" "unhold elite;" FAKE_UNHOLD_RC=3
+[ "$(field 'd["verdict"]' elite)" = park-failed ] && ok "...which its state file calls park-failed" || ko "failed unhold state file: $(field d elite)"
+hend "a guest that did not stop" "released, but not powered down (status: os=wsl)" "unhold elite;" WAKE_LAB_IDLE_STOP_WAIT=0 "FAKE_STATUS_AFTER=${HELD_STATUS/hold-lock=held/hold-lock=free}"
+hend "a guest that Windows still runs" "released, but not powered down (1 running WSL guest(s))" "unhold elite;" WAKE_LAB_IDLE_STOP_WAIT=0 "FAKE_WIN_AFTER=${HELD_WIN/ssh=1/ssh=0}"
+hend "a reservation that came in after the release" "released, but not powered down (status: reservations=1)" "unhold elite;" "FAKE_STATUS_AFTER=${WIN_QUIET/reservations=0/reservations=1}"
+stopping=${HELD_STATUS/hold-lock=held/hold-lock=free}
+for f in reservations=? reservations=1 lane-lock=? lane-lock=held hold-lock=?; do
+  hend "$f while the guest was stopping, gone by the next look" "released, but not powered down (status: $f)" "unhold elite;" \
+    "FAKE_STATUS_AFTER=$(printf '%s' "$stopping" | sed "s/${f%%=*}=[^ ]*/$f/")" "FAKE_STATUS_END=$WIN_QUIET"
+done
+hend "a login that came in after the release" "released, but not powered down (1 logged-in user(s))" "unhold elite;" "FAKE_WIN_AFTER=${HELD_WIN/users=0 ssh=1/users=1 ssh=0}"
+hend "a new hold after the release" "released, but not powered down (a new hold: ${HOLD/2005/2007})" "unhold elite;" \
+  "FAKE_STATUS_AFTER=$HELD_STATUS" "FAKE_HOLD_AFTER=${HOLD/2005/2007}" "FAKE_WIN_AFTER=$HELD_WIN"
+hend "a box that went down on its own after the release" "released, but not powered down (os=--" "unhold elite;" 'FAKE_STATUS_AFTER=os=--  lane-lock=free'
+hend "a down that is refused" "its hold released, but wake-lab.sh down elite exited 1: down REFUSED on elite" "unhold elite;down elite;" FAKE_DOWN_RC=1
+printf '%s\n' "$T0 $((T0 + 3500)) $HOLD" >"$state/elite"
+hrun WAKE_LAB_IDLE_NOW=$((T0 + 4000)) "FAKE_WIN_AFTER=${HELD_WIN/ssh=1/ssh=0}" FAKE_WIN_NTH=4 "FAKE_WIN_LATER=$WIN_CLEAR" --
+[ "$(acts)" = 'unhold elite;down elite;' ] && [ "$(grep -c powershell "$FAKE_SSH_CALLS")" -eq 4 ] \
+  && ok "held period's end: a guest still stopping at the first look is waited for" || ko "guest that stops late: acts=$(acts) -- $out"
 
 # --- named boxes and the site file ---
 run -- minix

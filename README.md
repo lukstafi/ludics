@@ -245,7 +245,8 @@ There are two locks per box, because "in use" is two different claims:
   configuration the whole fleet shares must name the lab host instead: with `local` there, every
   box that has a name would answer.
 - `<box>.hold.lock`, the **hold** lock — "this box's VM must not be destroyed". `--hold` takes it
-  and the Windows-side holder carries it until `unhold`.
+  and the Windows-side holder carries it until `unhold`, which `wake-lab-idle.sh` asks for itself
+  once a box in its care has had no use of its guest for a whole quiet period.
 
 The holder itself is `wsl.exe -d Ubuntu -e sh -s <token>`: a shell reading its commands off the ssh
 channel. It ends when that channel does, which is not something sshd can be relied on to arrange —
@@ -258,7 +259,11 @@ guest shell is gone before it claims anything. `unhold` exits 2 when the holder 
 under the lane — its results are suspect — and 3 when it could not leave the box demonstrably
 free: a holder of ours survived both its channel and a kill by pid, or the box never answered. An
 unverified release keeps its record, because the guest pid and token in it are the only things a
-later `unhold` could finish the job with; run it again when the box answers.
+later `unhold` could finish the job with; run it again when the box answers. `unhold
+--if-held-by=<text>` ends only the hold whose lock line reads so, and exits 4 with nothing ended for
+any other, or when it cannot mark the release; over a holder that had already died it ends nothing
+either, and exits 2. A second `--hold` over a running holder renews the line's `since`, so a caller that judged
+a hold unused cannot end one that somebody has asked for since (ludics#1727).
 
 `restart-wsl` and the power verbs take **both** and refuse the box if either is held, until the
 holder lets go or `--force` takes it anyway. A lock file's line outlives its holder (the kernel
@@ -1193,14 +1198,18 @@ suite with a planted stall.
 down, the one state such a box is sure to wake from. Quiet is a fail-closed allowlist read from
 `wake-lab.sh status` and a probe on the box: no reservation or lock, and on Linux no sleep block,
 other user session or load, on Windows no logged-in user, other ssh connection, running WSL guest
-or load. An ssh session holding only the Claude desktop app's idle connection processes is not
+or load. A WSL guest that a hold keeps up is quiet too while nobody uses it (ludics#1727): no lane
+lock on any box, and no process in the guest but its own services, WSL's and the holder's, under one
+hold for the whole period. The script then runs `wake-lab.sh unhold`, waits for the guest to stop and
+powers the box down; a hold that must outlast its idle time needs a reservation or the lane lock. An
+ssh session holding only the Claude desktop app's idle connection processes is not
 counted (the script's header lists the forms). The action is `wake-lab.sh sleep` or
 `wake-lab.sh down`, with its refusals. Each run also writes what it found to
 `~/.local/state/wake-lab/idle/<box>.json`: the verdict, the reason, the quiet clock and the user
 sessions, with the fields in the script's header, for a dashboard to read.
 `test-wake-lab-idle.sh` pins the quiet clock, every busy signal and that file against a fake
 `wake-lab.sh` and a fake ssh that runs the script's own Linux probe under a fake `loginctl`, `/proc`
-and cgroup tree; the Windows probe is PowerShell no runner here can run, so a fake answers in its
+and cgroup tree, and its guest probe over a `/proc` of its own; the Windows probe is PowerShell no runner here can run, so a fake answers in its
 place.
 
 `age-check.sh`, run once a day by a launchd agent on the machine that keeps the sweep's records,

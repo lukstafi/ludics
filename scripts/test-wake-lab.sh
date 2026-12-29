@@ -1603,12 +1603,125 @@ rm -f "$TMP/notadir"
 # than spawning a second one whose pid the first would never see.
 reset_hold_state
 held_kick "rog-lan rog-nv-wsl" "$HOLDER_ANSWERS" >/dev/null 2>&1
+lane_pid=$(cut -d' ' -f1 "$TMP/state/hold-rog.pid" 2>/dev/null)
+printf 'wake-lab --hold (pid %s, since 20260919T000000Z)\n' "$lane_pid" > "$WAKE_LAB_LOCK_DIR/rog.hold.lock"
 : > "$SSH_LOG"
 out=$(held_kick "rog-lan rog-nv-wsl" "$HOLDER_ANSWERS" 2>&1); rc=$?
 [ "$rc" -eq 0 ] && grep -q 'wsl holder already running for rog' <<<"$out" \
   && ! grep -q -- '-e sh -s' "$SSH_LOG" \
   && ok "a second --hold over a live holder reuses it and spawns no second one (rc=$rc)" \
   || ko "a second --hold spawned another holder (rc=$rc) -- $out; $(cat "$SSH_LOG")"
+# The idle job (wake-lab-idle.sh, ludics#1727) releases a hold whose line stays the same for a whole
+# quiet period, so the run that now relies on the hold has to show in that line.
+hold_line=$(head -1 "$WAKE_LAB_LOCK_DIR/rog.hold.lock" 2>/dev/null)
+case "$hold_line" in
+  *'since 20260919T000000Z)') ko "a second --hold left the hold lock's line as it was: $hold_line" ;;
+  "wake-lab --hold (pid $lane_pid, since "*) ok "...and renews the since of the hold lock's line, the holder's pid kept" ;;
+  *) ko "a second --hold wrote another line into the hold lock (holder pid $lane_pid): $hold_line" ;;
+esac
+if_held() { # if_held <text>: that hold's conditional unhold
+  env WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_STATE_DIR="$TMP/state" SSH_UP="rog-lan" "$WL" unhold --if-held-by="$1" rog 2>&1
+}
+out=$(if_held "wake-lab --hold (pid $lane_pid, since 20260919T000000Z)"); rc=$?
+[ "$rc" -eq 4 ] && alive "$lane_pid" && [ -s "$TMP/state/hold-rog.pid" ] && [ ! -e "$TMP/state/hold-rog.releasing" ] \
+  && ok "unhold --if-held-by leaves a hold renewed since alone, with no marker left (rc=$rc)" \
+  || ko "unhold --if-held-by over a renewed hold (rc=$rc) -- $out"
+: > "$TMP/state/hold-rog.releasing"
+out=$(if_held "$hold_line"); rc=$?
+[ "$rc" -eq 4 ] && alive "$lane_pid" && [ -e "$TMP/state/hold-rog.releasing" ] \
+  && ok "...and one that another unhold is ending, its marker kept (rc=$rc)" \
+  || ko "unhold --if-held-by over another unhold's marker (rc=$rc) -- $out"
+rm -f "$TMP/state/hold-rog.releasing"
+out=$(: > "$TMP/state/hold-rog.releasing"; perl -e 'use Fcntl ":flock"; open(F, ">>", $ARGV[0]) or die; flock(F, LOCK_EX) or die; system("rm", "-f", $ARGV[1]); sleep 7' \
+        "$TMP/state/hold-rog.mutex" "$TMP/state/hold-rog.releasing" & for _ in 1 2 3 4 5; do [ -e "$TMP/state/hold-rog.releasing" ] || break; sleep 1; done
+      if_held "$hold_line"); rc=$?
+[ "$rc" -eq 4 ] && alive "$lane_pid" \
+  && ok "...and any hold, while another run has the holder mutex (rc=$rc)" \
+  || ko "unhold --if-held-by went on without the mutex (rc=$rc) -- $out"
+# A directory in the lock file's place cannot be written by root either; the flock stays with the file.
+mv "$WAKE_LAB_LOCK_DIR/rog.hold.lock" "$TMP/moved.lock"; mkdir -p "$WAKE_LAB_LOCK_DIR/rog.hold.lock"
+out=$(held_kick "rog-lan rog-nv-wsl" "$HOLDER_ANSWERS" 2>&1); rc=$?
+rmdir "$WAKE_LAB_LOCK_DIR/rog.hold.lock"; mv "$TMP/moved.lock" "$WAKE_LAB_LOCK_DIR/rog.hold.lock"
+[ "$rc" -ne 0 ] && grep -q "hold lock's line could not be renewed" <<<"$out" && alive "$lane_pid" \
+  && ok "...and so is one that cannot renew the line, the holder left running (rc=$rc)" \
+  || ko "a --hold that could not renew the line (rc=$rc) -- $out"
+out=$(if_held "$(head -1 "$WAKE_LAB_LOCK_DIR/rog.hold.lock")"); rc=$?
+[ "$rc" -eq 0 ] && ! alive "$lane_pid" && [ ! -e "$TMP/state/hold-rog.pid" ] \
+  && ok "unhold --if-held-by ends the hold it names (rc=$rc)" \
+  || ko "unhold --if-held-by did not end its hold (rc=$rc) -- $out"
+# A release that cannot leave its marker: a link into no directory is not there and cannot be
+# written, for root either.
+reset_hold_state
+held_kick "rog-lan rog-nv-wsl" "$HOLDER_ANSWERS" >/dev/null 2>&1
+lane_pid=$(cut -d' ' -f1 "$TMP/state/hold-rog.pid" 2>/dev/null)
+ln -s "$TMP/nowhere/marker" "$TMP/state/hold-rog.releasing"
+out=$(if_held "$(head -1 "$WAKE_LAB_LOCK_DIR/rog.hold.lock")"); rc=$?
+[ "$rc" -eq 4 ] && grep -q 'its release could not be marked' <<<"$out" && alive "$lane_pid" && [ -s "$TMP/state/hold-rog.pid" ] \
+  && ok "unhold --if-held-by that cannot mark its release ends nothing (rc=$rc)" \
+  || ko "unhold --if-held-by went on unmarked (rc=$rc) -- $out"
+out=$(unhold 2>&1); rc=$?
+[ "$rc" -eq 0 ] && ! alive "$lane_pid" \
+  && ok "...and a plain unhold goes on without the marker (rc=$rc)" || ko "a plain unhold needed its marker (rc=$rc) -- $out"
+rm -f "$TMP/state/hold-rog.releasing"
+# ...nor does it touch the guest shell of a client that died on its own (#192). No marker is left to
+# say that a release ended that client, so a plain unhold still reports the loss, and ends the shell.
+# Beside an earlier release's marker the conditional form stands back too.
+for mark in none earlier; do
+  reset_hold_state
+  env WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_WSL_WAIT_SECONDS=1 WAKE_LAB_HOLD_WAIT_SECONDS=5 \
+      WAKE_LAB_STATE_DIR="$TMP/state" SSH_UP="rog-lan rog-nv-wsl" SSH_HOLD_ANSWERS="$HOLDER_ANSWERS" \
+      SSH_REMOTE_LEAKS=1 "$WL" kick-wsl --hold rog >/dev/null 2>&1
+  lane_pid=$(cut -d' ' -f1 "$TMP/state/hold-rog.pid" 2>/dev/null)
+  kill "$lane_pid" 2>/dev/null
+  for _ in 1 2 3 4 5; do alive "$lane_pid" || break; sleep 1; done
+  [ "$mark" = none ] || : > "$TMP/state/hold-rog.releasing"
+  : > "$SSH_LOG"
+  out=$(if_held "$(head -1 "$WAKE_LAB_LOCK_DIR/rog.hold.lock")"); rc=$?
+  if [ "$mark" = earlier ]; then
+    [ "$rc" -eq 4 ] && [ ! -s "$SSH_LOG" ] && [ -s "$TMP/state/hold-rog.pid" ] && [ -e "$TMP/state/hold-rog.releasing" ] \
+      && ok "unhold --if-held-by leaves an earlier release's dead client to it (rc=$rc)" \
+      || ko "unhold --if-held-by took over an earlier release (rc=$rc) -- $out; $(cat "$SSH_LOG")"
+    continue
+  fi
+  [ "$rc" -eq 2 ] && grep -q 'ANOMALY: wsl holder on rog had already exited' <<<"$out" && [ ! -s "$SSH_LOG" ] \
+    && [ -s "$TMP/state/hold-rog.pid" ] && [ ! -e "$TMP/state/hold-rog.releasing" ] \
+    && ok "unhold --if-held-by over a holder that died on its own is the anomaly, ending and marking nothing (rc=$rc)" \
+    || ko "unhold --if-held-by over a lost holder (rc=$rc) -- $out; $(cat "$SSH_LOG")"
+  out=$(WAKE_LAB_HOLD_TEARDOWN_SECONDS=2 unhold 2>&1); rc=$?
+  [ "$rc" -eq 2 ] && grep -q -- '-e pkill -x -f' "$SSH_LOG" \
+    && ok "...and a plain unhold after it still reports the loss, and ends the shell (rc=$rc)" \
+    || ko "the loss was masked for the next unhold (rc=$rc) -- $out; $(cat "$SSH_LOG")"
+done
+# A renewal that a whole release overtakes, after its handshake and before its look at the record:
+# the perl that takes the holder mutex stands in for the pause. The second time a new holder has
+# taken the box by then, and its line must stay its own.
+mkdir -p "$TMP/perlshim"
+cat > "$TMP/perlshim/perl" <<'SHIM'
+#!/usr/bin/env bash
+PATH=${PATH#*:}
+case "$*" in *wake-lab-hold-mutex*)
+  if ( set -C; : > "$OVERTAKE.once" ) 2>/dev/null; then . "$OVERTAKE" >"$OVERTAKE.out" 2>&1 7>&-; fi ;;
+esac
+exec perl "$@"
+SHIM
+chmod +x "$TMP/perlshim/perl"
+for then in '' '"$WL" kick-wsl --hold rog'; do
+  reset_hold_state
+  held_kick "rog-lan rog-nv-wsl" "$HOLDER_ANSWERS" >/dev/null 2>&1
+  lane_pid=$(cut -d' ' -f1 "$TMP/state/hold-rog.pid" 2>/dev/null)
+  printf '%s\n' '"$WL" unhold --if-held-by="$(head -1 "$WAKE_LAB_LOCK_DIR/rog.hold.lock")" rog; echo "release rc=$?"' "$then" > "$TMP/overtake"
+  rm -f "$TMP/overtake.once"
+  out=$(export WL OVERTAKE="$TMP/overtake"; PATH="$TMP/perlshim:$PATH" held_kick "rog-lan rog-nv-wsl" "$HOLDER_ANSWERS" 2>&1); rc=$?
+  new_pid=$(cut -d' ' -f1 "$TMP/state/hold-rog.pid" 2>/dev/null)
+  line=$(head -1 "$WAKE_LAB_LOCK_DIR/rog.hold.lock" 2>/dev/null)
+  [ "$rc" -ne 0 ] && grep -q 'release rc=0' "$TMP/overtake.out" && ! alive "$lane_pid" \
+    && grep -q 'was released or replaced while this run looked at it' <<<"$out" && ! grep -q 'wsl up' <<<"$out" \
+    && case "$then:$line" in :*) [ -z "$new_pid" ] ;; *"(pid $new_pid, since "*) [ -n "$new_pid" ] && alive "$new_pid" ;; *) false ;; esac \
+    && ok "a --hold overtaken by a release${then:+ and a new holder} is refused, no line of another's touched (rc=$rc)" \
+    || ko "a --hold overtaken by a release${then:+ and a new holder} (rc=$rc, line $line, holder ${new_pid:-none}) -- $out; $(cat "$TMP/overtake.out")"
+done
+expect "--if-held-by with another verb is refused" 2 "--if-held-by belongs to unhold" -- \
+  env WAKE_LAB_HOSTS="$TMP/hosts.sh" "$WL" down --if-held-by=x rog
 env WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_STATE_DIR="$TMP/state" SSH_UP="rog-lan" "$WL" unhold rog >/dev/null 2>&1
 
 # `wsl --shutdown` is HOST-GLOBAL, so a restart on a held box destroys the VM the holder is keeping
