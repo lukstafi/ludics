@@ -786,7 +786,7 @@ over an unresolved review thread, a head that is not its branch's tip, or a head
 | 1 | refused (a red build, an open thread, a conflict, a head that moved or lags its branch), or landed otherwise than gated | fix what it names, then merge again; a landing or a deferral it reports is never merged again (*What `merge` absorbs*) |
 | 2 | usage, or a second observer on this PR | wait on the observer it names |
 | 3 | a read that decides it did not answer, or a merge call that may have landed | retry: unread is never green. Where it asks, confirm the PR's state over REST first |
-| 4 | no verdict: checks still running at the ceiling, or stopped unjudged | wait again, or the rerun it names |
+| 4 | no verdict: checks still running at the ceiling, or stopped unjudged | wait again, or do what it names |
 | 5 | the head moved under the wait | merge again, to judge the new head |
 | 6, 7 | a job never got a runner, or a run was cancelled, and the wait's one rerun did not settle it | read the run it names, re-run it through `rerun` as the refusal says, then merge again |
 
