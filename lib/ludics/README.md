@@ -337,7 +337,9 @@ A changed suite also selects each suite that sources it: every `test-pr-review-*
 `test-pr-review-lib.sh` (#2182). A note names the unit modules that import a changed module and that
 its line leaves out: add those that test it to the line.
 A `#` line is a note, every other line a command, and a line that ends in a backslash goes on in the
-next. The unit modules are one `run-python-tests.py --modules` command, with `--jobs` where the times in
+next. A note `# CI on <platform>: <run>` is a run that is CI's to make: a suite no Mac runs, or the shard of
+the hostile pass that repeats a changed `test-pr-review-*.sh` (#2306).
+The unit modules are one `run-python-tests.py --modules` command, with `--jobs` where the times in
 that script say that running them side by side saves enough (#2279). The suites a Mac runs come
 last, in `scripts/run-bash32.sh --jobs` commands that run them side by side (#217), after the
 launcher's own commands. Each command is made to fit a slot: a pair of shards of a whole launcher run, as many

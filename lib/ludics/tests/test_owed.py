@@ -261,13 +261,25 @@ class Selections(unittest.TestCase):
             for name, shard in (("api-contract", 0), ("budget", 0), ("checks-absent", 1), ("lib", 1), ("merge", 2), ("watch", 2)):
                 with self.subTest(name):
                     path = f"ship-pr/scripts/test-pr-review-{name}.sh"
-                    self.assertIn(f"env PR_REVIEW_HOSTILE_CUTS='{'|'.join(cut)}' {owed.HOSTILE_RUNNER} --shard {shard}/3",
-                                  owed.commands([owed.Change(path)], tree, {}))
+                    self.assertEqual([line for line in owed.commands([owed.Change(path)], tree, {}) if owed.HOSTILE_RUNNER in line],
+                                     [f"# CI on ubuntu: {owed.HOSTILE_RUNNER} --shard {shard}/3"])
         # The live list, as the runner would read it.
         suites = [path.rsplit("/", 1)[1] for path in tree.files(owed.PR_REVIEW)]
         live = owed.cuts(tree, SKILL_SCRIPTS, "PR_REVIEW_HOSTILE_CUTS")
         self.assertEqual((live, set(live) - {*suites}), (sorted(live), set()))
         self.assertFalse([line for line in self.select("scripts/test-py.sh") if owed.HOSTILE_RUNNER in line])
+
+    def test_carry_judges_the_hostile_shard(self) -> None:
+        tree, change = Tree(str(ROOT)), owed.Change("ship-pr/scripts/test-pr-review-merge.sh")
+        with patch.object(owed, "cuts", return_value=["test-pr-review-merge.sh"]):
+            for path, want in (
+                ("after-merge/SKILL.md", [f"# still counts at abc: {owed.HOSTILE_RUNNER} 1/2"]),
+                ("scripts/py", [f"# void at abc: {owed.HOSTILE_RUNNER} 1/2, which reads scripts/py",
+                                f"# CI on ubuntu: {owed.HOSTILE_RUNNER} --shard 1/2"]),
+            ):
+                with self.subTest(path):
+                    lines = owed.commands([change], tree, {}, ("abc", [path]))
+                    self.assertEqual([line for line in lines if owed.HOSTILE_RUNNER in line], want)
 
     def test_the_unit_modules_are_one_command(self) -> None:
         done = proc.run_tool("scripts/py", ["-m", "ludics.owed", "--paths", "scripts/check-prompts.sh", "lib/ludics/owed.py"],
