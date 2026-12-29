@@ -5056,6 +5056,9 @@ expect "--from-run refuses a --sha its checkout holds but the request's reposito
   env SHIM_GH_NO_COMMIT="$ran" "${FWX[@]}" execution conclude --from-run "$run1" --request run-gh --sha "$ran" --box testbox
 fixture_done run-gh
 run_conclude() { local id="$1" dir="$2"; shift 2; "${FWX[@]}" execution run "$(reqjson "$id")" >/dev/null && "${FWX[@]}" execution conclude --from-run "$dir" --request "$id" --sha "$ran" "$@"; }
+setup_step "could not reserve run-order (setup)" "${FWX[@]}" execution run "$(reqjson run-order)"
+expect "conclude reads --request before --from-run too" 0 '"verdict": "pass"' -- \
+  "${FWX[@]}" execution conclude --request run-order --from-run "$run1" --sha "$ran"
 expect "a capped run concludes as timeout" 0 '"verdict": "timeout"' -- run_conclude run-b "$runs/20260915T201414Z-3"
 expect "a red run concludes as fail, with the given evidence" 0 '"evidence": "sweep red on scans; the record has no head or dirty' -- run_conclude run-c "$runs/20260915T201414Z-4" --evidence "sweep red on scans"
 grep -q '"verdict": "fail"' <<<"$out" && ok "...as fail" || ko "exit 1 did not read as fail: $out"
@@ -9803,6 +9806,17 @@ if held "$TMP/slot-own.log" "slot 1 of 1 held"; then
     ok "...after its SLOTS line, the status line last" || ko "status --slots layout -- $out"
 fi
 kill -9 "$ow" 2>/dev/null; wait "$ow" 2>/dev/null
+# ludics#2337: read where the checkout's committed stop-grace is malformed, and a batch there is refused as before.
+badgrace="$TMP/bad-grace"
+mkdir -p "$badgrace/.github" && printf 'requires-grammar 8\nstop-grace soon\n' > "$badgrace/.github/fleet-leg"
+git -C "$badgrace" init -q && git -C "$badgrace" add .github && git -C "$badgrace" -c user.name=t -c user.email=t@t commit -qm c ||
+  ko "could not commit a malformed stop-grace (setup)"
+in_badgrace() { (cd "$badgrace" && "$@"); }
+expect "status --slots lists a checkout's box though its stop-grace is malformed" 3 "^SLOTS$" -- \
+  in_badgrace env FLEET_SKILLS_REPO="$HERE/../.." "${FWS[@]}" status testbox nobody --slots
+grep -q "^SLOT?" <<<"$out" && ko "...yet said SLOT? -- $out" || ok "...and no SLOT? line"
+expect "...where a batch is refused, exit 2" 2 "execution slot: .github/fleet-leg" -- in_badgrace "${FWS[@]}" execution slot -- echo bad-grace
+grep -q "^bad-grace$" <<<"$out" && ko "...yet it ran -- $out" || ok "...and not run"
 expect "status --slots says a listing that did not run, never an empty one" 3 "^SLOT? exit=" -- \
   env FLEET_SKILLS_REPO="$TMP/no-skills" "${FWS[@]}" status testbox nobody --slots
 grep -qx SLOTS <<<"$out" && ko "...yet printed SLOTS -- $out" || ok "...with no SLOTS line"
@@ -10415,6 +10429,19 @@ expect "a batch during the window is refused, naming it" 1 "measurement window w
 expect "...while the measurement's own run is admitted inside its hold" 0 "inside measurement win-measure, held by an enclosing .execution hold.; no slot taken, for: echo window-own-run" -- \
   "${FWS[@]}" execution hold --request win-measure -- "$FW" execution slot -- echo window-own-run
 grep -q "^window-own-run$" <<<"$out" && ok "...and runs" || ko "the window's own run did not run: $out"
+# THE EXCLUSIVE HOLD (ludics#2337). The unlockable slot is the second of two, so the first was taken by then.
+expect "an --exclusive hold runs in its open window" 0 "^exclusive-ran$" -- \
+  "${FWS[@]}" execution hold --exclusive --request win-measure -- echo exclusive-ran
+mkdir -p "$TMP/slot-shut/testbox/slot.2"
+FWE=(env FLEET_SLOT_STATE="$TMP/slot-shut" FLEET_BOX_CORRECTNESS_SLOTS="testbox=2" "${FWS[@]}")
+expect "...and is refused where a slot file cannot be locked" 1 "EXECUTION HOLD REFUSED testbox: --exclusive, and slot 2 cannot be locked" -- \
+  "${FWE[@]}" execution hold --exclusive --request win-measure -- echo exclusive-ran
+grep -q "^exclusive-ran$" <<<"$out" && ko "...yet its command ran: $out" || ok "...its command never started"
+expect "...leaving slot 1, which it had taken, free" 0 "^free$" -- \
+  python3 -c 'import fcntl, sys; fcntl.flock(open(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB); print("free")' "$TMP/slot-shut/testbox/slot.1"
+expect "...and for a request the registry does not know" 1 "--exclusive, and no-such-window is no request the registry knows" -- \
+  "${FWS[@]}" execution hold --exclusive --request no-such-window -- echo exclusive-ran
+grep -q "^exclusive-ran$" <<<"$out" && ko "...yet its command ran: $out" || ok "...its command never started"
 expect "a second window on the box is refused while one is open" 1 "measurement window win-measure is already open on testbox" -- \
   "${FWS[@]}" execution window testbox "$(slotreq win-second measurement)"
 expect "execution window takes a box and a reservation" 2 "execution window \[--no-gap\] .* <box> <measurement reserve.json>" -- "${FWS[@]}" execution window testbox

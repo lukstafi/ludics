@@ -1891,6 +1891,20 @@ def flag_values(args: list[str], names: Sequence[str], usage: str) -> dict[str, 
     return values
 
 
+CONCLUDE_FORMS = {"--from-run": 2, "--from-bg-run": 2, "--unreached-leg": 2, "--standing-handback": 1}  # the words each takes
+
+
+def form_first(args: list[str]) -> list[str]:
+    """``conclude``'s arguments with its form's flag and operand first, whatever ``--name <value>`` pairs come
+    before them; unchanged where no form is in a flag's place."""
+    i = 1
+    while i < len(args) and args[i].startswith("--"):
+        if words := CONCLUDE_FORMS.get(args[i]):
+            return [args[0], *args[i : i + words], *args[1:i], *args[i + words :]]
+        i += 2
+    return args
+
+
 def run_dir_arg(args: list[str], mode: str, where: str) -> str:
     run_dir = args[2] if len(args) > 2 else ""
     if not run_dir:
@@ -2509,6 +2523,7 @@ def cmd_execution(cfg: Config, args: list[str]) -> int:
 
             return winwitness.cmd_windows_witness(cfg, args[1:])
         case "conclude":
+            args = form_first(args)
             mode = args[1] if len(args) > 1 else ""
             if mode == "--from-run":
                 payload = from_run_payload(cfg, args)

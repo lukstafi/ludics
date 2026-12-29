@@ -498,6 +498,102 @@ class HoldRequestKind(unittest.TestCase):
                                  " not checked; proceeding with hold\n")
 
 
+class ExclusiveHold(unittest.TestCase):
+    """THE EXCLUSIVE HOLD (ludics#2337): where a hold would warn and go on, ``--exclusive`` starts nothing."""
+
+    WINDOW = {"request_id": "m", "state": "launching", "window": True,
+              "request": {"kind": "measurement", "execution_host": "testbox"}}
+
+    def held(self, answer: Done, *options: str, slots: str = "testbox=2", shut: str = "",
+             outer: bool = False) -> tuple[int, str, str, bool]:
+        """The hold's status, its refusal, its stderr, and whether its command would have started. Each call has a
+        slot directory of its own, since this process keeps the locks of a hold that got as far as its command.
+        ``shut`` is a lock file it cannot open, ``outer`` a live hold of the request around it."""
+        self.state = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.state, True)
+        self.box = os.path.join(self.state, "testbox")
+        if shut:
+            os.makedirs(os.path.join(self.box, shut))  # a directory opens for no writer
+        if outer:
+            os.makedirs(self.box)
+            lock = open(os.path.join(self.box, "measurement.lock"), "w")
+            self.addCleanup(lock.close)
+            fcntl.flock(lock, fcntl.LOCK_SH)
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                          {"FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox", "FLEET_SLOT_STATE": self.state,
+                           "FLEET_BOX_CORRECTNESS_SLOTS": slots}, host="testbox")
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(slot, "listing", return_value=answer), mock.patch.object(slot, "inhibitor_path"), \
+                mock.patch.object(slot, "open_hold", return_value=Done(0, "")), \
+                mock.patch.object(slot, "run_command", side_effect=cli.Exit(0)) as run, mock.patch.dict(os.environ), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            os.environ.pop("FLEET_MEASUREMENT_HELD", None)
+            if outer:
+                os.environ["FLEET_MEASUREMENT_HELD"] = "testbox m"
+            try:
+                rc = slot.cmd_hold(cfg, [*options, "--request", "m", "--", "true"])
+            except cli.Exit as exc:
+                rc = exc.rc
+                out.write(exc.message)
+        return rc, out.getvalue(), err.getvalue(), run.called
+
+    def records(self, *records: dict[str, Any]) -> Done:
+        return Done(0, json.dumps(records))
+
+    def test_an_open_window_and_every_lock_start_the_command(self) -> None:
+        self.assertEqual(self.held(self.records(self.WINDOW), "--exclusive")[::3], (0, True))
+
+    def test_what_the_registry_does_not_confirm_is_refused_before_anything_is_taken(self) -> None:
+        plain = {**self.WINDOW, "window": False}
+        elsewhere = {**self.WINDOW, "request": {"kind": "measurement", "execution_host": "other"}}
+        for answer, rc, why in (
+            (self.records(), 1, "m is no request the registry knows"),
+            (self.records({**self.WINDOW, "request_id": "m2"}), 1, "m is no request the registry knows"),
+            (self.records(plain), 1, "m has no measurement window open on testbox"),
+            (self.records(elsewhere), 1, "m has no measurement window open on testbox"),
+            (self.records({**self.WINDOW, "state": "concluded"}), 1, "m has no measurement window open on testbox"),
+            (Done(0, "invalid"), 4, "the registry is unread (registry data did not parse)"),
+            (Done(1, "registry error"), 4, "the registry is unread (registry read failed (exit 1))"),
+            (Done(UNREACHABLE, ""), 4, "the registry is unread (anchor mac-studio unreachable)"),
+        ):
+            with self.subTest(why=why, answer=answer):
+                got, said, _, started = self.held(answer, "--exclusive")
+                self.assertEqual((got, started), (rc, False))
+                self.assertTrue(said.startswith("EXECUTION HOLD REFUSED testbox: --exclusive, and "), said)
+                self.assertIn(why, said)
+                self.assertFalse(os.path.exists(self.box), "a refused hold reached the slot directory")
+        # Without the option an unknown id is still held for.
+        self.assertEqual(self.held(self.records())[::3], (0, True))
+
+    def test_a_lock_it_cannot_take_is_refused(self) -> None:
+        for name, what in (("slot.2", "slot 2"), ("measurement.lock", "the measurement's own lock")):
+            with self.subTest(name=name):
+                rc, _, warned, started = self.held(self.records(self.WINDOW), shut=name)
+                self.assertEqual((rc, started), (0, True), "a plain hold still warns and goes on")
+                self.assertIn("WARNING", warned)
+                rc, said, _, started = self.held(self.records(self.WINDOW), "--exclusive", shut=name)
+                self.assertEqual((rc, started), (1, False))
+                self.assertIn(f"EXECUTION HOLD REFUSED testbox: --exclusive, and {what} cannot be locked: ", said)
+                self.assertIn("`execution conclude m --never-started`", said)
+
+    def test_an_uncounted_box_and_an_enclosing_hold_are_refused(self) -> None:
+        rc, said, _, started = self.held(self.records(self.WINDOW), "--exclusive", slots="testbox=x")
+        self.assertEqual((rc, started), (1, False))
+        self.assertIn("the box's slots cannot be counted: ", said)
+        self.assertEqual(self.held(self.records(self.WINDOW), outer=True)[::3], (0, True))
+        rc, said, _, started = self.held(self.records(self.WINDOW), "--exclusive", outer=True)
+        self.assertEqual((rc, started), (1, False))
+        self.assertIn("--exclusive inside a live hold of m", said)
+
+    def test_it_goes_with_a_request_and_no_worktree(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")
+        for args in (["--exclusive"], ["--exclusive", "--request", "m", "--worktree", "/w", "--rev", "main"]):
+            with self.subTest(args=args), self.assertRaises(cli.Exit) as raised:
+                slot.cmd_hold(cfg, [*args, "--", "true"])
+            self.assertEqual(raised.exception.rc, 2)
+            self.assertIn("--exclusive goes with --request, and not with --worktree", raised.exception.message)
+
+
 
 class SlotArguments(unittest.TestCase):
     def refused(self, args: list[str]) -> str:
@@ -1825,7 +1921,10 @@ class ReservedSlot(unittest.TestCase):
         command_is(os.getpid() + 1)
         rc, out = ask("w-t1")
         self.assertEqual(rc, 1)
-        self.assertRegex(out, r"\AEXECUTION SLOT REFUSED testbox: --request w-t1 .* not the direct command of one: .*; no slot taken\n\Z")
+        self.assertRegex(out, r"\AEXECUTION SLOT REFUSED testbox: --request w-t1 .* not the direct command of one:"
+                              r" give it --bg <parent>, or run it as `bg-run.sh spawn <parent> -- <this command>`; no slot taken\."
+                              r" In the foreground .*: `/x/issue-wave/scripts/bg-run.sh new <parent>` prints <dir>, then"
+                              r" `/x/issue-wave/scripts/bg-run.sh start <dir> -- <this command>`\n\Z")
         self.assertFalse(os.path.lexists(bound), "a nested batch bound its enclosing run")
         command_is(os.getpid())
         # Bound before the registry is read, and silently: the log's first line is the slot's own.

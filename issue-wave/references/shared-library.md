@@ -35,17 +35,17 @@ try, install and restore a version are the project's.
    `"kind": "measurement"`:
 
        fleet-worker.sh execution window --deadline <s> --wait-pending <s> <box> <payload.json>
-       fleet-worker.sh execution hold --request <id> --record <new dir> -- <the update command>
+       fleet-worker.sh execution hold --exclusive --request <id> --record <new dir> -- <the update command>
        fleet-worker.sh execution conclude --from-run <dir> --request <id> --sha <its HEAD>
 
-   The window opens only once the box's assigned and loop runs are concluded. Start the hold only
-   when the window has exited 0, since a hold without one keeps nobody out. The hold waits for the
-   batches that hold a slot, then keeps every slot until the update has ended. If it prints
-   `WARNING: slot <n> is not held`, a batch may have run beside the update: repeat a run that was
-   going on then and gave a strange result. It runs from a clean checkout; on another box it is a
-   [leg](executions.md#a-leg-on-another-box). Until the window is concluded, a new batch or merge
-   build waits or is refused, so conclude it at once. Then check the installed version and resume
-   the PR's worker to merge.
+   The window opens only once the box's assigned and loop runs are concluded. The hold waits for the
+   batches that hold a slot, then keeps every slot until the update has ended. With `--exclusive` it
+   prints `EXECUTION HOLD REFUSED` and starts nothing unless that window is open and every slot is
+   locked. It runs from a clean checkout. On another box it is a
+   [leg](executions.md#a-leg-on-another-box), which takes no `--exclusive`: if that prints
+   `WARNING: slot <n> is not held`, repeat a run that was going on then and gave a strange result.
+   Until the window is concluded, a new batch or merge build waits or is refused, so conclude it at
+   once. Then check the installed version and resume the PR's worker to merge.
 4. **When GitHub shows the PR merged, update the other boxes** in the same way.
 5. **Let go.** Send the notice below as a comment on every open PR and as the `note` in
    `reserve/<task>-base.json` of every task that has not landed: each assignment prints it. Delete

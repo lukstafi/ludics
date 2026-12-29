@@ -3,7 +3,9 @@ longer than the one inside it, from one input -- the ladder, its readers in the 
 the transport, and bg-run.sh's shell spelling of its rung, run here and pinned to the module's."""
 
 import contextlib
+import fcntl
 import io
+import json
 import os
 import shlex
 import shutil
@@ -277,6 +279,40 @@ class Settlement(Project):
                     self.assertIn(f"execution {verb}: ", str(raised.exception))
                 else:
                     self.assertEqual((raised.exception.rc, found), (9, want))
+
+    def test_the_slots_queries_answer_over_a_malformed_line_and_a_batch_does_not(self) -> None:
+        """ludics#2337: ``--holders``, ``--idle-leg`` and ``--probe`` stop nothing, so they settle no grace."""
+        self.commit("requires-grammar 8\nstop-grace soon\n")
+        state = os.path.join(self.tmp, "slots")
+        cfg = load_config(SCRIPT, {"FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox", "FLEET_SLOT_STATE": state}, host="h")
+        os.makedirs(os.path.join(state, "testbox"))
+
+        def ask(*args: str) -> tuple[int, str]:
+            out = io.StringIO()
+            with mock.patch.object(slot, "registry_source"), mock.patch.object(slot, "read_registry", return_value=[]), \
+                    contextlib.redirect_stdout(out):
+                return slot.cmd_slot(cfg, list(args)), out.getvalue()
+
+        with open(os.path.join(state, "testbox", "slot.1"), "w", encoding="utf-8") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            rc, out = ask("--holders")
+        self.assertEqual((rc, json.loads(out)["slot"]), (0, 1))
+        rc, out = ask("--idle-leg", self.tmp)
+        self.assertEqual(rc, 0)
+        self.assertIn("EXECUTION SLOT testbox: no standing leg of yours", out)
+        self.assertEqual(ask("--probe"), (0, "EXECUTION SLOT PROBE testbox 1 1\n"))
+        # The shell answers a probe but inside a measurement's hold, where it takes a failed one for no measurement.
+        with open(os.path.join(state, "testbox", "measurement.lock"), "w", encoding="utf-8") as lock, \
+                mock.patch.dict(os.environ, FLEET_MEASUREMENT_HELD="testbox m"):
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            self.assertEqual(ask("--probe"), (0, "EXECUTION SLOT PROBE testbox 1 1 measurement m\n"))
+        for args in (["--", "true"], ["--bg", os.path.join(self.tmp, "runs"), "--", "true"]):
+            with self.subTest(args=args), mock.patch.object(slot.os, "execv", side_effect=AssertionError("spawned")), \
+                    mock.patch.object(slot, "take_slot", side_effect=AssertionError("took a slot")), \
+                    self.assertRaises(cli.Exit) as raised:
+                ask(*args)
+            self.assertEqual(raised.exception.rc, 2)
+            self.assertIn("execution slot: .github/fleet-leg", str(raised.exception))
 
     def test_only_a_figure_the_operator_gave_is_forwarded_to_a_far_side(self) -> None:
         for env, want in (({graces.ENV: "35"}, "35"), ({graces.ENV: ""}, ""), ({graces.ENV: "35", graces.SETTLED: "given:35"}, "35"),
