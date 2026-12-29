@@ -224,11 +224,7 @@ THE ANSWERS:
             safe). The worker is resumed with one ``EXECUTION_CONCLUDED <id> <verdict>`` line per
             result. A line that cannot be read or concluded is attention, and the worker waits.
             Where neither read concludes, the attention's ``why`` carries each one's exit status and
-            own refusal: from the first line that opens with a refusal's heading (``REFUSAL``) to the
-            end, on stdout, else on stderr (the registry's), and where neither has one the last line
-            said; so a registry's cut-off reply before it is not the reason. It is made one line of at most
-            ``REFUSAL_WIDTH`` characters, cut in the middle: a long path precedes some reasons and
-            follows others. It advises on which directory to
+            own refusal (A WHOLE REFUSAL); so a registry's cut-off reply before it is not the reason. It advises on which directory to
             report only when both say the path is no record of theirs (execution.py's NO RUN
             RECORD); any other refusal is of the record, not the path (ludics#2299).
             One shape is read otherwise: an integer ``exit`` 4 with ``observed_sha`` absent or null
@@ -581,7 +577,7 @@ placement, which could choose either as the worker's box), is named twice or is 
 legs, so one added while the driver runs counts), a box a CLI entry not yet launched
 may launch on with no ``capacity`` (the box a prepared one's pending row names, alone; else each box it
 may be placed on), an entry not yet prepared with no box at all (THE PLACEMENT AT LAUNCH,
-below), a ``tier`` that is no tier of ``wave prep --tier`` (waveprep.py's THE TIER),
+below; A BOX ADDED SINCE there), a ``tier`` that is no tier of ``wave prep --tier`` (waveprep.py's THE TIER),
 an ``acceptance`` that is no value of ``wave prep --acceptance`` (or ``measurement`` when the wave
 file names no reviewer for the task's worker kind),
 a ``reassignment_reason`` that is no nonblank single line of printable text, a ``stage`` that is no
@@ -617,6 +613,9 @@ that has the number in it is told by nothing. A native or triage entry is prepar
 with flags the entry does not have, so it is neither held nor compared. Nor is an entry one of whose own
 ``after`` tasks ended without a merge: it can never come due, and its name is free. The names are built
 with the wave file's ``worker_prefix`` as the file stands, as prep builds them.
+AN UNRESOLVED ENTRY (ludics#2334) is one of the same entries that waveprep's ``resolve_subject`` refuses:
+an ``issue`` or ``source`` that is not digits, or neither under an id that is no ``t<N>``.
+No prep of it can succeed, so it is held and told as A TAKEN NAME is, with that refusal, before it is due.
 A CLI entry whose task is already prepared (a prep manifest) with ``--plan-gate`` (waveprep.py's THE
 PLAN GATE) is final attention: no entry says it, so a stale re-prep would drop it, and it stays the
 coordinator's to launch, un-prepared or not. One prepared with other ``inputs``, ``evidence``,
@@ -721,6 +720,11 @@ by hand past the capacities put 8 workers on a box of 4.
               by hand); it takes the entries that name it. A spec that does not read refuses the
               queue. A box the entry's ``legs`` name is never one of a ``hosts`` or open list:
               prep refuses a leg on the worker's own host.
+  A BOX ADDED SINCE (ludics#2349): THE BOXES are read off the copy of the wave file this driver
+              started with (THE DRIVER'S CONFIG). Where that copy refuses a ``hosts`` box, or
+              opens none to an entry that names none, and the file as it stands does not, the
+              refusal says to restart the driver and how. A file that does not read changes
+              no word of it. A ``host`` box refuses no queue: the config check tells it.
   FREE        is a count of workers: the box's ``capacity`` less the wave's CLI rows holding a
               slot there (``slots_held``: any kind, past ``pending`` and not done) and A SLOT
               HELD's launches, as the capacity was always counted. NOT read: the box's run-time
@@ -832,6 +836,21 @@ gate refuses, nothing is prepared or launched. For other refusals, the coordinat
 for each refusal it
 has not been told (kept in memory: a restarted driver tells it again), and the gate is read again
 after ``RETRY`` seconds.
+A WHOLE REFUSAL (ludics#2334). What a verb said when it refused goes into the ledger line and the
+attention record whole: of each of its streams, from the first line that opens with a refusal's heading
+(``REFUSAL``) to its end, stderr's first, since a cause is there and the outcome on stdout; or its last
+line where none does. The lines are joined into one, since every reader takes one line per item. What
+stands before a heading (a NOTE, progress) is no part of it, nor is a registry record behind one. So nothing in ``preflight``'s refusals, which it joins in the order its checks
+run, hides a later one, and that order decides nothing. Two bounds: a text past ``TEXT_BOUND``
+characters is cut in the middle, says so there, and names the file under ``logs/drive-texts/`` that has
+it whole; and the ``DRIVE <task>`` progress line, a display of the ledger's line, shows ``LINE_WIDTH``
+characters of its note. A verb's answer carries its own stderr (``Answer``), and the one reader
+(``refusal_of``) takes the whole answer: a launch, a prep, an un-prepare, an ``unstick``, a ``conclude``, a
+``board close``, a ``log``, an ``attach`` that printed no line and a ``refresh`` (stdout decides, stderr is told
+when stdout is blank, and ``REFRESH UNRESOLVED`` counts on stdout alone). BOUNDARY: a ``peer-plan.sh`` refusal
+is its first line, and the launch gate's its last, off both streams; an ``execution assign`` is told from its
+exit status and its status file, whose tally its stderr repeats; a run the driver spawns (``bg-run.sh``) and
+its own reads through ``git`` and ``gh`` tell at least their exit status.
 A PREPARED task (a ``pending`` row) is launched where and at what its prep recorded, the manifest's
 launch record (wavelaunch.py), never the queue's entry: an entry whose ``host`` or ``hosts`` do not
 name the record's box, or one naming none whose record names a box with no ``capacity`` (not its
@@ -864,8 +883,10 @@ edit between this read and prep's is refused by prep with its own status (wavepr
 ``CONFIG_CHANGED``). The driver tells that as the same non-final line, with prep's difference, and
 reads the file no further for it; any other prep refusal is final, whatever the file says by then.
 A pending row is launched from its manifest and is not compared. A launch its own gates refuse started no worker and
-may clear: ``LAUNCH REFUSED`` as its last line (a preflight, a halt) or the base gate's ``BASE
-REFUSED:`` on its stderr (a base that turned red after THE GATE read it), with exit 1. It is told
+may clear: exit 1 with a ``LAUNCH REFUSED`` line (a preflight, a halt, a fetch) or the base gate's ``BASE
+REFUSED:`` (a base that turned red after THE GATE read it), and THE STATUS (below) saying ``pre-start``.
+Any other outcome is no retry, whatever the lines say: the reservation is spent or may be. Where the status
+does not read, ``LAUNCH REFUSED`` counts as stdout's last line or on stderr alone. It is told
 once and retried each ``RETRY`` seconds unless A MOVE or a stale base intervenes. Any other
 end of ``wave launch`` (its own refusal, exit 3 with a NOTE, exit 4) is attention, final.
 A SLOT HELD: such an end may have started a worker whose row still says ``pending`` (exit 3 with
@@ -899,6 +920,7 @@ lost lease. ``--once`` runs one tick. Exit 2 is usage.
 """
 
 import glob
+import hashlib
 import json
 import os
 import re
@@ -949,17 +971,46 @@ sleep: Callable[[float], None] = time.sleep  # the tests' seam, as waveloop's
 now: Callable[[], float] = time.time
 
 
-REFUSAL = re.compile(r"[A-Z][A-Z-]* (REFUSED|UNREACHABLE|UNRESOLVED)\b")  # as every reader's refusal opens
-REFUSAL_WIDTH, REFUSAL_HEAD = 500, 200  # characters: the whole, and what stands before a cut
+# How a verb's refusal opens: ``LAUNCH REFUSED``, ``WAVE PREP FAILED``, ``LAUNCH NOT STARTED``.
+REFUSAL = re.compile(r"(?:[A-Z][A-Z-]* )+(?:REFUSED|UNREACHABLE|UNRESOLVED|UNKNOWN|FAILED|NOT STARTED)\b")
+# A registry record as the registry prints it: a launch that concludes its reservation relays one behind its refusal.
+RECORD = re.compile(r'^\{\n(?=(?:  .*\n)*?  "request_id": )(?:  .*\n)+\}\n?', re.M)
+TEXT_BOUND, TEXT_TAIL = 20000, 5000  # characters a record keeps of one text, many times the longest refusal, and of its end
+LINE_WIDTH = 1000  # characters a ``DRIVE <task>`` progress line shows of its ledger line's note
 
 
-def refusal_of(out: str, err: str) -> str:
-    """What a refused ``conclude`` said, as an attention line carries it (the header's ``result``)."""
-    streams = [[line for line in text.splitlines() if line.strip() and line != NO_RECORD] for text in (out, err)]
-    found = [lines[at:] for lines in streams for at, line in enumerate(lines) if REFUSAL.match(line)]
-    text = one_line(" ".join(found[0] if found else (streams[0] or streams[1])[-1:])) or "it said nothing"
-    cut = " ... "
-    return text if len(text) <= REFUSAL_WIDTH else text[:REFUSAL_HEAD] + cut + text[REFUSAL_HEAD + len(cut) - REFUSAL_WIDTH:]
+def flat(text: str) -> str:
+    """Several lines as one: each record's reader takes one line per item."""
+    return one_line(" ".join(line for line in text.splitlines() if line.strip()))
+
+
+def said_lines(text: str) -> list[str]:
+    return [line for line in RECORD.sub("", text).splitlines() if line.strip() and line != NO_RECORD]
+
+
+def refused(text: str) -> str:
+    """One stream's refusal: from its first heading to its end, "" when no line has one."""
+    lines = said_lines(text)
+    at = next((at for at, line in enumerate(lines) if REFUSAL.match(line)), len(lines))
+    return flat("\n".join(lines[at:]))
+
+
+@dataclass(frozen=True)
+class Answer(Done):
+    """What a fleet verb answered this driver, its stderr with it: no later call replaces that, and no reader is handed one stream."""
+
+    err: str
+
+
+def refusal_of(done: Answer, silent: str = "it said nothing") -> str:
+    """What a verb that refused said (A WHOLE REFUSAL, the header); ``silent`` when that is nothing."""
+    both = " ".join(filter(None, (refused(done.err), refused(done.out))))
+    return both or flat("\n".join((said_lines(done.out) or said_lines(done.err))[-1:])) or silent
+
+
+def refresh_refusal(done: Answer) -> str:
+    """Why a ``refresh`` failed: its answer is on stdout, and its stderr is told when that is blank."""
+    return refusal_of(replace(done, err="") if done.out.strip() else done, f"refresh exit {done.rc}")
 
 
 def execute(argv: Sequence[str], timeout: float | None = None) -> tuple[int, str, str]:
@@ -1095,8 +1146,8 @@ def read_text(path: str) -> str:
 
 LANDED = ("merged", "done")  # the row states of an ``after`` task that let its dependents start
 # A launch its own gates refused before anything started, which may clear (THE QUEUE): the launch
-# verb's refusal as stdout's last line, or the base gate's, which it writes to stderr.
-PRESTART = re.compile(r"^(?:LAUNCH REFUSED |BASE REFUSED: ).*$", re.M)
+# verb's refusal, or the base gate's, which is on stderr.
+PRESTART = re.compile(r"^(?:LAUNCH REFUSED[ :]|BASE REFUSED: ).*$", re.M)
 QUEUE_KEYS, QUEUED_REQUIRED = ("capacity", "tasks"), ("task", "profile")
 QUEUED_OPTIONAL = ("host", "hosts", "legs", "mode", "after", "issue", "source", "tier", "acceptance", "reassignment_reason", "stage",
                    "triage", "triage_boxes", "inputs", "evidence")
@@ -1181,6 +1232,11 @@ def wave_now(wave: Wave) -> Wave:
         return wave
 
 
+def hosts_of(wave: Wave) -> set[str]:
+    """The boxes the wave file can host a worker on."""
+    return {wave.agent_host, *wave.hosts}
+
+
 def ended_after(queued: Queued, rows: dict[str, dict[str, str]]) -> list[str]:
     """The ``after`` tasks that ended without a merge: with one, the task can never come due (THE QUEUE, the header)."""
     states = {dep: state_word(rows.get(dep, {}).get("state", "")) for dep in queued.after}
@@ -1188,20 +1244,22 @@ def ended_after(queued: Queued, rows: dict[str, dict[str, str]]) -> list[str]:
 
 
 def issue_names(wave: Wave, ahead: list[Queued], rows: dict[str, dict[str, str]]) -> tuple[dict[str, str], dict[str, str]]:
-    """A TAKEN NAME (the header) over the entries not yet launched: why each held one is held, and what to say
+    """A TAKEN NAME and AN UNRESOLVED ENTRY (the header) over the entries not yet launched: why each held one is held, and what to say
     of each other one whose id does not name its issue, by task."""
+    held: dict[str, str] = {}
     names: dict[str, tuple[str, str]] = {}  # each issue entry still to be prepared: its issue's number, its worker's name
     for q in ahead:
         if q.native or q.unknown or q.triage or q.task in rows or ended_after(q, rows):
             continue
         try:
             number, issue_ref, _ = resolve_subject(wave, q.task, q.issue, q.source)
-        except ValueError:
-            continue  # prep's own refusal, of this entry alone
+        except ValueError as exc:
+            held[q.task] = (f"wave prep cannot tell what its entry is about: {exc}. It is not launched until its entry is corrected (its"
+                            " issue or source in queue.json), and a task queued after it waits; the rest of the queue goes on")
+            continue
         if issue_ref:
             names[q.task] = number, f"{wave.worker_prefix}-{stem_of(q.task, number, q.stage)}"
     owners = {fields["worker"].casefold(): task for task, fields in rows.items() if fields.get("worker")}
-    held: dict[str, str] = {}
     doubted: dict[str, str] = {}
     for q in ahead:
         if q.task not in names:
@@ -1706,11 +1764,10 @@ class Driver:
         self.gated_shim = replace(cfg, lease_loss_status=LEASE_LOST_STATUS).shim_command()
         self.ledger_path = self.path("logs", "drive.jsonl")
         self.ledger: list[dict[str, Any]] = []
-        self.err = ""  # the last call's stderr
         self.queue_refusal = ""  # the queue's refusal last said, so it is said once
         self.queue_missing: dict[str, tuple[str, ...]] = {}  # each task's missing prerequisites last told
         self.held_told: dict[str, str] = {}  # A HELD ENTRY (the header): each one's unknown keys last told
-        self.names_told: dict[str, str] = {}  # A TAKEN NAME (the header): what each entry was last told
+        self.names_told: dict[str, str] = {}  # A TAKEN NAME and AN UNRESOLVED ENTRY (the header): what each entry was last told
         self.prep_told: dict[str, str] = {}  # each prepared task's difference from its entry last told (THE QUEUE, the header)
         self.triage_told: dict[str, str] = {}  # each triage entry's wait last told (A TRIAGE ENTRY, the header)
         self.drain_told: dict[str, str] = {}  # each refused task's drained box(es) last told (A DRAINED BOX, the header)
@@ -1765,15 +1822,28 @@ class Driver:
         mine = self.turn_lines(worker, turn)
         return mine[-1] if mine else None
 
+    def bounded(self, text: str) -> str:
+        """A record's text (A WHOLE REFUSAL, the header): itself, or a runaway one cut in the middle, since what
+        to do stands at its end. The file is named by its content, so a retried refusal keeps one."""
+        if len(text) <= TEXT_BOUND:
+            return text
+        path = self.path("logs", "drive-texts", hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16] + ".txt")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        write_atomically(path, text)
+        return (f"{text[:TEXT_BOUND - TEXT_TAIL]} [... cut here: {len(text) - TEXT_BOUND} of {len(text)} characters;"
+                f" the whole text is {path} ...] {text[-TEXT_TAIL:]}")
+
     def note(self, worker: Worker, turn: int, kind: str, status: str, text: str, **more: Any) -> None:
         # A Claude turn's line is tagged with its counter (A TURN): the untagged lines are numbered by resumes.
         tag = {} if worker.count == "resumes" else {"count": worker.count}
+        text = self.bounded(text)
         entry = {"at": utc_now(), "task": worker.task, "worker": worker.name, "session": worker.session, "turn": turn,
                  **tag, "kind": kind, "status": status, "note": text, **more}
         append_line(self.ledger_path, entry)
         self.ledger.append(entry)
         if status != "attention":
-            self.say(f"DRIVE {worker.task} {label(turn)}: {kind} {status}: {text}")
+            shown = text if len(text) <= LINE_WIDTH else f"{text[:LINE_WIDTH]} ... (whole in {self.ledger_path})"
+            self.say(f"DRIVE {worker.task} {label(turn)}: {kind} {status}: {shown}")
 
     def attention(self, worker: Worker, turn: int, kind: str, why: str, file: str = "", **more: Any) -> None:
         """The coordinator is told first, and the turn made final after: a driver that dies between
@@ -1787,6 +1857,7 @@ class Driver:
         step that would stop this turn from being read again (a resume, a close). ``stall``: A
         STALL's identity, kept on the record (STALL ONCE); ``plan_gate``: A PLAN GATE's."""
         extra = {"session": worker.session} if worker.session else {}
+        why = self.bounded(why)
         append_line(self.path("logs", "attention.jsonl"),
                     {"at": utc_now(), "task": worker.task, "turn": turn, **extra, "why": why, "file": file,
                      **({"stall": stall} if stall else {}), **({"launch_window": launch_window} if launch_window else {}),
@@ -1847,17 +1918,17 @@ class Driver:
         with open(self.path("logs", "drive.log"), "a", encoding="utf-8") as f:
             f.write(f"{utc_now()} {line}\n")
 
-    def call(self, *args: str, timeout: float | None = None, gated: bool = False) -> Done:
+    def call(self, *args: str, timeout: float | None = None, gated: bool = False) -> Answer:
         """Run a fleet verb, requesting the distinct lease status only for gated calls."""
         if args[0] in ("execution", "board", "wave"):
             self.listed = None  # an assignment, a conclusion, a close or a launch moves the registry past the round's listing
         command = self.gated_shim if gated else [self.script]
-        rc, out, self.err = execute([*command, *args], timeout)
+        rc, out, err = execute([*command, *args], timeout)
         if gated and rc == LEASE_LOST_STATUS:
             cli.emit(substitution(out))
             verb = " ".join(args[:2]) if args[0] in ("board", "execution", "wave") else args[0]
             raise LeaseLost(f"{verb} exit {rc}")
-        return Done(rc, out)
+        return Answer(rc, out, err)
 
     # --- one worker, one tick ---------------------------------------------------------------------
 
@@ -1908,7 +1979,7 @@ class Driver:
                 self.attention(worker, turn, "turn", f"{which} ended while the {owner} {label(k)} asked for still runs: the {owner}'s"
                                                      " answer is still sent; " + (f"{label(turn)}'s message is kept, and is yours" if kept
                                                                                  else f"{label(turn)} has no final message ("
-                                                                                 f"{substitution(read_log.out)[-200:]})"), kept)
+                                                                                 f"{refusal_of(read_log)})"), kept)
             return self.collect(worker, int(earlier["turn"]), earlier)
         if (worker.count == "results" and last is not None
                 and (last.get("status") == "answered" or self.delivered_at(worker, turn))
@@ -1947,7 +2018,7 @@ class Driver:
             return  # the box did not answer, or the worker runs again: next tick
         verdict = substitution(ended.out).splitlines()[-1] if ended.out.strip() else ""
         if not verdict.startswith("DONE ") and not (worker.count == "results" and verdict.startswith("IDLE ")):
-            return self.attention(worker, turn, "turn", f"the turn did not complete: {verdict[:300] or f'attach exit {ended.rc}'}")
+            return self.attention(worker, turn, "turn", f"the turn did not complete: {verdict or refusal_of(ended, f'attach exit {ended.rc}')}")
         message = self.turn_file(worker, turn, "md")
         if worker.count == "results":
             # THE RE-READ (the header): the message is turn n's only if the count still says n.
@@ -1960,7 +2031,7 @@ class Driver:
             if read_log.rc == 4:
                 return
         if read_log.rc != 0:
-            return self.attention(worker, turn, "turn", f"the turn ended with no final message ({substitution(read_log.out)[-200:]})")
+            return self.attention(worker, turn, "turn", f"the turn ended with no final message ({refusal_of(read_log)})")
         write_atomically(message, read_log.out)
         what = classify(read_log.out)
         if worker.count == "results" and turn > 1 and unmarked(read_log.out):
@@ -2230,7 +2301,7 @@ class Driver:
         chan = CHANNEL.search(read.string) if read is not None else None
         return chan is not None and chan.groups() == ("ended", "0", "0")
 
-    def confirmed(self, worker: Worker, turn: int, which: str = "--last-result") -> Done | None:
+    def confirmed(self, worker: Worker, turn: int, which: str = "--last-result") -> Answer | None:
         """``log`` (``which`` of its readings) of a Claude worker's turn, kept only when THE RE-READ (the header)
         still shows that turn returned; None when it does not, or the box did not answer."""
         read_log = self.call("log", worker.box, worker.name, which)
@@ -2257,7 +2328,8 @@ class Driver:
         # that wrote a result again); more turns than the count would number an earlier one wrongly.
         if (not 0 < len(since) <= turn or not all(text is None or isinstance(text, str) for text in since)
                 or f"{since[-1]}\n" != message):
-            return 0, f"; the turns since the last message sent were not read ({substitution(read.out)[-200:]})"
+            why = refusal_of(read) if read.rc else f"the {len(since)} listed do not end with this turn's message"
+            return 0, f"; the turns since the last message sent were not read ({why})"
         first = turn - len(since) + 1
         marked = [(k, text + "\n") for k, text in enumerate(since[:-1], first) if text is not None and not unmarked(text)]
         if not marked:
@@ -2272,9 +2344,9 @@ class Driver:
         done = self.call(*unstick_argv(worker, message, guard), gated=True)
         if done.rc != 0:
             self.attention(worker, turn, kind, f"{text}, and the worker is not confirmed resumed (unstick exit {done.rc}:"
-                                               f" {substitution(done.out)[-200:]}); resume it with {message}", message)
+                                               f" {refusal_of(done)}); resume it with {message}", message)
             return False
-        self.note(worker, turn, kind, "answered", text + said(self.err), **more)
+        self.note(worker, turn, kind, "answered", text + said(done.err), **more)
         return True
 
     def reprompt(self, worker: Worker, turn: int, message: str, why: str, last: dict[str, Any] | None) -> None:
@@ -2328,7 +2400,7 @@ class Driver:
         # THE WINDOW'S WAIT: before any return, so every window answer is on the ledger. Its sleepers are alternates.
         overdue = self.time_windows(worker, turn, windows, last, (f"; eligible but asleep: {', '.join(asleep)}" if asleep else "")
                                     + idle) if windows else ""
-        earlier = ALREADY.findall(self.err)
+        earlier = ALREADY.findall(done.err)
         # Every answer carries the tally lines of the unstick assign ran (none when it ran none); a printed
         # message with no readable status says its count is unread rather than nothing.
         counted = suffix(status["tally"]) if status is not None else (
@@ -2358,7 +2430,7 @@ class Driver:
                                   f" worker with the rest ({out}); its lines name the refused ones, which the worker still waits"
                                   f" for{counted}", message)
         if done.rc == ASSIGN_ACTION_REQUIRED:
-            report = self.err.rstrip("\n").rpartition("\n")[2]
+            report = done.err.rstrip("\n").rpartition("\n")[2]
             detail = report[len(ACTION_REQUIRED_LINE):] if report.startswith(ACTION_REQUIRED_LINE) else ""
             detail = detail or "read the assignment diagnostic before retrying"
             return self.attention(worker, turn, "request", f"execution assign needs action before retrying: {detail}", message)
@@ -2527,10 +2599,9 @@ class Driver:
                     answer = None
                 landed = cast(dict[str, Any], answer) if isinstance(answer, dict) else {}
                 if landed.get("request_id") != request or landed.get("verdict") != "not-launched":
-                    said = (substitution(done.out) or self.err.strip()).splitlines()
                     return self.attention(worker, turn, "result", f"{request}'s leg ended unreachable (exit 4, no observed_sha),"
                                           " and `execution conclude --unreached-leg` did not conclude it not-launched"
-                                          f" (exit {done.rc}: {said[-1] if said else 'no answer'}); whether its far side"
+                                          f" (exit {done.rc}: {refusal_of(done, 'no answer')}); whether its far side"
                                           " started is the coordinator's to find out, then conclude it by hand; worker"
                                           " was NOT resumed", message)
                 lines.append(f"EXECUTION_CONCLUDED {request} not-launched")
@@ -2552,8 +2623,8 @@ class Driver:
                         record = None
                     verdict = str(cast(dict[str, Any], record).get("verdict", "")) if isinstance(record, dict) else ""
                 refusals.append(f"{form} exit {done.rc}: "
-                                + (refusal_of(done.out, self.err) if done.rc else "its answer names no verdict"))
-                no_record = no_record and NO_RECORD in self.err.splitlines()
+                                + (refusal_of(done) if done.rc else "its answer names no verdict"))
+                no_record = no_record and NO_RECORD in done.err.splitlines()
                 if done.rc == 0:
                     break
             if not verdict:
@@ -2637,7 +2708,7 @@ class Driver:
         rc, out, err = execute([os.path.join(self.cfg.here, "peer-plan.sh"), verb, *args], PEER_PLAN_WAIT)
         said = [line for line in substitution(out).splitlines() if line.strip()]
         refused = [line for line in substitution(err).splitlines() if line.strip()] or said
-        return rc, said[-1] if said else "", (refused[0] if refused else f"exit {rc}")[:300]
+        return rc, said[-1] if said else "", refused[0] if refused else f"exit {rc}"
 
     def start_planner(self, slot: Worker, queued: Queued, mode: str, base: str) -> str:
         """A paired launch's step 1: the peer planner started on the launched base, from the row prep
@@ -2661,7 +2732,7 @@ class Driver:
                 return f"; its peer planner started on {base[:12]} in {run}"
             why = f"peer-plan.sh start exit {rc}: {refused}"
         self.tell(slot, LAUNCH, f"launched {mode} at {base}, and its peer planner did not start: {why}; {hand}")
-        return f"; its peer planner did not start ({why[:200]})"
+        return f"; its peer planner did not start ({why})"
 
     def planning(self, worker: Worker, turn: int) -> tuple[list[dict[str, Any]], str]:
         """The session's plan lines before the turn, and the mode the turn is read by: the one recorded at the
@@ -3015,23 +3086,34 @@ class Driver:
             self.tell(worker, turn, uncovered, kept)
         form = ["--pr", pr] if pr else ["--no-pr", *[arg for directory in runs for arg in ("--run", directory)]]
         done = self.call("board", "close", self.wave.wave, worker.task, *form, "--evidence", f"hand-back {kept}", gated=True)
-        said = substitution(done.out).splitlines()[-1] if done.out.strip() else f"board close exit {done.rc}"
+        silent = f"board close exit {done.rc}"
         if done.rc != 0:
-            return self.attention(worker, turn, "handback", f"board close refused: {said}", kept)
+            return self.attention(worker, turn, "handback", f"board close refused: {refusal_of(done, silent)}", kept)
+        said = substitution(done.out).splitlines()[-1] if done.out.strip() else silent
         if uncovered:
             return self.note(worker, turn, "handback", "attention", f"{uncovered} ({said})", file=kept)
         self.note(worker, turn, "handback", "answered", said)
 
     # --- the queue ----------------------------------------------------------------------------------
 
-    def open_boxes(self, capacity: dict[str, int]) -> list[str]:
-        """THE PLACEMENT AT LAUNCH (the header): the boxes an entry that names none may go to, in the capacity's order."""
+    def open_boxes(self, capacity: dict[str, int], wave: Wave | None = None) -> list[str]:
+        """THE PLACEMENT AT LAUNCH (the header): the boxes an entry that names none may go to, in the capacity's order.
+        ``wave``: read by that copy of the wave file, not the driver's own."""
+        hosted = hosts_of(wave or self.wave)
+
         def carries_cpu(box: str) -> bool:
             # Both specs read whatever either says: a slot refuses under one that does not.
             shared, tokens = box_cpu_on_tokens(self.cfg, box), box_gpu_tokens(self.cfg, box)
             return shared or tokens >= box_correctness_slots(self.cfg, box)
 
-        return [box for box in capacity if (box == self.wave.agent_host or box in self.wave.hosts) and carries_cpu(box)]
+        return [box for box in capacity if box in hosted and carries_cpu(box)]
+
+    def opened_since(self, capacity: dict[str, int]) -> list[str]:
+        """A BOX ADDED SINCE (the header): the open boxes by the file as it stands; none where a slot spec does not read."""
+        try:
+            return self.open_boxes(capacity, wave_now(self.wave))
+        except SpecError:
+            return []
 
     @staticmethod
     def boxes_of(queued: Queued, open_boxes: list[str]) -> list[str]:
@@ -3067,14 +3149,24 @@ class Driver:
             for box in boxes:
                 if box not in capacity:
                     return f"{what}: host {box!r} has no capacity"
-                if queued.hosts and box != self.wave.agent_host and box not in self.wave.hosts:
+                if queued.hosts and box not in hosts_of(self.wave):
+                    if box in hosts_of(wave_now(self.wave)):
+                        return f"{what}: hosts names {box!r}, {self.restart_to_take()}"
                     return (f"{what}: hosts names {box!r}, which is neither the wave file's agent host nor one of its hosts"
                             f" (it has: {', '.join(self.wave.hosts) or 'none'}), so no worker can be placed there")
             if not boxes:
+                if not queued.hosts and (added := self.boxes_of(queued, self.opened_since(capacity))):
+                    return f"{what} names no host, and the only box open to it is {', '.join(map(repr, added))}, {self.restart_to_take()}"
                 return (f"{what}: its hosts are all legs of it" if queued.hosts else
                         f"{what} names no host, and no box with a capacity is open to it: one the wave file hosts, with a GPU"
                         " token for every slot, that is no leg of the task (name its host, or hosts)")
         return ""
+
+    def restart_to_take(self) -> str:
+        """A BOX ADDED SINCE (the header): what a refusal says of a box that only the file as it stands has."""
+        stop = shlex.quote(self.path("drive.stop"))
+        return (f"which the wave file has now and had not when this driver started: restart the driver to take it (touch {stop}, and once"
+                " the driver has exited, remove that file and start wave drive again)")
 
     def tell_held(self, held: list[Queued]) -> None:
         """A HELD ENTRY (the header). Told apart from the launch scan, which can end before it reaches one."""
@@ -3086,7 +3178,7 @@ class Driver:
         self.held_told = {queued.task: queued.unknown for queued in held}
 
     def tell_names(self, told: dict[str, str]) -> None:
-        """A TAKEN NAME (the header): what ``issue_names`` says of each entry, once while it says the same."""
+        """A TAKEN NAME and AN UNRESOLVED ENTRY (the header): what ``issue_names`` says of each entry, once while it says the same."""
         for task, why in told.items():
             if self.names_told.get(task) != why:
                 self.tell(Worker(task, "", "", {}), LAUNCH, why)
@@ -3200,20 +3292,19 @@ class Driver:
             if host == self.wave.agent_host:
                 return host
             done = self.call("refresh", host)
-            why = (substitution(done.out).splitlines() or [f"refresh exit {done.rc}"])[-1]
-            refused = done.rc == 4 and why.startswith(f"REFRESH UNRESOLVED {host}:")
+            why = refresh_refusal(done)
+            unresolved = done.rc == 4 and refused(done.out).startswith(f"REFRESH UNRESOLVED {host}:")
             self.asleep.discard(host)
-            if done.rc == 4 and not refused:
+            if done.rc == 4 and not unresolved:
                 self.asleep.add(host)
             if done.rc == 0:
                 self.shut_told.pop(host, None)
                 return host
-            why = why[:300]
             self.shut[host] = now() + RETRY
             if self.shut_told.get(host) != why:
                 self.tell(Worker(queued.task, "", host, {}), LAUNCH,
                           f"no task is placed on {host} (asked again every {RETRY} s): {why};"
-                          f" {'no wake mends a name: check it' if refused else 'wake or repair the box'}, or drain it"
+                          f" {'no wake mends a name: check it' if unresolved else 'wake or repair the box'}, or drain it"
                           " (capacity 0 in queue.json)")
                 self.shut_told[host] = why
         return ""
@@ -3295,7 +3386,7 @@ class Driver:
                                holds=last.get("holds"))
                 continue
             if queued.unknown or queued.task in taken:
-                continue  # A HELD ENTRY or A TAKEN NAME (the header): already told
+                continue  # A HELD ENTRY, A TAKEN NAME or AN UNRESOLVED ENTRY (the header): already told
             states = {dep: state_word(rows.get(dep, {}).get("state", "")) for dep in queued.after}
             ended = ended_after(queued, rows)
             if ended:
@@ -3529,7 +3620,7 @@ class Driver:
             if sha != self.gate_pending_tip:
                 self.gate_pending_tip, self.gate_pending_since, self.gate_pending_told = sha, stamp, False
                 self.gate_idle_since = None
-            activity = read_activity(self.err, sha)
+            activity = read_activity(done.err, sha)
             if activity is not Activity.NONE:
                 self.gate_idle_since = None
             elif self.gate_idle_since is None:
@@ -3546,8 +3637,8 @@ class Driver:
                 self.gate_pending_told = True
             return False  # pending snapshot or unanswered anchor: try the next tick
         self.gate_next = now() + RETRY
-        lines = [line for line in (substitution(done.out) + "\n" + self.err).splitlines() if line.strip()]
-        why = (lines[-1].strip() if lines else f"gate exit {done.rc}")[:300]
+        lines = [line for line in (substitution(done.out) + "\n" + done.err).splitlines() if line.strip()]
+        why = lines[-1].strip() if lines else f"gate exit {done.rc}"
         if why != self.gate_refusal:
             self.tell(slot, LAUNCH, f"the launch gate refuses, so no queued task is prepared or launched until it passes (read again every {RETRY} s): {why}")
         self.gate_refusal = why
@@ -3575,7 +3666,8 @@ class Driver:
         bound = (["--reassignment-approval", json.dumps(approval)] if approval is not None else
                  ["--host-away", away] if away else [])
         done = self.call("wave", "unprep", self.wave.path, slot.task, HOST_STATUS_ARG, *bound, gated=True)
-        said = (substitution(done.out).splitlines() or [f"wave unprep exit {done.rc}"])[-1]
+        silent = f"wave unprep exit {done.rc}"
+        said = refusal_of(done, silent) if done.rc != 0 else (substitution(done.out).splitlines() or [silent])[-1]
         if HOST_READ_LINE + slot.task in done.out.splitlines() or done.rc not in (4, HOST_UNREAD):
             self.unread_told.pop(slot.task, None)
         if done.rc == 4:
@@ -3586,7 +3678,7 @@ class Driver:
                 self.unread[slot.task] = record.host
                 if self.unread_told.get(slot.task) != record.host:
                     self.tell(slot, LAUNCH, f"{moved}, and the task waits on {record.host}, which its un-prepare cannot read"
-                                            f" (tried again each tick): {said[:300]}; wake or repair the box")
+                                            f" (tried again each tick): {said}; wake or repair the box")
                     self.unread_told[slot.task] = record.host
             return
         if away and done.rc == KEEP_PREP:
@@ -3597,14 +3689,14 @@ class Driver:
                 self.tell(slot, LAUNCH, f"{said}. Keeping the preparation for a retry on {away}")
             # A refused launch alternating with a refused move is still one retry sequence.
             tries = (self.last(slot, LAUNCH) or {}).get("tries", 0)
-            return self.note(slot, LAUNCH, "launch", "retry", said[:300], kept=away, tries=tries, next=now() + RETRY)
+            return self.note(slot, LAUNCH, "launch", "retry", said, kept=away, tries=tries, next=now() + RETRY)
         if done.rc != 0:
             return self.attention(slot, LAUNCH, "launch", f"{moved}, and its un-prepare"
-                                                          f" refused: {said[:300]}; it is yours")
+                                                          f" refused: {said}; it is yours")
         if approval is not None:
-            return self.note(slot, LAUNCH, "launch", "unprepared", said[:300], reassignment=approval)
+            return self.note(slot, LAUNCH, "launch", "unprepared", said, reassignment=approval)
         self.tell(slot, LAUNCH, f"{moved}: un-prepared, to be prepared again at the tip under its own id: {said}")
-        self.note(slot, LAUNCH, "launch", "unprepared", said[:300])
+        self.note(slot, LAUNCH, "launch", "unprepared", said)
 
     def start(self, queued: Queued, slot: Worker, row: dict[str, str] | None, record: Record | None, last: dict[str, Any] | None,
               host: str) -> None:
@@ -3654,7 +3746,7 @@ class Driver:
         if row is None:
             # THE REFRESH (the header): the served checkout's prep code, brought to its origin first.
             refreshed = self.call("refresh", self.wave.agent_host)
-            fresh = "" if refreshed.rc == 0 else (substitution(refreshed.out).splitlines() or [f"refresh exit {refreshed.rc}"])[-1]
+            fresh = "" if refreshed.rc == 0 else refresh_refusal(refreshed)
             manual = ["--reassignment-reason", queued.reassignment_reason] if queued.reassignment_reason else []
             done = self.call("wave", "prep", self.wave.path, queued.task, "--base", sha.strip(), "--profile", queued.profile,
                              *(["--host", host] if host != self.wave.agent_host else []),
@@ -3673,12 +3765,12 @@ class Driver:
             if done.rc == CONFIG_CHANGED:
                 # THE DRIVER'S CONFIG (the header): an edit between the two reads, told with prep's own difference.
                 said = (substitution(done.out).splitlines() or [""])[-1]
-                found = said.partition(CONFIG_CHANGED_LINE)[2].removesuffix("; nothing made") or said or "prep did not say what"
-                return self.tell_drift(slot, queued, found[:600])
+                found = said.partition(CONFIG_CHANGED_LINE)[2].removesuffix("; nothing made") or refusal_of(done, "prep did not say what")
+                return self.tell_drift(slot, queued, found)
             if done.rc != 0:
-                said = (substitution(done.out).splitlines() or [f"wave prep exit {done.rc}"])[-1]
-                return self.attention(slot, LAUNCH, "launch", f"the queued task was not prepared: {said[:300]}; launch it by hand"
-                                      + (f" (the refresh of {self.wave.agent_host}'s skills checkout before it: {fresh[:300]})" if fresh else ""))
+                said = refusal_of(done, f"wave prep exit {done.rc}")
+                return self.attention(slot, LAUNCH, "launch", f"the queued task was not prepared: {said}; launch it by hand"
+                                      + (f" (the refresh of {self.wave.agent_host}'s skills checkout before it: {fresh})" if fresh else ""))
         launch_id = self.next_launch_id(queued.task)
         with tempfile.TemporaryDirectory(prefix="ludics-drive-launch-") as status_dir:
             status_file = os.path.join(status_dir, "status.json")
@@ -3696,6 +3788,7 @@ class Driver:
                               f"wave launch on {host} lost the lease before starting anything; slot hold released",
                               launch_id=launch_id)
                 raise
+            status = read_wave_launch_status(status_file, done.rc, self.wave.wave, queued.task, host, launch_id)
         said = (substitution(done.out).splitlines() or [f"wave launch exit {done.rc}"])[-1]
         own_told, self.own_told = self.own_told, ""  # kept by the same refusal alone: after any other end it is told again
         if done.rc == 0:
@@ -3705,30 +3798,35 @@ class Driver:
             mode = row.get("planning", "") if row is not None else queued.mode
             planner = self.start_planner(slot, queued, mode, record.base if record is not None else sha.strip()) if mode in PAIRED else ""
             return self.note(slot, LAUNCH, "launch", "answered", said + planner, launch_id=launch_id)
-        gate = PRESTART.search(said) or PRESTART.search(self.err)
+        # A launch refused past its reservation opens as one refused before it does, on either stream, and a retry
+        # would find the reservation spent: the status decides. With none, only stdout's last line is a refusal's.
+        outcome = status["outcome"] if status is not None else ""
+        gate = PRESTART.search(done.out if outcome else said) or PRESTART.search(done.err) if outcome in ("", "pre-start") else None
         if done.rc == 1 and gate:
-            said = gate.group(0).strip()
+            said = refusal_of(done)
             until = now() + RETRY
-            refusal = said.startswith("LAUNCH REFUSED ")
-            why = said.partition(": ")[2] if refusal else ""  # past the label, which names the task's worker
+            refusal = gate.group(0).startswith("LAUNCH REFUSED")
+            why = flat(gate.string[gate.start():]).partition(": ")[2] if refusal else ""  # past the label, which names the task's worker
             if why.startswith(OWN_CHECKOUT):
                 if why != own_told:
                     self.tell(slot, LAUNCH, f"every queued launch is refused until this checkout is repaired, and no box is shut for it"
-                                            f" (each task is tried again every {RETRY} s): {why}")  # whole: it names the checkout
+                                            f" (each task is tried again every {RETRY} s): {why}")
                 self.own_told = why
                 # No try of the task's own: its first refusal past this one is still told.
-                return self.note(slot, LAUNCH, "launch", "retry", said[:300], tries=0, next=until, launch_id=launch_id)
+                return self.note(slot, LAUNCH, "launch", "retry", said, tries=0, next=until, launch_id=launch_id)
             tries = int(last.get("tries", 0)) + 1 if last is not None and last.get("status") == "retry" else 1
             if tries == 1:
-                self.tell(slot, LAUNCH, f"the queued launch was refused and is tried again every {RETRY} s: {said[:300]}")
+                self.tell(slot, LAUNCH, f"the queued launch was refused and is tried again every {RETRY} s: {said}")
             if refusal:
                 self.shut[host] = until
                 self.asleep.discard(host)
-            return self.note(slot, LAUNCH, "launch", "retry", said[:300], tries=tries, next=until, launch_id=launch_id,
+            return self.note(slot, LAUNCH, "launch", "retry", said, tries=tries, next=until, launch_id=launch_id,
                              **({"shut": host} if refusal else {}))
         # A SLOT HELD (the header): only wave launch's own refusal is known to have started nothing.
         started_nothing = done.rc == 1 and said.startswith("WAVE LAUNCH REFUSED ")
-        self.attention(slot, LAUNCH, "launch", f"wave launch exit {done.rc}: {said[:300]}; the task is yours from here",
+        # Exit 3 is a worker started: stdout says so, and each NOTE why the rest is not confirmed.
+        told = " ".join(filter(None, (refused(done.err), flat(done.out)))) if done.rc == 3 else refusal_of(done, said)
+        self.attention(slot, LAUNCH, "launch", f"wave launch exit {done.rc}: {told}; the task is yours from here",
                        launch_id=launch_id, **({} if started_nothing else {"holds": host}))
 
     # --- the loop -----------------------------------------------------------------------------------

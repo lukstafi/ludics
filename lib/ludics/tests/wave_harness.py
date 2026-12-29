@@ -225,7 +225,7 @@ class DriveCase(WaveDirCase):
             args[:3] if args[:2] == ["execution", "conclude"] else args[:2] if args[0] in ("execution", "board", "wave") else args[:1])
         if key == "attach":
             self.attach_waits.append(timeout)
-            return self.rc.get(key, 0), self.out.get(key, "DONE far/w1-42 exit=0 turn.completed | x\n"), ""
+            return self.rc.get(key, 0), self.out.get(key, "DONE far/w1-42 exit=0 turn.completed | x\n"), self.out.get("attach stderr", "")
         host_status = key == "wave unprep" and waveunprep.HOST_STATUS_ARG in args
         if host_status:
             args.remove(waveunprep.HOST_STATUS_ARG)
@@ -243,6 +243,8 @@ class DriveCase(WaveDirCase):
             if self.statuses:
                 return rc, self.statuses.pop(0), ""
             return rc, self.out.get(key, self.status_line()), ""
+        if key == "log" and (form := f"log {args[3]}") in self.rc:  # one reading of log failed, its streams scripted
+            return self.rc[form], self.out.get(form, ""), self.out.get(form + " stderr", "")
         if key == "log" and "--results-since-message" in args:
             unsaid = "NO RESULT far/w1-42: the CLI has not echoed the latest message sent\n"
             return (1, unsaid, "") if self.since is None else (0, json.dumps(self.since) + "\n", "")

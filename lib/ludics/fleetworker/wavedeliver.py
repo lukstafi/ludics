@@ -1259,7 +1259,7 @@ def process_deliveries(driver: wavedrive.Driver, doc: dict[str, Any], only: str 
                 wavedrive.DELIVER,
                 "deliver",
                 "answered",
-                f"delivered {did} ({msg_path})" + said(driver.err),
+                f"delivered {did} ({msg_path})" + said(done.err),
                 delivery_id=did,
                 delivery_status="delivered",
                 basis_turn=b_turn,
