@@ -173,7 +173,21 @@ class Live(unittest.TestCase):
             output.write_text("earlier=1\n")
             result = classify("--paths", "lib/ludics/owed.py", "--output", str(output))
             self.assertEqual(result.rc, 0, result.stderr)
-            self.assertEqual(output.read_text(), "earlier=1\n" + result.stdout.splitlines()[-1] + "\n")
+            self.assertEqual(output.read_text(), "earlier=1\nunits=none\n" + result.stdout.splitlines()[-1] + "\n")
+
+    def test_the_trace_is_for_a_diff_with_a_unit_module(self) -> None:
+        """The first of `none` runs pyright, and so the job, all the same (#2255)."""
+        unit = "lib/ludics/tests/test_cijobs.py"
+        for want, *paths in (("none", "lib/ludics/owed.py"), ("none", "lib/ludics/tests/wave_harness.py", "README.md"),
+                             ("none", "lib/ludics/tests/test_gone.py"), ("none", "scripts/test-py.sh"),
+                             ("some", unit), ("some", "README.md", "lib/ludics/owed.py", unit)):
+            with self.subTest(paths):
+                self.assertEqual(classify("--paths", *paths).stdout.splitlines()[-2], f"units={want}")
+        self.assertIn(cijobs.PYRIGHT_JOB, self.runs("lib/ludics/owed.py"))
+        # What the workflow makes of it: neither the step nor the deeper checkout on `none`.
+        python = [line.strip() for line in cijobs.job_blocks((ROOT / SKILL_SCRIPTS).read_text())[cijobs.PYRIGHT_JOB]]
+        self.assertEqual([python.count(line) for line in (cijobs.TRACE_STEP, cijobs.TRACE_DEPTH)], [1, 1])
+        self.assertEqual(python[python.index(cijobs.TRACE_STEP) + 5], 'scripts/py -m ludics.suitetrace run "$TRACES" --changed HEAD^1 --jobs 2 || rc=$?')
 
     def test_every_job_but_the_guards_is_skippable(self) -> None:
         jobs = cijobs.read_jobs(Tree(str(ROOT)))
@@ -183,6 +197,17 @@ class Live(unittest.TestCase):
         # The matrix pass repeats every suite, though its lines name only its runner.
         repeated = {s for s in suitemap.suites(Tree(str(ROOT))) if s.startswith("ship-pr/scripts/test-pr-review-")}
         self.assertEqual(jobs.suites["pr-review-hostile"], repeated)
+
+    def test_a_changed_unit_module_runs_the_job_that_traces_it(self) -> None:
+        tree = Tree(str(ROOT))
+        blocks = cijobs.job_blocks(cijobs.code((ROOT / SKILL_SCRIPTS).read_text()))
+        for verb in ("run", "judge"):
+            command = f'scripts/py -m ludics.suitetrace {verb} "$TRACES" --changed HEAD^1 '
+            self.assertEqual([job for job, lines in blocks.items() if command in "\n".join(lines)], [cijobs.PYRIGHT_JOB])
+        jobs = cijobs.read_jobs(tree)
+        for suite in suitemap.suites(tree):
+            if suite.startswith(owed.UNITS):
+                self.assertIn(cijobs.PYRIGHT_JOB, cijobs.reached(owed.Change(suite), [], tree, {}, jobs) or (), suite)
 
     def test_every_other_file_has_its_line(self) -> None:
         tree = Tree(str(ROOT))
@@ -278,9 +303,14 @@ class Refusals(unittest.TestCase):
             ("another job's key", cijobs.CONDITION.format(job="wake-lab")),
             ("skipped on a missing output", "if: ${{ !cancelled() && needs.changes.outputs.run == 'true' }}"),
             ("skipped on a push", "timeout-minutes: 15"),
+            ("the trace's reading in another job", f"{own}\n    {cijobs.TRACE_STEP}"),
         ):
             with self.subTest(name):
                 self.refuse(own, new, "job cleanup must read the classification as exactly")
+        for name, old, new in (("a step skipped on a missing output", cijobs.TRACE_STEP, cijobs.TRACE_STEP.replace("!= 'none'", "== 'some'")),
+                               ("a depth that lacks the base then", cijobs.TRACE_DEPTH, cijobs.TRACE_DEPTH.replace("!= 'none'", "== 'some'"))):
+            with self.subTest(name):
+                self.refuse(old, new, "job python must read the classification as exactly")
 
     def test_a_suite_that_cannot_be_read(self) -> None:
         # Read as empty it would source nothing: the library's edit would skip the job repeating it.

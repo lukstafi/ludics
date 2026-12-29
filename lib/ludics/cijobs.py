@@ -2,8 +2,10 @@
 
     scripts/py -m ludics.cijobs (--base REF [--head REF] | --paths PATH ...) [--output FILE]
 
-The workflow's ``changes`` job runs this and appends ``skip= <job> <job> `` to $GITHUB_OUTPUT: job
-keys, each with a blank on both sides. A skippable job carries CONDITION with its own key. So a
+The workflow's ``changes`` job runs this and appends two lines to $GITHUB_OUTPUT. ``units=none`` says that
+the diff adds or changes no unit module and ``units=some`` that it does: TRACE_STEP and TRACE_DEPTH, which the
+``python`` job alone may carry, read it, so only a finished classification keeps the trace (suitetrace.py, THE
+CHANGED MODULES) from running. ``skip= <job> <job> `` has job keys, each with a blank on both sides. A skippable job carries CONDITION with its own key. So a
 missing output (the step failed, ``changes`` did not run) RUNS the job, and only a finished
 classification that names the job skips it. ``--output`` is only ever appended to, as the runner's
 own file needs, so it does not take fleetworker/outputs.py's OUTPUT RULE: nothing is replaced.
@@ -23,7 +25,7 @@ UNDECIDED, which skips nothing at all, whatever else the diff holds:
   that run a suite of its line, and the package jobs, whose unit modules may read any of them. A
   Markdown file that a unit module reads is one (#2110);
 - any other Markdown file: none (the ``prompts`` job, never skipped, reads those).
-Of the package jobs, ``python`` runs pyright and nothing else, so a path in one of these lines runs it only
+Of the package jobs, ``python`` runs pyright, and that trace, of files that pyright reads too. So a path in one of these lines runs it only
 when ``owed.INPUTS`` says that pyright reads the path: a file below lib/ that is no Markdown, say, and no script.
 An empty diff is undecided too. A deleted or renamed-away module or suite is on no list, so it is
 undecided. The map is its author's reading of the call paths, and a job skipped on a line that is
@@ -59,6 +61,12 @@ EVERY = (SKILL_SCRIPTS, owed.PREFLIGHT)
 JOB = re.compile(r"  ([A-Za-z0-9_-]+):")
 NEEDS = re.compile(r"    needs:.*\bchanges\b")
 CONDITION = "if: ${{{{ !cancelled() && !contains(needs.changes.outputs.skip, ' {job} ') }}}}"
+
+
+# Not `== 'some'`: a missing output runs the trace, as it runs a job.
+TRACED = "github.event_name == 'pull_request' && needs.changes.outputs.units != 'none'"
+TRACE_STEP = f"if: ${{{{ !cancelled() && {TRACED} }}}}"
+TRACE_DEPTH = f"fetch-depth: ${{{{ {TRACED} && 2 || 1 }}}}"  # 2 has the merge ref's first parent, the base
 
 
 @dataclass(frozen=True)
@@ -112,7 +120,8 @@ def read_jobs(tree: Tree) -> Jobs:
             continue
         # Any other form could skip the job on a missing output, or on a push, where the job it
         # needs is itself skipped.
-        if sorted(reads) != [CONDITION.format(job=job), "needs: changes"]:
+        own_reads = {TRACE_STEP, TRACE_DEPTH} if job == PYRIGHT_JOB else set[str]()
+        if sorted(line for line in reads if line not in own_reads) != [CONDITION.format(job=job), "needs: changes"]:
             cli.exit_with(2, f"job {job} must read the classification as exactly 'needs: changes' and",
                           CONDITION.format(job=job))
         named = words(lines)
@@ -135,6 +144,11 @@ def read_jobs(tree: Tree) -> Jobs:
 
 def package_jobs(path: str) -> frozenset[str]:
     return PACKAGE_JOBS if owed.reads(owed.PYRIGHT, "", path) else PACKAGE_JOBS - {PYRIGHT_JOB}
+
+
+def unit_modules(diff: list[owed.Change], tree: Tree) -> list[str]:
+    """The unit modules here that the diff adds or changes."""
+    return sorted({change.path for change in diff if change.path.startswith(owed.UNITS)} & {*sm.suites(tree)})
 
 
 def reached(change: owed.Change, diff: list[owed.Change], tree: Tree, mapping: sm.SuiteMap,
@@ -186,12 +200,14 @@ def run(args: list[str]) -> int:
     mapping = sm.read_suite_map(Report(actions=False), tree)
     if mapping is None:
         cli.exit_with(2, "invalid suite map, nothing classified")
-    skip = skippable(owed.changes(args), tree, mapping, read_jobs(tree))
-    line = "skip=" + "".join(f" {job}" for job in skip) + " "
-    cli.say(line)
+    diff = owed.changes(args)
+    skip = skippable(diff, tree, mapping, read_jobs(tree))
+    lines = "units=" + ("some" if unit_modules(diff, tree) else "none"), "skip=" + "".join(f" {job}" for job in skip) + " "
+    for line in lines:
+        cli.say(line)
     if output is not None:
         with open(output, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
+            f.write("\n".join(lines) + "\n")
     return 0
 
 

@@ -363,6 +363,8 @@ functions they call, and names each line that misses a job (#2036). It runs week
 It also prints each suite and launcher section that a line leaves out though it reaches the module
 (#2103), and its exit status does not count those. After an ordinary edit, a new test say, trace that
 suite alone, by its path: `run OUT --only <suite>`, then `judge OUT --only <suite>`. A unit module takes seconds.
+CI does so for each unit module a pull request changes, in its pyright job (#2255), where a LEFT OUT line is printed
+and fails nothing; `--changed <base>` in place of `--only <suite>` repeats that.
 So give a module the suites of every job that runs its code, not only of its own command:
 `merge` loads the fleet configuration, and `prs` reads a merge build's lock. Give it each launcher
 section that reaches it, but for what the suite's setup reaches in nearly every one:
@@ -592,6 +594,7 @@ scripts/run-python-tests.py
     scripts/test-python-shards.py
     lib/ludics/tests/test_owed.py
     lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_suitetrace.py
 
 scripts/run-against-base.sh
     scripts/test-run-against-base.sh
