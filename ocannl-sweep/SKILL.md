@@ -41,7 +41,7 @@ own line.
 A fifth box, **elite** (`elite-nv-wsl`, a WSL guest only), runs cuda AGAIN (gh-ocannl-3034), on an
 older GPU (`sm_86`) with 4 GB, where rog's is `sm_120`. rog stays cuda's gate. Step 1 wakes and holds
 elite as it does rog and minix, but its lane is gated like tuf's: when it does not wake, it records
-`gate`, and the sweep is complete without it (step 4).
+`gate`.
 
 ## 0. Before anything is woken
 
@@ -90,7 +90,8 @@ can tell otherwise (a skipped box can still be swept later in the pause; a resta
 measurement). A WSL box left out here is not held, so if its measurement concludes before the sweep reaches its
 units they run in an unheld guest and may end `skip (unreachable)`: report those as the measured
 box, not as a failed wake, and do not rerun for them. A box with an outstanding `correctness`
-reservation is one a wave still uses: name it in the report, since a timeout there may be its load.
+reservation is one a wave still uses: name it in the report, since a timeout there may be its load, and
+leave a WSL box out of the wake loop, whose restart would end that batch.
 
 Read the site file's `kind_of` for each GPU box, then wake each kind through its own path. For a
 part of a split sweep, name only that part's boxes: rog, minix and elite in the wake loop, tuf too in
@@ -313,7 +314,8 @@ results. Read the results from the history file instead.
 
 - `... sweep.sh --only '?:?' --ref <ref>` tests nothing: it refuses the name and prints the `known:`
   units, each as `<box>:<unit>`, the list to cover. `--only` takes that form or the bare name:
-  `--only tuf:hip` runs on tuf alone, `--only hip` on minix and tuf, `--only cuda` on rog and elite.
+  `--only tuf:hip` runs on tuf alone, `--only hip` on minix and tuf, `--only cuda` on rog and elite. A `<ref>` from before 2026-12-27
+  knows bare names only: count hip twice.
 - One sweep runs at a time on this host (`another sweep is running` otherwise), so a part starts when
   the last has ended. Put all the boxes that are free now into one part: their lanes run side by side.
 - Each part does steps 1 and 2 again, its own wake, extraction, holds and `unhold` included, at the
@@ -422,8 +424,8 @@ spell the same units `local` (now `m4-max`) and `rog` (now `rog-nv`); `minix` is
 looking for a unit's previous non-pass run, match on machine AND backend, accepting only those old
 machine spellings of its fingerprint filename. Never match on backend alone: hip runs on two boxes
 of different memory models (minix unified, tuf discrete), so the other box's hip fingerprint is a
-different experiment, and matching it would invent news or hide a repeat. The same holds for cuda's two boxes. multidev_cc
-runs on minix, so its rows from this Mac, from before it moved (gh-ocannl-976), never match.
+different experiment, and matching it would invent news or hide a repeat. The same holds for cuda's
+two boxes. multidev_cc runs on minix, so its rows from this Mac, from before it moved (gh-ocannl-976), never match.
 
 A unit going from `pass` to `fail`, or a new entry appearing in a fingerprint, IS news.
 
@@ -461,7 +463,8 @@ least three consecutive sweeps. The line shapes are:
 A streak is news at every sweep it persists, because it is coverage that silently stopped.
 Consecutive reports at one commit count as one sweep. A run checks only the kinds of report it wrote:
 in a split sweep, the last part with a skip report decides the skip streaks, the last with bypass rates
-the others. Skip streaks grow when the consecutive parts at one commit together completed all five backends (or required boxes); a part whose `.tsv` says `schema 1` counts only if it did so alone. A report
+the others. Skip streaks grow when the consecutive parts at one commit together completed all five
+backends (or required boxes); a part whose `.tsv` says `schema 1` counts only if it did so alone. A report
 whose `.tsv` has no `commit` row (before 2026-12-27) counts alone: when an `UNVERIFIED` streak spans one,
 count the commits its `*-bypass-rates.txt` name in their first lines, and leave it below three.
 Keep ONE standing issue per streak, which the CI-red triage routine reads:
@@ -520,11 +523,8 @@ run says `policy units left out`). A unit was tested when
 its row says `pass`, `fail` or `timeout` with `target` = `<all>` and `execution` = `forced`, and its
 record names neither `vm-replaced` nor `suspended`. `slow` is 1 for the five backends and 0 for the
 variants, whose suites have no slow part. Everything else is **uncovered**: no row, `skip`, `gate`,
-`error`. The two rows of hip, and of cuda, never stand in for each other, nor does a green from a wave's loop for any
-unit.
-
-One exception: a `gate` on elite/cuda leaves the sweep complete and notifies nobody. Report it on its own
-line, with its last covering row.
+`error`. The two rows of hip, and of cuda, never stand in for each other, nor does a green from a
+wave's loop for any unit.
 
 The next sweep is a week away, so every uncovered unit is a finding, with no age to wait for. For
 each, give:
