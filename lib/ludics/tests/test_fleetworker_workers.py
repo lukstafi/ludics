@@ -2022,6 +2022,36 @@ check 1 && PATH="$HOME:{seed}" check 0 && check 1
 
 
 @unittest.skipIf(shutil.which("bash") is None, "no bash")
+class Nap(unittest.TestCase):
+    """farside.HELPERS' nap, the growing sleep of the waits that poll, on a clock of its own: ``sleep``
+    stands in as a function that notes its argument and returns."""
+
+    def naps(self, script: str) -> tuple[str, list[int]]:
+        """The script's stdout and the ms of each sleep it asked for."""
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "naps")
+            stand_in = f'sleep() {{ printf "%s\\n" "$1" >> {shlex.quote(log)}; }}\n'
+            done = subprocess.run(["bash", "-s"], input=farside.HELPERS + stand_in + script, capture_output=True, text=True,
+                                  env={**os.environ, "TMPDIR": d, "STATE": d, "BOX": "box", "TMUX_SOCKET": ""}, timeout=60)
+            self.assertEqual((done.returncode, done.stderr), (0, ""))
+            with open(log) as f:
+                return done.stdout, [round(float(line) * 1000) for line in f]
+
+    def test_a_wait_that_runs_out_sleeps_its_whole_bound_in_at_most_four_looks_more(self) -> None:
+        for interval, bound in ((100, 1000), (100, 20000), (500, 10000), (1000, 1000), (1000, 20000), (1000, 60000)):
+            with self.subTest(interval=interval, bound=bound):
+                _, slept = self.naps(f'waited=0; step=0; while [ "$waited" -lt {bound} ]; do nap {interval} {bound}; done\n')
+                self.assertEqual(sum(slept), bound)
+                self.assertLessEqual(len(slept), bound // interval + 4)
+                self.assertEqual(slept[0], interval // 20)
+                self.assertLessEqual(max(slept), interval)
+
+    def test_bounded_expires_at_its_bound_and_not_before(self) -> None:
+        out, slept = self.naps('said=$(bounded 3 command sleep 30); echo "$? $said"\n')
+        self.assertEqual((out, sum(slept)), ("124 \n", 3000))
+
+
+@unittest.skipIf(shutil.which("bash") is None, "no bash")
 class TmNew(unittest.TestCase):
     """farside.HELPERS' tm_new: new-session, tried again only while the server it reached was
     exiting (ludics-lite#658)."""

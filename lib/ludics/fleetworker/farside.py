@@ -330,6 +330,19 @@ take_lock() {
     sleep 1; waited=$((waited + 1))
   done
 }
+# nap <interval> <bound>, in ms: the sleep between two looks of a wait that polls. The first is a
+# twentieth of <interval> and each later one doubles, up to <interval>, so what happens soon is seen
+# soon. The last is cut to end at <bound>. A wait that runs out sleeps as long as one that slept
+# <interval> each time, and looks at most four times more. The caller sets waited=0 and step=0
+# (`local` in a function), and naps only while waited is below <bound>.
+nap() {
+  local s
+  if [ "$step" -eq 0 ]; then step=$(($1 / 20)); else step=$((step * 2)); fi
+  [ "$step" -le "$1" ] || step=$1
+  [ "$((waited + step))" -le "$2" ] || step=$(($2 - waited))
+  printf -v s '%d.%03d' "$((step / 1000))" "$((step % 1000))"
+  sleep "$s"; waited=$((waited + step))
+}
 # bounded [--stdin <file>] <secs> <cmd...>: run detached from the caller's stdin, kill the whole
 # group at the deadline (no `timeout` on stock macOS). Output on stdout; exit 124 on expiry.
 # The child's stdin is /dev/null unless --stdin names a file. A pipe into `bounded` is NOT
@@ -343,16 +356,15 @@ bounded() {
   local stdin=/dev/null
   if [ "$1" = --stdin ]; then stdin="$2"; shift 2; fi
   local secs="$1"; shift
-  local out rcf pid waited=0 rc c
+  local out rcf pid waited=0 step=0 rc c
   out=$(mktemp "${TMPDIR:-/tmp}/fw-probe.XXXXXX"); rcf=$(mktemp "${TMPDIR:-/tmp}/fw-probe-rc.XXXXXX")
   # Everything under the probe writes to files or /dev/null: nothing it spawns may inherit the
   # caller's stdout, or a lingering child would hold a command substitution open.
   ( "$@" < "$stdin" > "$out" 2>&1; echo $? > "$rcf" ) >/dev/null 2>&1 &
   pid=$!
-  # Tenth-second polls: a probe that returns at once (a reachable ssh sibling, a fast CLI) must
-  # not cost a whole second each, since the preflight runs them serially under the per-box lock
-  # and every launch pays it; [waited] counts tenths against [secs].
-  while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt $((secs * 10)) ]; do sleep 0.1; waited=$((waited + 1)); done
+  # A launch makes dozens of these calls, most of them answered in a few ms. The poll stays a poll,
+  # since `wait` has no deadline and a `read -t` on a pipe would hold a TERM's trap until it returned.
+  while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt $((secs * 1000)) ]; do nap 100 $((secs * 1000)); done
   if kill -0 "$pid" 2>/dev/null; then
     for c in $(pgrep -P "$pid" 2>/dev/null); do pkill -P "$c" 2>/dev/null; kill "$c" 2>/dev/null; done
     kill "$pid" 2>/dev/null; rc=124
@@ -778,7 +790,7 @@ tmux_restart_advice() {
 # and plock and arms the release; prints the refusal and returns 1 on timeout, 2 with no checkout.
 FRESHNESS = WHOLE_STATUS + FETCH_ORIGIN + r"""# preflight_lock_wait <fetch> <probe> <gh> <cross-box> <siblings>: the seconds to wait for the lock where
 # its holder may be a preflight. It covers everything one may legitimately spend: the fetch, the live probe, one
-# cross-box timeout per sibling, since the reach probes run serially under this lock, and every
+# cross-box timeout per sibling, since a holder of an older version probes them one by one under this lock, and every
 # bounded gh call: gh's stored token, the probe (3) and the tmux server's probe (3).
 preflight_lock_wait() {
   local n=0 _s
@@ -901,7 +913,7 @@ GHPROBE = r"""# gh_probe_write <file>: the probe, one file run wherever it is ma
 # environment, since bash also holds what a BASH_ENV file assigned without exporting.
 tok_names() { local v; for v in GH_TOKEN GITHUB_TOKEN; do [ -z "$(printenv "$v")" ] || echo "$v"; done; }
 gh_probe_write() {
-  { printf '%s\n' 'set -u'; declare -f named_args tok_names bounded proc_tick proc_lstart start_is; cat <<'PROBE'
+  { printf '%s\n' 'set -u'; declare -f named_args tok_names nap bounded proc_tick proc_lstart start_is; cat <<'PROBE'
 """ + PROBE_ARGS.take + r"""cd / || exit 1
 # Which token variables this session carries, by name alone (ludics-lite#567).
 tok_names > "$d/env.out"
@@ -1024,7 +1036,7 @@ tmux_gh_release() {
 # The session is not iw-*, so no `ls` reads it as a worker. With hold, the caller releases
 # a successful probe after publishing the worker, or on EXIT if it refuses before then.
 tmux_gh_check() {
-  local want="${1:-}" pf pd ps perr waited srv="" had=1 launcher="launcher= since=" held="" tok=""
+  local want="${1:-}" pf pd ps perr waited step srv="" had=1 launcher="launcher= since=" held="" tok=""
   if [ "${2:-}" = hold ]; then
     launcher="launcher=$$ since=$(printf '%q' "$(LC_ALL=C TZ=UTC0 proc_start "$$")")"
   fi
@@ -1044,10 +1056,10 @@ tmux_gh_check() {
   held=$(set -o pipefail; tm show-environment -g 2>/dev/null | sed -n -e 's/^\(GH_TOKEN\)=..*/\1/p' -e 's/^\(GITHUB_TOKEN\)=..*/\1/p') || had=0
   if perr=$(tm_new -d -s "$ps" "bash $(printf '%q' "$pf") d=$(printf '%q' "$pd") t=$(printf '%q' "$gh_bound") where=tmux $launcher" 2>&1); then
     tmux_gh_session=$ps
-    # Both calls' bounds and a margin, in tenths; a session gone without `done` has no more to say.
-    waited=0
-    while [ ! -e "$pd/done" ] && [ "$waited" -lt $((gh_bound * 30 + 150)) ] && tm has-session -t "=$ps" 2>/dev/null; do
-      sleep 0.1; waited=$((waited + 1))
+    # Both calls' bounds and a margin; a session gone without `done` has no more to say.
+    waited=0; step=0
+    while [ ! -e "$pd/done" ] && [ "$waited" -lt $((gh_bound * 3000 + 15000)) ] && tm has-session -t "=$ps" 2>/dev/null; do
+      nap 100 $((gh_bound * 3000 + 15000))
     done
     [ "${2:-}" = hold ] || tmux_gh_release
     gh_read "$pd"
@@ -1361,13 +1373,27 @@ cross_down=""; cross_unnamed=""
 if [ -n "$cross" ] && ! command -v ssh >/dev/null 2>&1; then
   note "no ssh client on $BOX for the cross-box legs (ludics-lite#57)"; cross=""
 fi
+# All at once, each into files of its own, and read below in the roster's order: what one prints
+# never depends on which answered first, and siblings that hang cost one bound together.
+reach=""; reach_pids=""; i=0
+[ -z "$cross" ] || reach=$(mktemp -d "${TMPDIR:-/tmp}/fw-reach.XXXXXX")
 for sibling in $cross; do
+  [ -n "$reach" ] || break   # no scratch directory: each reads below as one that did not answer
+  i=$((i + 1))
   # Under `bounded`, which gives the probe /dev/null as stdin (the far-side program arrives on
   # stdin through `bash -s`, and an ssh that inherited it would read the rest of this script as
   # its own input, ending it early with status 0 - Codex P1 on #67; `-n` says the same thing to
   # ssh itself) and a whole-process deadline: ConnectTimeout bounds the handshake only, not a
   # login shell that never returns, and this loop holds the preflight lock.
-  err=$(bounded "$cross_timeout" ssh -n -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o """ + LEVEL + r""" "$sibling" exit 0); crc=$?
+  { bounded "$cross_timeout" ssh -n -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o """ + LEVEL + r""" "$sibling" exit 0 > "$reach/$i"; echo "$?" > "$reach/$i.rc"; } &
+  reach_pids="$reach_pids $!"
+done
+# shellcheck disable=SC2086 # pids
+[ -z "$reach_pids" ] || wait $reach_pids
+i=0
+for sibling in $cross; do
+  i=$((i + 1)); err=""; crc=1
+  if [ -s "$reach/$i.rc" ]; then err=$(cat "$reach/$i"); crc=$(cat "$reach/$i.rc"); fi
   [ "$crc" -eq 0 ] && continue
   if [ "$crc" -eq 124 ]; then cross_down="$cross_down $sibling(no answer in ${cross_timeout}s)"; continue; fi
   if said=$(ssh_refused "$crc" "$err"); then cross_unnamed="$cross_unnamed $sibling(ssh: $said)"; continue; fi
@@ -1380,6 +1406,7 @@ for sibling in $cross; do
     note "no non-interactive ssh to $sibling from $BOX: $(printf '%s' "$said" | cut -c1-100) ($advice, ludics-lite#57)"
   else cross_down="$cross_down $sibling"; fi
 done
+[ -z "$reach" ] || rm -rf "$reach"
 # GitHub credential (ludics-lite#360): a worker on this box pushes and opens its PR with this
 # box's `gh` (git's credential helper here too), and on 2026-09-23 a dead keyring token surfaced
 # an hour into a worker's task, and another worker routed around it with a copied token. Since
@@ -1782,11 +1809,12 @@ release_lock "$blaunch"; blaunch=""
 if [ "$kind" = codex ] || [ "$kind" = gemini ]; then
   # The thread (agy: conversation) id is the resume address; it is the first event, but the exec
   # takes a moment. If this connection drops before it is recorded, session_of recovers it later.
-  for i in $(seq 1 60); do
+  waited=0; step=0
+  while [ "$waited" -lt 60000 ]; do
     sid=$(jq -Rr 'fromjson? | select(.type=="thread.started" or .event=="init") | .thread_id // .conversation_id // empty' "$d/stream.jsonl" 2>/dev/null | head -n1)
     [ -n "$sid" ] && break
     [ -f "$d/exit" ] && break
-    sleep 1
+    nap 1000 60000
   done
   [ -n "$sid" ] && echo "session=$sid" >> "$d/meta"
 fi
@@ -2434,7 +2462,7 @@ lock_holders() {
   [ -z "$pids" ] || ps -ww -o pid= -o args= -p "${pids// /,}" 2>/dev/null | while read -r p args; do printf 'pid %s (%s); ' "$p" "$(cut -c1-300 <<< "$args")"; done
 }
 turn_clear() {
-  local why names="" left tries=0 lock="$d/turn.lock" pids="" marked=""
+  local why names="" left waited=0 step=0 lock="$d/turn.lock" pids="" marked=""
   [ ! -e "$d/interrupted" ] || marked=1
   # A codex or claude turn holds no lock: its marker stands in for one, always free, once no process shows a sign.
   [ "$kind" = gemini ] || lock="$d/interrupted"
@@ -2453,8 +2481,8 @@ turn_clear() {
       [ -z "$marked" ] || [ "$kind" = gemini ] || turn_asked ""
       return 0
     }; }
-    { [ "$why" = held ] || [ "$kind" != gemini ]; } && [ "$tries" -lt 20 ] || break
-    tries=$((tries + 1)); sleep 0.5
+    { [ "$why" = held ] || [ "$kind" != gemini ]; } && [ "$waited" -lt 10000 ] || break
+    nap 500 10000
   done
   if [ "$why" = held ]; then
     left=$names; names=$(lock_holders "$left"); names=${names%; }
@@ -2768,14 +2796,14 @@ if [ "$kind" = claude ] && [ "$kill" != 1 ] && alive "$name" && is_stream "$name
     fi
     trap 'exit 143' TERM HUP INT
     nomsg=""; [ -z "$stamp" ] || nomsg="; the message was NOT sent (it stays at $d/messages/$stamp.md)"
-    waited=0
+    waited=0; step=0
     while :; do
       receipt=$(tail -n +"$((off + 1))" "$d/stream.jsonl" 2>/dev/null | jq -Rrn --arg r "$rid" '
         first(inputs | fromjson? | select(type == "object" and .type == "control_response" and .response.request_id == $r) | .response
           | if .subtype == "success" then "ok \(.response.still_queued // null | if type == "array" then length else "?" end)"
             else "error \(.error // "no reason given" | tostring | .[0:200] | gsub("\n"; " "))" end) // empty' 2>/dev/null)
-      [ -z "$receipt" ] && [ "$waited" -lt "$dwait" ] && alive "$name" || break
-      sleep 1; waited=$((waited + 1))
+      [ -z "$receipt" ] && [ "$waited" -lt $((10#$dwait * 1000)) ] && alive "$name" || break
+      nap 1000 $((10#$dwait * 1000))
     done
     case "$receipt" in
       "ok "*) ;;
@@ -2810,11 +2838,11 @@ if [ "$kind" = claude ] && [ "$kill" != 1 ] && alive "$name" && is_stream "$name
     echo "UNSTICK REFUSED $BOX/$name: cannot append to $d/input.jsonl (disk full?); it may now end in a partial line the CLI has already read -- free space, then \`unstick --kill\` it (the resume drops a partial line) rather than appending again"; exit 1
   fi
   trap 'exit 143' TERM HUP INT
-  waited=0
+  waited=0; step=0
   while :; do
     echoed=$(tail -n +"$((off + 1))" "$d/stream.jsonl" 2>/dev/null | jq -Rrn --arg u "$mid" 'first(inputs | fromjson? | select(.type=="user" and .uuid==$u) | .uuid) // empty' 2>/dev/null)
-    [ -z "$echoed" ] && [ "$waited" -lt "$dwait" ] && alive "$name" || break
-    sleep 1; waited=$((waited + 1))
+    [ -z "$echoed" ] && [ "$waited" -lt $((10#$dwait * 1000)) ] && alive "$name" || break
+    nap 1000 $((10#$dwait * 1000))
   done
   if [ -n "$echoed" ]; then how="delivered (echoed by the CLI)"
   elif alive "$name"; then how="queued: not echoed within ${dwait}s -- the CLI reads it at its next tool or turn boundary, and \`status\` counts it unread until then"
@@ -2916,7 +2944,8 @@ turn_mark
 if [ -n "$rid" ]; then turn_stop; fi
 if [ -n "$owner" ]; then
   stop_owned "$s" "$owner" || { printf 'UNSTICK REFUSED %s/%s: tmux session changed or could not be stopped -- check status and retry\n' "$BOX" "$name"; exit 1; }
-  for i in $(seq 1 30); do alive "$name" || break; sleep 1; done
+  waited=0; step=0
+  while [ "$waited" -lt 30000 ] && alive "$name"; do nap 1000 30000; done
 fi
 # The tmux session is gone; make sure the CLI it ran is too (it could have been reparented).
 # A claude worker carries its session id on its command line; a codex worker's first exec
@@ -2929,10 +2958,10 @@ fi
 # A stream worker's feeder is no CLI and no writer (live_pat never matches it), and its session is
 # gone: a feeder that outlived it is ended by its pid file rather than left behind.
 if fpid=$(feeder_of "$name"); then kill "$fpid" 2>/dev/null; fi
-for i in $(seq 1 30); do
-  pgrep -f -- "$pat" >/dev/null 2>&1 || break
-  [ "$i" -eq 1 ] && pkill -TERM -f -- "$pat" 2>/dev/null
-  sleep 1
+waited=0; step=0
+while [ "$waited" -lt 30000 ] && pgrep -f -- "$pat" >/dev/null 2>&1; do
+  [ "$waited" -gt 0 ] || pkill -TERM -f -- "$pat" 2>/dev/null
+  nap 1000 30000
 done
 if pgrep -f -- "$pat" >/dev/null 2>&1; then
   echo "UNSTICK REFUSED $BOX/$name: a process still carries session $sid after TERM: $(pgrep -fl -- "$pat" | head -n 3 | tr '\n' ';')"; exit 1
@@ -3069,8 +3098,8 @@ fpid=$(feeder_of "$name") || { echo "CLOSE REFUSED $BOX/$name: no live feeder on
 kill "$fpid" 2>/dev/null
 # The session ends only after run.sh has written `exit`, so the verdict never reads it half-written.
 # `running`, not `alive`: a CLI that outlived its tmux session can still write and commit.
-waited=0
-while running "$name" && [ "$waited" -lt "$cwait" ]; do sleep 1; waited=$((waited + 1)); done
+waited=0; step=0
+while running "$name" && [ "$waited" -lt $((10#$cwait * 1000)) ]; do nap 1000 $((10#$cwait * 1000)); done
 if running "$name"; then echo "CLOSE PENDING $BOX/$name: its input closed ${cwait}s ago and the CLI still runs ($(state_of "$name")) -- \`attach\` waits for its exit"; exit 1; fi
 verdict "$name"
 """

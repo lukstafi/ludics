@@ -15,6 +15,7 @@ side's stderr passed through. ``ludics.proc.run_tool`` also accepts script bytes
 both output streams for callers such as the bounded registry read.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -22,8 +23,10 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from typing import IO
 
 from ludics import cli
 from ludics.fleetworker import graces
@@ -336,14 +339,14 @@ def carried_bg_run(path: str) -> str:
 def run(
     argv: Sequence[str],
     *,
-    stdin: bytes | None = None,
+    stdin: bytes | IO[bytes] | None = None,
     capture: bool = False,
     stdout_to_stderr: bool = False,
     stderr_null: bool = False,
     env: Mapping[str, str] | None = None,
 ) -> Done:
     """Start ``argv``; stderr is the caller's (or the null device: ``2>/dev/null``). stdin is
-    ``stdin`` when given (else inherited), stdout captured, sent to our stderr (the shell's ``>&2``),
+    ``stdin`` when given, bytes to feed it or an open file (else inherited), stdout captured, sent to our stderr (the shell's ``>&2``),
     or the caller's. A program that cannot be started completes 127, as the shell's would."""
     sys.stdout.flush()
     sys.stderr.flush()
@@ -351,7 +354,8 @@ def run(
     try:
         proc = subprocess.run(
             list(argv),
-            input=stdin,
+            input=stdin if isinstance(stdin, bytes) else None,
+            stdin=None if isinstance(stdin, bytes) else stdin,
             stdout=out,
             stderr=subprocess.DEVNULL if stderr_null else None,
             env=None if env is None else dict(env),
@@ -372,7 +376,29 @@ def run_on(
     over ssh for any other box, its arguments quoted for the remote login shell (bash on every box).
     A box word the transport will not reach raises BoxRefused (exit 2) before anything starts."""
     argv = far_argv(cfg, box, args)
-    return _run_far(argv, script.encode("utf-8", "surrogateescape"), capture=capture, stdout_to_stderr=stdout_to_stderr)
+    data = script.encode("utf-8", "surrogateescape")
+    if is_local(cfg, box) and (source := _script_file(data)) is not None:
+        with source:
+            return run(argv, stdin=source, capture=capture, stdout_to_stderr=stdout_to_stderr)
+    return _run_far(argv, data, capture=capture, stdout_to_stderr=stdout_to_stderr)
+
+
+def _script_file(data: bytes) -> IO[bytes] | None:
+    """``data`` in a file for a local ``bash -s``, which reads a pipe one byte at a time and a file by the
+    block. The file has no name from the moment it is made: two calls at once share nothing, and it goes
+    with its last reader, however either ends. None where none can be written (a full disk): the pipe serves."""
+    try:
+        source = tempfile.TemporaryFile()
+    except OSError:
+        return None
+    try:
+        source.write(data)
+        source.seek(0)
+    except OSError:
+        with contextlib.suppress(OSError):
+            source.close()
+        return None
+    return source
 
 
 def _run_far(argv: Sequence[str], stdin: bytes, *, capture: bool = False, stdout_to_stderr: bool = False) -> Done:

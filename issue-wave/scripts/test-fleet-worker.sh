@@ -1747,6 +1747,13 @@ crash_cli() {
   case "$p" in ''|*[!0-9]*) ;; *) cmd=$(ps -ww -o command= -p "$p") ;; esac
   case "$cmd" in *"${sid:-no session}"*|*"$d/"*) kill -KILL "$p" ;; *) ko "no CLI of $1 to crash: pid ${p:-none} (${cmd:-not running})"; return 1 ;; esac
 }
+# napping <command...>: the command, each of its sleeps noted in $TMP/naps, and expect_naps <what>: one was
+# a twentieth of a second, the first of a wait whose interval grows to a second (ludics#2236).
+mkdir "$TMP/bin-naps"
+printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "%s/naps"\nexec "%s" "$@"\n' "$TMP" "$(command -v sleep)" > "$TMP/bin-naps/sleep"
+chmod +x "$TMP/bin-naps/sleep"
+napping() { : > "$TMP/naps"; env PATH="$TMP/bin-naps:$PATH" "$@"; }
+expect_naps() { grep -qx 0.050 "$TMP/naps" && ok "$1" || ko "$1: its sleeps were $(tr '\n' ' ' < "$TMP/naps")"; }
 # within <worker> <attach command...>: an attach with a bound. attach waits for as long as its worker
 # runs, so a message the CLI lost held a section to its watchdog (ludics#1788). Past REPLY_WAIT the
 # worker is ended, which ends the attach, and named in $TMP/overdue, which fails the section even
@@ -2283,6 +2290,20 @@ expect "a sibling whose name ssh refuses is noted as a name to check, not as asl
 expect "a reachable sibling adds nothing to the OK line" 0 "PREFLIGHT OK testbox skills=[0-9a-f]*$" -- env FLEET_BOXES="testbox otherbox" "$FW" preflight testbox --no-probe
 expect "--no-cross skips the reach probe" 0 "PREFLIGHT OK" -- env FLEET_BOXES="testbox otherbox" SHIM_SSH_DENY=otherbox "$FW" preflight testbox --no-probe --no-cross
 expect "a sibling whose login never returns is bounded and noted, not hung" 0 "PREFLIGHT OK.*otherbox(no answer in 2s)" -- env FLEET_BOXES="testbox otherbox" SHIM_SSH_HANG=otherbox FLEET_CROSS_TIMEOUT=2 "$FW" preflight testbox --no-probe
+# The probes run at once (ludics#2236): the first sibling answers only when the second one's has started, and
+# the OK line keeps the roster's order whichever answered first.
+mkdir "$TMP/bin-reach"
+cat > "$TMP/bin-reach/ssh" <<'SH'
+#!/usr/bin/env bash
+case " $* " in
+  *" first exit 0 ") until [ -e "$REACHED" ]; do sleep 0.1; done ;;
+  *" second exit 0 ") : > "$REACHED" ;;
+esac
+echo "ssh: connect to host: Connection timed out" >&2; exit 255
+SH
+chmod +x "$TMP/bin-reach/ssh"
+expect "siblings are probed at once and noted in the roster's order" 0 "PREFLIGHT OK.*cross-box unreachable, asleep or off the network: first second)" -- \
+  env PATH="$TMP/bin-reach:$PATH" REACHED="$TMP/reached" FLEET_BOXES="testbox first second" FLEET_CROSS_TIMEOUT=10 "$FW" preflight testbox --no-probe
 # The same through the DEFAULT roster (ludics-lite#320): tuf-amd-linux has no Wake-on-LAN and is woken by
 # hand, so from mac-studio it is often the one sibling asleep. Its silence is a note naming it
 # alone, never a refusal, and rog and minix answering add nothing (the `$` anchor says so).
@@ -3414,7 +3435,8 @@ grep -q '"resumed":true' "$wsd/stream.jsonl" && ok "stream appended, not truncat
 grep -q '^resumes=1$' "$wsd/meta" && ok "meta counts the resume" || ko "meta resumes not bumped"
 # A CLI that outlives its session (an orphan carrying this record's path) still holds close open.
 bash -c 'sleep 4; :' claude "$wsd/" >/dev/null 2>&1 & orphan=$!; t0=$(date +%s)
-expect "close ends it with the resumed turn's verdict" 0 "DONE testbox/ws exit=0 .*did: Stop and answer now" -- "$FW" close testbox ws
+expect "close ends it with the resumed turn's verdict" 0 "DONE testbox/ws exit=0 .*did: Stop and answer now" -- napping "$FW" close testbox ws
+expect_naps "...looking for the CLI's end soon after its input closed"
 [ $(( $(date +%s) - t0 )) -ge 3 ] && ! kill -0 "$orphan" 2>/dev/null && ok "...and waits out a CLI still running past its session" || ko "close returned while an orphaned CLI still ran"
 wait "$orphan" 2>/dev/null
 # Delivery is proven by the echo, not assumed: a CLI that has not read the line yet (here inside a
@@ -3422,7 +3444,8 @@ wait "$orphan" 2>/dev/null
 printf 'BG 120 or until %s\n' "$TMP/bg-go" > "$TMP/bg4.md"   # held until attach polls, THE RELEASE
 "$FW" launch testbox wq --target-repo example/project --kind claude --brief "$TMP/bg4.md" --cwd "$proj" >/dev/null
 streamed wq '"background_tasks_changed","tasks":[{'
-expect "a message the CLI has not read is reported queued, not delivered" 0 "APPENDED testbox/wq .* queued: not echoed within 1s" -- env FLEET_DELIVERY_WAIT=1 "$FW" unstick testbox wq --message "$TMP/msg.md"
+expect "a message the CLI has not read is reported queued, not delivered" 0 "APPENDED testbox/wq .* queued: not echoed within 1s" -- napping env FLEET_DELIVERY_WAIT=1 "$FW" unstick testbox wq --message "$TMP/msg.md"
+expect_naps "...after looking for the echo soon"
 expect "...status counts it unread" 0 "turn=.* unread=1 " -- "$FW" status testbox wq
 expect "...and attach returns the reply to it, not the turn that ended before it was read" 0 "IDLE testbox/wq .*did: Stop and answer now" -- within wq releasing "$TMP/bg-go" "$FW" attach testbox wq --interval 7
 released "$TMP/bg-go" "...having waited while the ended turn's task was listed and the message unread"
@@ -3565,7 +3588,8 @@ streamed wu '"background_tasks_changed","tasks":[{'
 FLEET_DELIVERY_WAIT=0 "$FW" unstick testbox wu --message "$TMP/msg.md" >/dev/null
 expect "an interrupt the CLI never answers is UNCONFIRMED, and the message is not sent" 1 \
   "^INTERRUPT UNCONFIRMED testbox/wu request=[0-9a-f-]\{36\}: on the input channel, but the CLI sent no receipt within 1s .*the message was NOT sent .*unstick --kill" -- \
-  env FLEET_DELIVERY_WAIT=1 "$FW" unstick testbox wu --interrupt --message "$TMP/msg2.md"
+  napping env FLEET_DELIVERY_WAIT=1 "$FW" unstick testbox wu --interrupt --message "$TMP/msg2.md"
+expect_naps "...after looking for the receipt soon"
 [ "$(grep -c '' "$wud/input.jsonl")" -eq 3 ] && grep -q '^{"type":"control_request"' <<<"$(sed -n 3p "$wud/input.jsonl")" && ok "...the request is the input's last line" || ko "input: $(cat "$wud/input.jsonl")"
 expect "a kill-and-resume behind a queued message and an unanswered interrupt" 0 "RESUMED testbox/wu " -- "$FW" unstick testbox wu --message "$TMP/msg2.md" --kill
 grep -q -- "tail -n +2 -f " "$wud/run.sh" && [ "$(grep -c '' "$wud/input.jsonl")" -eq 3 ] && ! grep -q control_request "$wud/input.jsonl" &&
@@ -3589,8 +3613,9 @@ settle nu
 orphan_cli wo 30 & orphan=$!; disown; sleep 0.5
 expect "an orphaned CLI (tmux gone) refuses a plain unstick" 1 "tmux is gone but a CLI still runs" -- "$FW" unstick testbox wo --message "$TMP/msg.md"
 kill -0 "$orphan" 2>/dev/null && ok "the orphan was not killed by the refused unstick" || ko "plain unstick killed the orphan"
-expect "unstick --kill terminates the orphan and resumes" 0 "RESUMED testbox/wo" -- "$FW" unstick testbox wo --message "$TMP/msg.md" --kill
+expect "unstick --kill terminates the orphan and resumes" 0 "RESUMED testbox/wo" -- napping "$FW" unstick testbox wo --message "$TMP/msg.md" --kill
 kill -0 "$orphan" 2>/dev/null && ko "orphan survived --kill" || ok "--kill terminated the orphan"
+expect_naps "...looking for its end soon after the TERM"
 settle wo
 # ludics#2119, THE CLAUDE SIGNS (farside.py): a tool command that detached itself outlives the CLI and bars the
 # resume; the bg-run.sh run beside it does not. The tool is a python, whose environment macOS shows.
