@@ -15,7 +15,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import redirect_stderr, redirect_stdout
 from typing import Any
 
@@ -1898,6 +1898,44 @@ class ActivityLine(unittest.TestCase):
                 self.assertTrue(fleet_gate.verdict_line(out, "o/r").endswith("— waiting for other"), out)
                 self.assertIs(base.read_activity(out, C), base.Activity.NONE, out)
 
+    def test_a_snapshots_refusal_says_what_holds_it_on_every_route(self) -> None:
+        """WHAT A SNAPSHOT WAITS FOR: the line the launch gate shows, by the route to it, and the unnamed line
+        an older driver matches whole after it."""
+        going: dict[str, object] = {"status": "in_progress", "conclusion": None}
+        good: dict[str, object] = {"conclusion": "success"}
+        stop: dict[str, object] = {"conclusion": "cancelled"}
+        now = "2027-01-15T07:59:40Z"
+        red: list[dict[str, object]] = [{"conclusion": "failure", "head_sha": A, "id": 2000 - i} for i in range(11)]
+        contradictory = world(C, runs(*red[:10]), **{
+            "repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=100": runs(*red[1:])})
+        moved = world(C, runs({**good, "head_sha": C}), **{
+            "repos/o/r/commits/main": [json.dumps({"sha": C}), json.dumps({"sha": B})]})
+        gone = dict(moved, **{"repos/o/r/commits/main": [json.dumps({"sha": C}), (1, "gh: HTTP 502")]})
+        cases: list[tuple[str, dict[str, Answer], str]] = [
+            ("a run in flight at another commit", world(C, runs({**going, "head_sha": A})), "waiting for ci"),
+            ("the tip's newest run stopped", world(C, runs({**stop, "head_sha": C})), "waiting for ci"),
+            ("the tip's stopped run under another commit's newer one",
+             world(C, runs({**good, "head_sha": B}, {**stop, "head_sha": C})), "waiting for ci"),
+            ("contradictory pages", contradictory, "waiting for ci"),
+            ("a pending source", pushless_world(), "waiting for ci"),
+            ("a first run window", world(C, runs({**good, "head_sha": C, "created_at": now}), **newcomer()), "waiting for other"),
+            ("a proof over a workflow with no run", world(C, runs({**good, "head_sha": A}), **newcomer()), "waiting for other"),
+            ("a proof that fails", world(C, runs({**good, "head_sha": A})), "waiting for ci"),
+            ("the tip moved", moved, f"the tip moved to {B[:8]} while it was read"),
+            ("the tip did not read again", gone, "the tip could not be read again"),
+        ]
+        for name, answers, said in cases:
+            with self.subTest(name):
+                rc, out, err, _ = base_run(answers, ["main", "--snapshot"], gate=gate_stub("pending", "checks still running"))
+                self.assertEqual(rc, 4, out + err)
+                self.assertTrue(out.startswith(f"(snapshot: no admission proof for the tip; {said}"), out)
+                self.assertEqual(fleet_gate.verdict_line(out, "o/r"), f"o/r main: NO VERDICT for the tip {C[:8]} — {said}")
+                self.assertIn(f"\no/r main: NO VERDICT for the tip {C[:8]} — not green, not red (see above)\n", out)
+        with self.subTest("the tip's own run in flight, named on the line it always had"):
+            _, out, _, _ = base_run(world(C, runs({**going, "head_sha": C})), ["main", "--snapshot"])
+            self.assertEqual(fleet_gate.verdict_line(out, "o/r"), f"o/r main: NO VERDICT for the tip {C[:8]} — pending: its own run"
+                             " of ci is still in flight; not green, not red (see above)")
+
     def test_a_tip_no_run_dates_names_the_way_out(self) -> None:
         """ludics#2107: it holds on every read, so its line says what ends it; a run at the tip whose time
         does not read is dated by no push, and says only that."""
@@ -2106,6 +2144,56 @@ class InterimChain(unittest.TestCase):
                 self.assertEqual(rc, expected, out)
                 self.assertEqual(out.splitlines()[1:2] == [tip_line], expected != 4, out)
                 self.assertEqual(out.count(C), 1, out)
+
+    def test_a_push_run_the_chain_read_counts_in_the_round_after_it(self) -> None:
+        """PR #2344's confirm: the chain's branch-wide answer shows a push run of ``weekly``, whose own page is
+        stale and empty, and then the tip's run finishes, so the round after it reads ``lint``'s trailing proof."""
+        def at(sha: str, rid: int, created: str, wid: int = 1, name: str = "ci", **more: object) -> dict[str, object]:
+            return {"conclusion": "success", "head_sha": sha, "id": rid, "created_at": created, "workflow_id": wid,
+                    "name": name, "run_attempt": 1, **more}
+        fly: dict[str, Any] = {"status": "in_progress", "conclusion": None}
+        first = [at(C, 10, "2026-11-10T10:30:00Z", **fly), at(B, 11, "2026-11-10T10:20:00Z", **fly), at(Z, 13, "2026-11-10T10:00:00Z")]
+        lint, weekly = ".github/workflows/lint.yml", ".github/workflows/weekly.yml"
+        for case, seen, expected in (("the control: no answer has a run of it", [], 0),
+                                     ("the chain read one", [at(B, 31, "2026-11-10T10:20:00Z", 3, "weekly")], 4)):
+            with self.subTest(case):
+                answers = self._world(first)
+                answers["repos/o/r/actions/workflows?per_page=100"] = json.dumps({"workflows": [
+                    {"id": 1, "name": "ci", "path": CI_YML}, {"id": 2, "name": "lint", "path": lint},
+                    {"id": 3, "name": "weekly", "path": weekly}]})
+                answers["repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=10"] = [
+                    runs(*first), runs(at(C, 10, "2026-11-10T10:30:00Z"), at(B, 11, "2026-11-10T10:20:00Z"), first[2])]
+                answers["repos/o/r/actions/runs/10"] = json.dumps({"status": "completed", "run_attempt": 1})
+                answers["repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10"] = [
+                    runs(), runs(at(A, 21, "2026-11-10T10:10:00Z", 2, "lint"))]
+                answers["repos/o/r/actions/workflows/3/runs?branch=main&event=push&per_page=10"] = runs()
+                for wid, path, body in ((2, lint, 'on:\n  push:\n    paths: ["lint/**"]\n'), (3, weekly, "on: workflow_dispatch\n")):
+                    answers[f"repos/o/r/actions/workflows/{wid}"] = json.dumps({"path": path})
+                    answers[f"repos/o/r/contents/{path}?ref={C}"] = body
+                answers[f"repos/o/r/compare/{A}...{C}?per_page=250"] = json.dumps({"total_commits": 2, "behind_by": 0, "commits": [
+                    {"sha": B, "parents": [{"sha": A}]}, {"sha": C, "parents": [{"sha": B}]}]})
+                for sha, path in ((B, "src/x.ml"), (C, weekly)):
+                    answers[f"repos/o/r/commits/{sha}?per_page=100"] = json.dumps({"files": [{"filename": path}]})
+                answers[f"repos/o/r/contents/.github/workflows?ref={C}"] = json.dumps(
+                    [{"type": "file", "path": path} for path in (CI_YML, lint, weekly)])
+                answers[self.at(B)] = runs(first[1], *seen)
+                rc, out, err, gh = base_run(answers, ["main", "--snapshot", "--interim"], clock=FakeClock(), gate=gate_by({}))
+                self.assertEqual((rc, gh.asked.count(self.at(B))), (expected, 1), out + err)
+                self.assertEqual("weekly has no push run on main, and an earlier read of its runs had one" in out, expected == 4, out)
+                self.assertEqual("  pushless weekly" in out, expected == 0, out)
+
+    def test_every_reader_of_the_branchs_push_runs_records_them(self) -> None:
+        # ``older_runs`` is asked only of a workflow with a run at the tip, so no report can show its record alone.
+        page = runs({"workflow_id": 7, "head_sha": C, "conclusion": "cancelled"})
+        readers: dict[str, Callable[[base.Base], object]] = {
+            "repos/o/r/actions/workflows/7/runs?branch=main&event=push&per_page=10": lambda b: b.runs_page("7", "main", 10),
+            self.at(C): lambda b: b.runs_at(C, "main"),
+            "repos/o/r/actions/workflows/7/runs?branch=main&event=push&per_page=100": lambda b: b.older_runs("7", "main", C)}
+        for endpoint, read in readers.items():
+            with self.subTest(endpoint):
+                b = base.Base(GhSession(config(), run=Endpoints({endpoint: page}), sleep=lambda _s: None), base.load_knobs(KNOBS), "o/r")
+                self.assertIsNotNone(read(b))
+                self.assertEqual(b.ran, {"7"})
 
     def test_without_interim_nothing_of_the_chain_is_read(self) -> None:
         rc, out, _, gh = base_run(self._world(), ["main", "--wait=120"], clock=FakeClock(), gate=gate_by({}),
@@ -3749,8 +3837,7 @@ class LongRangePathFilterCache(unittest.TestCase):
         for case, page, expected, said in (
             ("a run in flight at the tip", {"status": "in_progress", "conclusion": None}, 4, "pending: its own run of ci is still in flight"),
             ("a red at the tip", {"conclusion": "failure"}, 1, "ci — failure"),
-            ("a stopped run at the tip", {"conclusion": "cancelled"}, 4, "waiting for ci"),
-            ("a run in flight at an older commit", {"status": "in_progress", "conclusion": None, "head_sha": A}, 4, "waiting for ci"),
+            ("a stopped run at the tip", {"conclusion": "cancelled"}, 4, "waiting for Lean\\ proofs, ci"),
         ):
             with self.subTest(case):
                 commits, answers = self._weekly()

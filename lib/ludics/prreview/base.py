@@ -83,21 +83,22 @@ A file the range left alone is not asked about.
 NEVER RUNS ON A PUSH (ludics#2343). A path filter proof is not held for a workflow of which two facts
 hold together: its file at the tip was read whole and declares no ``push`` (``push_trigger``'s
 ``pushless``), and it has no push run on the branch. The text alone is no reason, since a misread would let
-an unjudged push run pass; the run list does not depend on the text. It is a witness only once a first
-run has had its time, so the tip's newest push run, the one clock of how long the tip has stood, must
-be older than the grace. BOUNDARY, fail closed: a tip that no push run dates, a file that did not read, that
-the reader refuses or that is not at the tip, a runs page that did not read, and for a changed file one
-that GitHub's list lacks, all hold. A workflow with push runs keeps its rules, a retired one's
-(ludics-lite#401) included. The rule makes no green: every other workflow is judged or proven as before.
-A push run once read stands for the whole command, whatever a later page leaves out (ludics-lite#550).
+an unjudged push run pass. The run list is a witness only once a first run has had its time: the tip's newest
+push run, the one clock of how long the tip has stood, must be older than the grace. Everything else holds, fail
+closed: an undated tip, a failed read, a file refused or not at the tip, a changed file GitHub's list lacks.
+A workflow with push runs keeps its rules, a retired one's (ludics-lite#401) included, and a push run once
+read counts for the rest of the command (``Base.push_rows``), whatever a later page leaves out (ludics-lite#550).
+BOUNDARY: what counts is a run some answer of this command showed on the branch. One GitHub left out of every
+answer cannot be known here, and the file's text is then the only witness; ``--last-green`` is a separate command.
 A settled report names each such workflow on a ``pushless`` line, which judges nothing.
 
-WHAT A SNAPSHOT WAITS FOR. A snapshot's no verdict names the workflows that hold it in its ``(snapshot: ...)``
-note and on a verdict line of its own, ``<repo> <branch>: NO VERDICT for the tip <sha8> — waiting for ...``,
-which comes first, since the launch gate shows the first verdict line. The unnamed line follows it as it was: a
-``wave drive`` started before THE ACTIVITY LINE matches that one whole. The tip's own runs in flight are named
-there already, so it stands alone then. A snapshot never settles on elapsed grace: its reads' own
-time is no wait for a run.
+WHAT A SNAPSHOT WAITS FOR. A snapshot that ends with no verdict for the tip says what holds it (``_Round.held``) in
+its note and on a verdict line of its own, first because the launch gate shows the first: the exact workflow
+where a proof, a first run window or a pending source gives it, or that the tip moved, else every workflow
+contradictory, in flight or unjudged at the tip. The unnamed line follows as it was, since a ``wave drive``
+started before THE ACTIVITY LINE matches it whole; it names the tip's own runs in flight already, and is then alone.
+BOUNDARY: the name is no part of the verdict; a route that yields none keeps the unnamed line, which still
+refuses. A snapshot never settles on elapsed grace: its reads' own time is no wait for a run.
 
 READING A PROOF AGAIN (ludics#2107). A wait keeps a proof, and a refusal that rests on what GitHub
 answered about commits, for its whole length: neither can change. A proof that excused a changed file by
@@ -766,9 +767,11 @@ class _Round:
     src_waits: bool = False
     src_none: bool = False
     tipfly: list[Want] = field(default_factory=lambda: [])
-    # The workflows that hold the round, shell-quoted (WHAT A SNAPSHOT WAITS FOR).
-    waits: list[str] = field(default_factory=lambda: [])
-    newcomer: str = ""  # the one ``recheck`` held a source's green for
+    # What ``held`` derives from: the exact workflow, shell-quoted, that a proof, a first run window or
+    # ``recheck`` holds the round for; how the tip moved; the workflows contradictory, in flight or unjudged at the tip.
+    exact: str = ""
+    left: str = ""
+    open: list[str] = field(default_factory=lambda: [])
     uncov_nofly: int = 0
     pend_fly: int = 0
     norun_ids: list[Want] = field(default_factory=lambda: [])
@@ -826,8 +829,14 @@ class _Round:
         return ", ".join(name for _, name in self.legs)
 
     @property
-    def waiting(self) -> str:
-        return ", ".join(dict.fromkeys(self.waits))
+    def held(self) -> str:
+        """What holds a round that ended with no verdict for the tip, or "" (WHAT A SNAPSHOT WAITS FOR)."""
+        if not self.exact and self.left:
+            return self.left
+        source = self.pushless if self.src_waits else self.legs
+        names = [name for _, name in source] if self.src_pending else self.open
+        waits = self.exact or ", ".join(dict.fromkeys(shell_quote(name) for name in names))
+        return f"waiting for {waits}" if waits else ""
 
     @property
     def tipfly_names(self) -> str:
@@ -903,7 +912,7 @@ class Base:
         self._repo_gate: Gate | None = None
         self._trigger_cache: dict[str, Trigger] = {}
         self._filter_cache: dict[tuple[str, str, str, Known], FilterResult] = {}
-        # The workflows some page of this command held a push run of on the branch.
+        # The workflows some answer of this command showed a push run of on the branch (``push_rows``).
         self.ran: set[str] = set()
         # The list ``workflow_list`` last read: each workflow's id, its file, whether it is disabled.
         self._listed: list[tuple[str, str, bool]] = []
@@ -994,9 +1003,14 @@ class Base:
         runs = _items(get(docs[0], "workflow_runs"))
         if runs is None:
             return None
-        if runs:
-            self.ran.add(wid)
-        return [_run_row(r) for r in runs]
+        return self.push_rows(runs)
+
+    def push_rows(self, runs: Sequence[Json]) -> list[RunRow]:
+        """Push runs on the branch as rows, their workflows recorded in ``ran``: the one way every reader
+        of them takes an answer in (NEVER RUNS ON A PUSH)."""
+        rows = [_run_row(r) for r in runs]
+        self.ran.update(r.wid for r in rows)
+        return rows
 
     # --- the red report ---
 
@@ -1637,7 +1651,7 @@ class Base:
             items = _items(get(page, "workflow_runs"))
             if items is None:
                 return None
-            rows.extend(_run_row(r) for r in items)
+            rows.extend(self.push_rows(items))
         return rows
 
     # --- the interim's deeper read ---
@@ -1653,6 +1667,7 @@ class Base:
         runs = _items(get(doc, "workflow_runs"))
         if runs is None:
             return None
+        self.push_rows(runs)
         others = [r for r in runs if get(r, "head_sha") != tip]
         # `sort_by(.created_at, .id) | reverse`: a stable ascending sort, then the whole list
         # reversed -- ties come out in the reverse of the feed's order, as jq's do.
@@ -2136,6 +2151,12 @@ class Wait:
     def tip_read(self) -> str:
         return self.b.tip_sha(self.ebranch)
 
+    def tip_stands(self, rnd: _Round, tip: str) -> bool:
+        """Whether the branch is still at ``tip`` as the round is about to settle; where it is not, the round says so."""
+        now = self.tip_read()
+        rnd.left = "" if now == tip else f"the tip moved to {now[:8]} while it was read" if now else "the tip could not be read again"
+        return now == tip
+
     def run(self) -> int:
         b, repo = self.b, self.repo
         knobs = b.knobs
@@ -2222,7 +2243,7 @@ class Wait:
             if wait_for <= 0 and not self.args.snapshot:
                 break
             # Only a red AT THE TIP ends the wait early, and only once the tip is confirmed.
-            if rnd.red_at_tip > 0 and self.tip_read() == tip:
+            if rnd.red_at_tip > 0 and self.tip_stands(rnd, tip):
                 if self.held_over():
                     continue
                 break
@@ -2251,11 +2272,11 @@ class Wait:
                     if age is not None and age < grace:
                         hold = True
                         rnd.held_until(now + grace - age)
-                        rnd.waits = [shell_quote(n) for _, n in rnd.norun_ids]
-                        refusal = (f"{rnd.waiting}: no push run on {branch} yet, and the tip is {age}s old, inside the {grace}s"
+                        rnd.exact = ", ".join(shell_quote(n) for _, n in rnd.norun_ids)
+                        refusal = (f"{rnd.exact}: no push run on {branch} yet, and the tip is {age}s old, inside the {grace}s"
                                    " window a first run may still appear in")
                 pushless = "" if hold else self.never_on_push(rnd, tip)
-                if not hold and self.tip_read() == tip:
+                if not hold and self.tip_stands(rnd, tip):
                     if self.held_over():
                         continue
                     if rnd.norun > 0:
@@ -2271,8 +2292,7 @@ class Wait:
                 window = self.first_run_window(tip, snap_at)
                 proof = self.newcomer(rnd, tip, window) or b.tip_filtered(
                     rnd.unrun, branch, tip, Known(frozenset(rnd.judged), self.ebranch, not window, rnd.pages))
-                refusal = proof.refusal
-                rnd.waits = [proof.waits] if proof.waits else []
+                refusal, rnd.exact = proof.refusal, proof.waits
                 if proof.proven:
                     settle_why = (
                         "(every commit on the first-parent path from the judged commit up to the tip"
@@ -2286,7 +2306,7 @@ class Wait:
                     rnd.held_until(grace_from + grace)
                 pushless = self.never_on_push(rnd, tip) if settle_why else ""
                 # The settle accepts verdicts about an OLDER commit: confirm the tip first.
-                if settle_why and self.tip_read() == tip:
+                if settle_why and self.tip_stands(rnd, tip):
                     if self.held_over():
                         continue
                     if refusal:
@@ -2305,7 +2325,7 @@ class Wait:
                 rnd.held_until(grace_from + grace)
             if not now - started < wait_for:
                 if self.args.snapshot:
-                    detail = (f"; waiting for {rnd.waiting}" if rnd.waits else "") + (f"; {refusal}" if refusal else "")
+                    detail = "".join(f"; {x}" for x in (rnd.held, refusal) if x)
                     waited_note = f"(snapshot: no admission proof for the tip{detail}; not polling)"
                 else:
                     if refusal:
@@ -2371,6 +2391,7 @@ class Wait:
                     # first page holds is missing from it, or reads there at an earlier attempt or
                     # unfinished. Keep the first page's verdicts and settle nothing on this round.
                     rnd.inconsistent.extend(f"{wname}'s {why}" for why in stale)
+                    rnd.open.append(wname)
                 elif deeper is not None:
                     rows = deeper
                 elif not page_judged(rows):
@@ -2452,7 +2473,7 @@ class Wait:
         un-judges it: that lowers what is remembered for the workflow to what this page judges.
         The reasons go in ``rnd.inconsistent``; what was seen is otherwise never lowered."""
         for wid, rows in rnd.by_wid.items():
-            name = rnd.names.get(wid, wid)
+            name, known = rnd.names.get(wid, wid), len(rnd.inconsistent)
             newest = next((r for r in rows if r.status == "completed" and r.conclusion in _JUDGED), None)
             key = _row_key(newest) if newest is not None else None
             seen = self.judged_seen.get(wid)
@@ -2485,6 +2506,8 @@ class Wait:
                     rnd.inconsistent.append(f"{name}'s run {', '.join(lost)} at the tip {tip[:8]}, which"
                                             " an earlier round saw, is not on it")
                 had.update(r.run_id for r in rows if r.head_sha == tip)
+            if len(rnd.inconsistent) > known:
+                rnd.open.append(name)
 
     def keep_pages(self, rnd: _Round, tip: str, why: str) -> None:
         """Keep the raw runs pages of a round that settled on ABSENCE, under the state directory
@@ -2606,7 +2629,8 @@ class Wait:
             can_replace = [] if released else [r for r in unsuperseded if r.status != "completed"]
             if status != "completed" or can_replace:
                 rnd.inflight += 1
-                rnd.waits.append(shell_quote(name))
+            if status != "completed" or can_replace or not (tip and vsha == tip):
+                rnd.open.append(name)
             # The tip's OWN run in flight: what a merge burst leaves on every tip (#308).
             fly = status != "completed" and bool(tip) and sha == tip
             if fly:
@@ -2623,8 +2647,6 @@ class Wait:
                     rnd.unrun.append((f.wfid, name, f.vsha))
             if conclusion_class(concl) == "nogo" and tip and csha == tip and not released:
                 rnd.nogo_at_tip += 1
-                if vsha != tip:
-                    rnd.waits.append(shell_quote(name))
             # The newest JUDGED run carries the verdict; a stopped run over it is context.
             stopped_note = ""
             # #1929: the fold reads a workflow's newest run, so a stop at the tip hides an older run
@@ -2750,7 +2772,6 @@ class Wait:
                 case "pending":
                     rnd.pend += 1
                     rnd.src_pending = rnd.src_waits = True
-                    rnd.waits += [shell_quote(name) for _, name in rnd.pushless]
                     out.append(f"  no verdict  {names} — not yet: {src.why}\n")
                 case "none":
                     rnd.pend += 1
@@ -2765,7 +2786,6 @@ class Wait:
             if why:
                 rnd.pend += 1
                 rnd.src_pending = True
-                rnd.waits += [rnd.newcomer] if rnd.newcomer else [shell_quote(name) for _, name in rnd.legs]
                 out.append(f"  no verdict  {names} — not yet: {legs.why}, but {why}\n")
             elif green := ", ".join(name for wid, name in rnd.legs if wid not in tip_red):
                 unjudged = all(judged_run(raw, wid, tip) is None for wid, _ in rnd.legs if wid not in tip_red)
@@ -2820,7 +2840,7 @@ class Wait:
         grace = b.knobs.absent_grace
         for wid, wname in norun:
             trigger = b.push_trigger(wid, tip)
-            rnd.newcomer = shell_quote(wname)
+            rnd.exact = shell_quote(wname)
             if trigger is None:
                 return (f"whether {wname}, which has no push run on {branch}, runs on push could not"
                         f" be read ({b.err_line()})"), False
@@ -2839,7 +2859,7 @@ class Wait:
                 rnd.held_until(math.ceil(at) + grace)
                 return (f"{wname} may run on push and has no run on {branch} yet, and the tip is"
                         f" {age}s old, inside the {grace}s window its first run may still appear in"), False
-        rnd.newcomer = ""
+        rnd.exact = ""
         # The tip's runs read again, by id: one that finished meanwhile is the tip's verdict.
         for wname, rid in flying:
             status = ""
@@ -3120,8 +3140,8 @@ class Wait:
                 cli.say(f"{repo} {branch}: NO VERDICT for the tip {t8} — pending: its own run of"
                         f" {rnd.tipfly_names} is still in flight; not green, not red (see above)")
             else:
-                if self.args.snapshot and rnd.waits:
-                    cli.say(f"{repo} {branch}: NO VERDICT for the tip {t8} — waiting for {rnd.waiting}")
+                if self.args.snapshot and rnd.held:
+                    cli.say(f"{repo} {branch}: NO VERDICT for the tip {t8} — {rnd.held}")
                 cli.say(f"{repo} {branch}: NO VERDICT for the tip{' ' + t8 if tip else ''} — not green,"
                         " not red (see above)")
             sys.stdout.write(activity + out)
