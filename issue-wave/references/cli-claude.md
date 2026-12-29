@@ -61,7 +61,7 @@ names that binary and its version. `--kind gemini` runs the same tmux probe thro
 standalone `fleet-worker.sh preflight <box> --gemini` also reports the remaining lifetime of
 `~/.gemini/antigravity-cli/antigravity-oauth-token` (`lifetime unknown` when absent or without a
 valid expiry). `--no-cross` skips the preflight's sibling reach probes:
-a wave with no cross-box legs needs none, and each sleeping sibling costs 20 s on every launch
+a wave with no cross-box legs needs none, and sleeping siblings cost 20 s on every launch
 (ludics#539).
 
 `launch` creates `<checkout>-worktrees/<name>` off `origin/master` on the box (`FLEET_BASE_REF`
