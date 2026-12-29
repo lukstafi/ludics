@@ -45,7 +45,8 @@ them in the order given (#2239). A section or suite with no record has a command
 says so. The unit modules are one command, which runs them side by side (#2279) where MODULE_TIMINGS of
 scripts/run-python-tests.py says that this saves UNIT_GAIN seconds. A line that ends in a backslash goes on in the next one. A changed
 ship-pr/scripts/test-pr-review-*.sh also names the shard of the hostile runner that holds it, at
-the cuts of skill-scripts.yml. Each cut list is the one NAME: value line of its workflow.
+the cuts of skill-scripts.yml, as a note: CI runs that shard for each pull request that changes the suite.
+Each cut list is the one NAME: value line of its workflow.
 
 A *.py edit whose two versions parse to the same tree, docstrings and other strings included, and
 start with the same #! line owes less: of its line, only the runs that may read it as text. Those
@@ -76,7 +77,7 @@ the commands of the void ones alone. A run is void when it reads a path that dif
 the head or, where the base moved, between the two merge bases. It reads its own file, what the printed
 command runs before the suite, what INPUTS and SECTION_READS record, and every path whose line in the map selects it. A
 run INPUTS leaves out reads every path, and so does each unit module. A CI-only suite gets no verdict,
-since CI runs it at each head. It cannot tell whether SHA had
+since CI runs it at each head. The hostile runner's shard is CI's too, and gets one. It cannot tell whether SHA had
 a green, of a clean tree. It judges commits and reads the map and the suites from the checkout, so it refuses (exit 2)
 tracked files with uncommitted changes, whatever --head says. Otherwise this reports selection only, never coverage.
 """
@@ -964,8 +965,8 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap,
         if path in units or path == PYRIGHT:
             continue
         if path == HOSTILE_RUNNER:
-            at = shlex.quote(u("|".join(cuts(tree, SKILL_SCRIPTS, "PR_REVIEW_HOSTILE_CUTS"))))
-            result += [f"env PR_REVIEW_HOSTILE_CUTS={at} {path} --shard {shard}" for shard in sorted(args)]
+            # The register, which platforms_of reads, holds suites, and this is a runner of them.
+            result += [f"# CI on ubuntu: {path} --shard {shard}" for shard in sorted(args)]
             continue
         platforms = platforms_of(path)
         if "macos" not in platforms:
