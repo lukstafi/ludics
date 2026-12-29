@@ -149,6 +149,22 @@ brief:
   without the flag. The free-slot wait's read gets what is left of ``--wait`` (the timed read), and
   such a wait checks its deadline before every slot acquisition, so the ask never stretches it; a
   wait without the flag keeps its last flock attempt, as before.
+- THE CHECK BEFORE THE HOLD (#875): one batch is let past THE OWN MEASUREMENT, ``pr-review.sh merge-build
+  --recheck-only``, which a worker owes on a rebased head before its measurement can start. The hold
+  drains the box before it measures, so a check that ran before it disturbs nothing. What is read: the
+  command itself, which must be the one ``merge-build`` composes for that check
+  (``mergebuild.recheck_run``; no flag asks for this, so no caller can pass one by habit), and the
+  measurement's record, a window whose ``hold_opened_at`` is null (``unopened``). Such a window is left
+  out of what the check reads of the registry (``before_own_hold``); everything else holds the check as
+  it holds any batch, another worker's measurement included. The orders: a check that is running when
+  the hold starts is waited for by THE DRAIN; one still waiting when the hold opens is refused as THE OWN
+  MEASUREMENT, exit 5, at the next ask or, when a slot came free first, by the read it makes with the
+  slot in hand (``take_slot``'s ``confirm``). That read settles it: the hold opens only once it has every
+  slot, so none opens between the read and the command. Unread, the check does not start, exit 4. The
+  boundary, fail-closed: a measurement whose record does not say that its hold is unopened (one that is
+  no window, a window opened with no deadline) refuses the check as before. A hold that could not read
+  the registry at its start publishes no opening (THE REQUEST KIND): the check then waits for a slot, all
+  of which that hold has, and never runs beside it.
 - THE TREE LINES (ludics#2028, ``treestate.py``): ``slot --own-checkout <dir>`` also writes the
   commit and the state of that checkout to the batch's log, as its command starts and once it has
   ended, so the log alone shows whether a green ran on a clean tree. They report and never refuse.
@@ -203,7 +219,8 @@ with any of them itself, so the line tells, not the number):
   admits it (leg.py);
 - 4: the anchor's registry is unread (ludics#2105): the anchor did not answer, or it answered and the read
   failed or did not parse. At admission, or at the end of a ``--wait-window`` whose last read failed. A leg
-  makes these reads itself, and only an anchor that did not answer is 4 there;
+  makes these reads itself, and only an anchor that did not answer is 4 there. Also THE CHECK BEFORE THE
+  HOLD's last read, its slot given back;
 - 5: THE OWN MEASUREMENT;
 - 126: ``--bg`` could not start bg-run.sh;
 - 127: the command cannot be run.
@@ -1295,7 +1312,8 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
               owed: Callable[[float], str | None] | None = None,
               measuring: Callable[[], str] | None = None, own_checkout: str = "",
               lane: int | None = None, short: bool = False, leg_read: LegRead | None = None,
-              cpu_on_tokens: bool = False, logged: batchlog.BatchLine | None = None, words: Sequence[str] = ()) -> NoReturn:
+              cpu_on_tokens: bool = False, logged: batchlog.BatchLine | None = None, words: Sequence[str] = (),
+              confirm: Callable[[], tuple[int, Sequence[str]] | None] | None = None) -> NoReturn:
     """Wait up to ``wait`` seconds for a slot (a GPU token unless ``cpu``), then run the command in it;
     from the first pass that finds none free, under a WaitingRecord (``waiting``, when the window
     wait already keeps one). ``owed`` (THE OWN MEASUREMENT) is asked every ``OWN_POLL`` seconds of
@@ -1312,7 +1330,9 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
     hold is (ludics#1745), and is the checkout THE TREE LINES read. ``lane`` is THE SHORT LANE's slot (``lane_slot``, resolved by the caller;
     None: no lane), ``short`` whether this batch declared ``--short``, ``cpu_on_tokens`` whether the
     box is under THE SHARED TOKENS. ``logged`` is THE BATCH LOG's, told when the slot is taken.
-    ``words`` is what this process was called with, for THE RUN'S FACTS."""
+    ``words`` is what this process was called with, for THE RUN'S FACTS.
+    ``confirm`` (THE CHECK BEFORE THE HOLD) is asked once, with the slot in hand: a status and lines
+    it returns give the slot back and refuse the batch."""
     order = slot_order(cap, tokens, cpu, reservation, lane, short, cpu_on_tokens)
     # The lane as this batch's class sees it: an ordinary batch kept out of a slot of its legal order.
     kept_out = lane is not None and not short and lane in slot_order(cap, tokens, cpu, reservation, None, False,
@@ -1391,6 +1411,11 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
             batch = None if logged is None else logged.identity()
             taken = record_holder(descriptor, command, bound, own_checkout=own_checkout or None, short=short,
                                   lane=in_lane, batch=batch)
+            if confirm is not None and (stop := confirm()) is not None:
+                os.close(descriptor)
+                for line in stop[1]:
+                    cli.say(line)
+                raise cli.Exit(stop[0])
             if logged is not None:
                 logged.took(index, taken)
 
@@ -2371,24 +2396,45 @@ def idle_leg_query(cfg: Config, box: str, parent: str) -> int:
     return 0
 
 
-def own_measurement(records: list[dict[str, Any]], box: str, checkout: str) -> str | None:
-    """THE OWN MEASUREMENT: the refusal line when a measurement outstanding on ``box`` is owed by the
-    worker whose standing reservation the registry binds to ``checkout``, else None (the header)."""
+def own_measurements(records: list[dict[str, Any]], box: str, checkout: str) -> list[dict[str, Any]]:
+    """The measurements outstanding on ``box`` that are owed by the worker whose standing reservation the
+    registry binds to ``checkout`` (THE OWN MEASUREMENT); none where the checkout proves no owner."""
     mine = {(field(r, "request", "wave"), field(r, "request", "worker")) for r in records
             if r.get("state") != "concluded" and field(r, "request", "standing") is True
             and field(r, "request", "execution_host") == box  # a checkout is a path on its own host
             and isinstance(r.get("checkout"), str) and same_checkout(r["checkout"], checkout)}
     if len(mine) != 1 or not all(isinstance(part, str) and part for part in next(iter(mine))):
-        return None  # no owner, or two workers at one checkout (as idleleg.legs requires): proves none
-    for record in measurement_records(records, box):
-        owner = (field(record, "request", "wave"), field(record, "request", "worker"))
-        if owner in mine:
-            return (f"{SLOT_PREFIX} REFUSED {box}: OWN MEASUREMENT {jq_text(record.get('request_id'))} is owed by"
-                    f" {one_line(jq_text(owner[1]))} of {one_line(jq_text(owner[0]))}, the worker whose standing"
-                    f" reservation is checkout {one_line(shlex.quote(checkout))}; it concludes only once that worker"
-                    " reports its EXECUTION_RESULT, so this batch would wait for itself: conclude your EXECUTION_RESULT first, then retry; no slot taken"
-                    + facts_of([record]))
-    return None
+        return []  # no owner, or two workers at one checkout (as idleleg.legs requires): proves none
+    return [r for r in measurement_records(records, box)
+            if (field(r, "request", "wave"), field(r, "request", "worker")) in mine]
+
+
+def own_measurement(records: list[dict[str, Any]], box: str, checkout: str) -> str | None:
+    """THE OWN MEASUREMENT: the refusal line when a measurement outstanding on ``box`` is owed by the
+    worker whose standing reservation the registry binds to ``checkout``, else None (the header)."""
+    owned = own_measurements(records, box, checkout)
+    return own_refusal(owned[0], box, checkout) if owned else None
+
+
+def own_refusal(record: dict[str, Any], box: str, checkout: str) -> str:
+    """THE OWN MEASUREMENT's line for ``record``, the measurement of ``checkout``'s worker."""
+    return (f"{SLOT_PREFIX} REFUSED {box}: OWN MEASUREMENT {jq_text(record.get('request_id'))} is owed by"
+            f" {one_line(jq_text(field(record, 'request', 'worker')))} of {one_line(jq_text(field(record, 'request', 'wave')))},"
+            f" the worker whose standing reservation is checkout {one_line(shlex.quote(checkout))}; it concludes only once that worker"
+            " reports its EXECUTION_RESULT, so this batch would wait for itself: conclude your EXECUTION_RESULT first, then retry; no slot taken"
+            + facts_of([record]))
+
+
+def before_own_hold(records: list[dict[str, Any]], box: str, checkout: str,
+                    command: Sequence[str]) -> list[dict[str, Any]]:
+    """THE CHECK BEFORE THE HOLD: ``records`` as this batch reads them, which for ``merge-build
+    --recheck-only`` leaves out the worker's own windows whose hold has not opened."""
+    pending = [r for r in own_measurements(records, box, checkout) if unopened(r)]
+    if not pending:
+        return records
+    from ludics.prreview.mergebuild import recheck_run  # imported only beside such a window
+
+    return [r for r in records if r not in pending] if recheck_run(command) else records
 
 
 class Owed(Exception):
@@ -2565,6 +2611,19 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
     # THE BATCH LOG: its wait counts from here, past this batch's own admission read.
     logged = batchlog.BatchLine(directory, box, command, "cpu" if cpu else "gpu", parsed.request, own)
     batch.append(logged)
+    let_past: list[object] = []  # THE CHECK BEFORE THE HOLD: the ids of the worker's own windows the reads left out
+
+    def seen(read: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        kept = before_own_hold(read, box, own, command) if own else read
+        let_past.extend(r.get("request_id") for r in read if r not in kept)
+        return kept
+
+    records = seen(records)
+    if let_past:
+        errline(f"{SLOT_PREFIX} {box}: your own measurement's hold has not opened, so this merged-tree check may run"
+                " before it; the hold waits for it")
+        measuring = outstanding_measurements(records, box, window_only=False)
+        window = outstanding_measurements(records, box, window_only=True)
     if own and (line := own_measurement(records, box, own)) is not None:
         # THE OWN MEASUREMENT, at admission: refused at once, the window wait or not.
         release_waiter(cfg, waiter)
@@ -2579,6 +2638,7 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
         def owed_or_holding(read: list[dict[str, Any]]) -> list[dict[str, Any]]:
             # THE OWN MEASUREMENT, on every read of the wait: a window of the worker's own that opens
             # meanwhile (or replaces another's) ends the wait.
+            read = seen(read)
             if own and (owed := own_measurement(read, box, own)) is not None:
                 raise Owed(owed)
             return measurement_records(read, box)
@@ -2595,7 +2655,7 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
             waiting.done()
             release_waiter(cfg, waiter)
             return waited
-        records = waited
+        records = seen(waited)
         measuring = outstanding_measurements(records, box, window_only=False)
         window = outstanding_measurements(records, box, window_only=True)
     elif measuring and parsed.window_wait is not None:
@@ -2638,7 +2698,18 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
         # drains the box would keep this batch waiting for itself. The read gets what is left of the
         # wait (the timed read); an unread registry, a late one included, says nothing.
         read = read_registry(cfg, box, timeout=budget, owned=True)
-        return None if isinstance(read, Unread) else own_measurement(read, box, own)
+        return None if isinstance(read, Unread) else own_measurement(seen(read), box, own)
+
+    def hold_opened() -> tuple[int, Sequence[str]] | None:
+        # THE CHECK BEFORE THE HOLD, with the slot in hand: only for a batch let past a window, and of that
+        # window by its id, since the standing record that proved whose it is may have concluded meanwhile.
+        if not let_past:
+            return None
+        read = read_registry(cfg, box, timeout=WINDOW_OPEN_CHECK, owned=True)
+        if isinstance(read, Unread):
+            return read.rc, read.lines
+        opened = [r for r in measurement_records(read, box) if r.get("request_id") in let_past and not unopened(r)]
+        return (OWN_STATUS, (own_refusal(opened[0], box, own),)) if opened else None
 
     def measuring_now() -> str:
         # THE HOLDER'S FACTS at the slot wait's timeout (take_slot's ``measuring``). One bounded
@@ -2657,7 +2728,8 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
               measuring=None if inside else measuring_now, leg_read=leg_read,
               own_checkout=os.path.realpath(own) if own else "",
               lane=lane_slot(cap, tokens, reservation, cpu_on_tokens), short=parsed.short, cpu_on_tokens=cpu_on_tokens,
-              logged=logged, words=[cfg.script, "execution", "slot", *args])
+              logged=logged, words=[cfg.script, "execution", "slot", *args],
+              confirm=hold_opened if own else None)
 
 
 def outstanding_at_timeout(records: list[dict[str, Any]], box: str) -> str:

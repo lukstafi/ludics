@@ -2502,6 +2502,7 @@ prreview/mergebuild.py
     ship-pr/scripts/test-pr-review-status.sh
     lib/ludics/tests/test_prreview_mergebuild.py
     lib/ludics/tests/test_prreview_mergedry.py
+    lib/ludics/tests/test_fleetworker_slot.py
     lib/ludics/tests/test_prreview_buildhistory.py
     lib/ludics/tests/test_prreview_commentonly.py
     lib/ludics/tests/test_prreview_watch.py
