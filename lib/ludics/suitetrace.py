@@ -15,8 +15,8 @@ request changes (THE CHANGED MODULES).
 THE TRACE. HOOK is appended to the clone's ``lib/ludics/__init__.py``, so each interpreter that
 imports the package records from its start, in whatever copy of it a suite makes and under whatever
 environment. It records each function of the package that is called (``sys.monitoring``, at its first
-call), except while a module is being imported, and each module file that package code opens as text
-(registry.py and boardstore.py are sent to a box that way). A module that the commit does not hold is one that
+call), except while a module is being imported, each module that is imported, and each module file that package
+code opens as text (registry.py and boardstore.py are sent to a box that way). A module that the commit does not hold is one that
 a suite wrote into its copy, and is left out. A trace of file opens alone cannot serve:
 every fleet verb imports nearly all of fleetworker/, so it would send every such module to every job
 that runs a verb.
@@ -24,7 +24,8 @@ that runs a verb.
 THE FILES. A run also records which tracked files of its clone were read, by their access times: each is
 set back before the run, and a read moves it. That costs the suite nothing, where a system-call trace
 slows it several times over. It shows reads through a link and by any program, a copy of the file among
-them, and a file the run replaced or removed counts as read. Not seen: a read of the commit rather
+them, and a file the run replaced or removed counts as read. So does each module that the hook records, in a copy
+that git made too. Not seen: any other read of the commit rather
 than the file (``git show``, ``git clone``), and of a file that git ignores or a suite makes. The modified time
 is set back with it, so git's own index stays fresh and its ``status`` reads no file. Refused (exit 2): a
 file system that keeps no access times, or where ``cp`` or Python's copy shares the blocks and reads nothing.
@@ -65,9 +66,17 @@ of them reach cli.py: a break there shows in many of them, and CI runs all of th
 With a unit module that was not traced to a pass, how many reach a name is unknown, and a NOT REPORTED line
 stands for them all.
 
-THE READS. ``owed --carry`` lets a green stand by ``owed.INPUTS`` and ``owed.SECTION_READS``. A NOT AN INPUT
-line names each file a run read that would not void its green: the table has no entry for it, and no line of
-the map sends the file to the run. It changes no exit status either.
+THE READS. ``owed --carry`` lets a green stand by ``owed.INPUTS``, ``owed.LOADS`` and ``owed.SECTION_READS``. A NOT AN
+INPUT line names each file a run read that would not void its green: the tables have no entry for it, and no line
+of the map sends the file to the run. It makes the exit status 1, since a green was carried wrongly or would be.
+What the trace does not show, and how ``owed`` stays wide there:
+- a read of the commit that loads no module: no suite of LOADS makes one of its own checkout, and LOADS narrows
+  modules alone. A file that git ignores or a suite makes is in no diff;
+- a branch that the traced run did not take, as under macOS, Bash 3.2 or in the checkout at ~/ludics: LOADS
+  follows every import statement, run or not, but in the functions of ``owed.DEFERRED``. A verb or a program that a
+  suite starts, or a module that it ships, only on such a host has to be named there by its reader;
+- a module loaded by a name that is computed: a red line here, when the traced run loads it;
+- a change since the last weekly run: an import is followed at once, and a new verb voids its own suite's green.
 
 ONE SUITE. SUITE is the path of a suite and nothing else, and stands for each of its sections. A section's name is
 refused like any other argument (exit 2): it can be spelled in two ways, and two sections can share one. ``judge OUT --only SUITE``
@@ -86,8 +95,8 @@ pull request with one runs both, so one that breaks its own module's trace is re
 there, and left to the weekly run: a trace that a change to anything else breaks (a harness, the code under test),
 a LEFT OUT line that depends on how many unit modules reach a name, and a fault under another Python than that job's.
 
-THE VERDICT. ``judge`` exits 0 only when every suite was traced, each ended 0, and no line misses a
-job; 1 when a line does; 2 when a trace is missing, unreadable, of a suite that failed, or of a commit
+THE VERDICT. ``judge`` exits 0 only when every suite was traced, each ended 0, no line misses a
+job and no run read a file that is no input; 1 when a line or a run does; 2 when a trace is missing, unreadable, of a suite that failed, or of a commit
 whose files outside Markdown are not this checkout's, since what a suite would have run is unknown. ``run`` exits 1 when a suite failed. Before each suite it runs PROBE in the
 clone and refuses (exit 2) when that leaves no record, so a hook that stopped recording is never read
 as a suite that runs nothing. A suite that runs nothing for another reason must fail too, so each gets
@@ -134,6 +143,7 @@ FEW = re.compile(r"A unit module is listed for what at most ([1-9][0-9]*) unit m
 UNIT_MODULES = "the unit modules"
 OLD = 1_000_000_000  # the time each file of a clone is set back to; any past time does
 TEXT = "(text)"  # the name recorded for a module file opened as text
+IMPORT = "(import)"  # and for a module that is loaded, which counts as a read alone
 PROBE = ("-m", "ludics.cijobs", "--paths", "README.md")
 PROBED = "cijobs.py"
 # Like the file it is appended to, it loads under Python 3.9, and test_bytecode.py takes any `|` there for a type's.
@@ -169,7 +179,9 @@ def _suite_trace(hits: str) -> None:
     def start(code, _offset):
         if not code.co_filename.startswith(here):
             return monitoring.DISABLE
-        return None if importing(sys._getframe(1)) else note(code.co_filename, code.co_qualname)
+        if not importing(sys._getframe(1)):
+            return note(code.co_filename, code.co_qualname)
+        return note(code.co_filename, "(import)") if code.co_name == "<module>" else None
 
     def audit(event, args):
         if event == "open" and isinstance(args[0], str) and args[0].endswith(".py"):
@@ -513,6 +525,7 @@ def read_trace(item: Item, out: Path, modules: set[str]) -> Trace | str:
     if not all(isinstance(name, str) for name in files):
         return "its trace of the files is no list of names"
     called: dict[str, set[str]] = {}
+    read = {*(lat(cast(str, name)) for name in files), *(f"{sm.PACKAGE}/{lat(module)}" for module in reached)}
     for module, functions in reached.items():
         if module.startswith("tests/") or module.endswith("__init__.py"):
             continue
@@ -521,8 +534,9 @@ def read_trace(item: Item, out: Path, modules: set[str]) -> Trace | str:
         if not isinstance(functions, list) or not all(isinstance(one, str) for one in cast(list[object], functions)):
             return f"its trace of {shell_quote(module)} is no list of names"
         # A nested function, a lambda or a comprehension is its outermost function's.
-        called[module] = {function.split(".<locals>")[0] for function in cast(list[str], functions)}
-    return Trace(item, commit, rc, called, [lat(cast(str, name)) for name in files])
+        if names := {function.split(".<locals>")[0] for function in cast(list[str], functions)} - {IMPORT}:
+            called[module] = names
+    return Trace(item, commit, rc, called, sorted(read))
 
 
 @dataclass
@@ -620,10 +634,10 @@ def not_inputs(traces: list[Trace], tree: Tree, mapping: sm.SuiteMap) -> dict[st
     found: dict[str, set[str]] = defaultdict(set)
     # A unit module, and a suite without an entry, is taken to read every path.
     unlisted = [(one.item, path) for one in traces if not one.item.unit for path in one.files
-                if not owed.reads(one.item.suite, one.item.section, path)]
+                if not owed.reads(one.item.suite, one.item.section, path, tree)]
     selected = {path: owed.select(owed.Change(path), [], tree, mapping)[0] for path in sorted({path for _, path in unlisted})}
     for item, path in unlisted:
-        if not owed.voids(item.suite, item.section, path, selected[path]):
+        if not owed.voids(item.suite, item.section, path, selected[path], tree):
             found[path].add(item.shown)
     return found
 
@@ -681,7 +695,7 @@ def judge(out: Path, tree: Tree, select: tuple[str, str] | None = None) -> int:
     cli.say(f"{len(unlisted)} files read that owed.INPUTS gives no entry")
     cli.say(f"{sum(len(gap.titles) for gap in left.values())} runs left out by {len(left)} lines of the suite map")
     cli.say(f"{len(missed)} missing jobs in the suite map, {len(traces)} of {len(read)} runs traced")
-    return 1 if missed else 2 if unknown else 0
+    return 1 if missed or unlisted else 2 if unknown else 0
 
 
 def run(args: list[str]) -> int:

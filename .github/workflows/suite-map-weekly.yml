@@ -4,10 +4,10 @@ name: suite map
 # skill-scripts.yml a pull request skips, and nothing in a pull request can show that a line is too
 # short: the suite it leaves out is the one that did not run. So once a week every suite of the
 # skippable jobs runs on a copy of main that records which functions it calls, and `judge` names each
-# line that misses a job (ludics#2036). It also names each run a line leaves out, each unit module among
-# them, and each file a suite read that `owed --carry` does not know of (ludics#2182).
+# line that misses a job (ludics#2036), and each file a suite read that `owed --carry` does not know of
+# (ludics#2182, #2332). It also names each run a line leaves out, each unit module among them.
 # lib/ludics/suitetrace.py's header has the method, what it does not see, and the verdict: green only
-# when every suite was traced to a pass and no line misses a job.
+# when every suite was traced to a pass, no line misses a job and no such file was read.
 #
 # It also runs on a pull request that changes the tracer or this file, whose only full test it is.
 # A pull request that changes a unit module traces that module alone, in the `python` job of
@@ -90,7 +90,7 @@ jobs:
           cat "$RUNNER_TEMP/report"
           delim="SUITE_MAP_$(openssl rand -hex 16)"
           {
-            printf 'gaps=%s\n' "$(grep -cE '^(LEFT OUT|NOT AN INPUT) ' "$RUNNER_TEMP/report")"
+            printf 'gaps=%s\n' "$(grep -cE '^LEFT OUT ' "$RUNNER_TEMP/report")"
             printf 'report<<%s\n' "$delim"
             head -c 20000 "$RUNNER_TEMP/report"
             printf '\n%s\n' "$delim"
@@ -117,11 +117,11 @@ jobs:
           if [ "$RESULT" = success ]; then
             title="suite map: the weekly trace names gaps"
             still="More gaps, or the same ones,"
-            what="The scheduled \`suite-map-weekly.yml\` run is green at $GITHUB_SHA and names gaps. For a LEFT OUT line, add the run to that line of the map in \`lib/ludics/README.md\`. For a NOT AN INPUT line, add the file to the suite's entry of \`INPUTS\` or \`SECTION_READS\` in \`lib/ludics/owed.py\`. \`lib/ludics/suitetrace.py\` says what each line means."
+            what="The scheduled \`suite-map-weekly.yml\` run is green at $GITHUB_SHA and names gaps. For a LEFT OUT line, add the run to that line of the map in \`lib/ludics/README.md\`. \`lib/ludics/suitetrace.py\` says what each line means."
           else
             title="suite map: the weekly trace is red"
             still="Still red"
-            what="The scheduled \`suite-map-weekly.yml\` run is red at $GITHUB_SHA. For a line that misses a job, add a suite of that job to it in \`lib/ludics/README.md\`; \`lib/ludics/suitetrace.py\` says how to repeat the trace."
+            what="The scheduled \`suite-map-weekly.yml\` run is red at $GITHUB_SHA. For a line that misses a job, add a suite of that job to it in \`lib/ludics/README.md\`. For a NOT AN INPUT line, add what the suite reads to its entry of \`LOADS\`, \`INPUTS\` or \`SECTION_READS\` in \`lib/ludics/owed.py\`; \`lib/ludics/suitetrace.py\` says how to repeat the trace."
           fi
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           report=${REPORT:-The judge printed nothing, so no line was judged.}

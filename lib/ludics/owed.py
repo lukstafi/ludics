@@ -18,7 +18,9 @@ including both sides of renames. With --head left out, one line says that tracke
 files have uncommitted changes, staged or not, which are not read. --paths takes literal checkout-relative names.
 Narrow only regular-file edits with both blobs. Python parts are unique, whole
 top-level AST statement lines, including decorators. The remaining bytes and
-part order must agree. For run_verb, also take the modules in changed match
+part order must agree, but for a part of the new version alone: it owes its own
+line, and the comment lines right above it and the blank lines around both are not compared. A module's docstring
+that names it is no part, and takes the whole line. For run_verb, also take the modules in changed match
 arms' direct module.function(...) calls, even on a whole-module edit. An arm's
 pattern is one value or an or-pattern of values only.
 In fleetworker/config.py the parts Config and load_config narrow only together: one new bare `name: str`, its
@@ -76,7 +78,9 @@ versions were compared: cases there hold live files to who names which. What oth
 the commands of the void ones alone. A run is void when it reads a path that differs between SHA and
 the head or, where the base moved, between the two merge bases. It reads its own file, what the printed
 command runs before the suite, what INPUTS and SECTION_READS record, and every path whose line in the map selects it. A
-run INPUTS leaves out reads every path, and so does each unit module. A CI-only suite gets no verdict,
+suite of LOADS reads, of the package's modules, only those that its entry names and what they import, directly or
+through others, by the head's files. It reads every module when one of these cannot be read or parsed, or --head is not the
+checked-out commit, and always a removed one. A run INPUTS leaves out reads every path, and so does each unit module. A CI-only suite gets no verdict,
 since CI runs it at each head. The hostile runner's shard is CI's too, and gets one. It cannot tell whether SHA had
 a green, of a clean tree. It judges commits and reads the map and the suites from the checkout, so it refuses (exit 2)
 tracked files with uncommitted changes, whatever --head says. Otherwise this reports selection only, never coverage.
@@ -197,7 +201,7 @@ MAC_RUNNERS = (BASH32, "scripts/run-suites.sh", "scripts/py", "scripts/run-pytho
 # What a run reads, as fnmatch patterns whose `*` crosses a `/`; the last that matches a path decides,
 # and `!` leaves it out. An entry that leaves out part of the package is for a suite that copies the
 # rest: a module it comes to need fails there as missing. A suite that runs the checkout's own copy
-# reads all of the package's code. A suite with no entry reads everything.
+# reads all of the package's code, unless LOADS says less. A suite with no entry reads everything.
 CODE = ("lib/ludics/*", "!lib/ludics/tests/*", "!lib/ludics/README.md")
 TOP = ("scripts/py", "lib/ludics/*.py", "!lib/ludics/*/*")
 INPUTS: dict[str, tuple[str, ...]] = {
@@ -227,6 +231,33 @@ SECTION_READS: dict[str, tuple[str, ...]] = {
     "prs (": ("lib/ludics/prreview/mergebuild.py",),
     "section call listing": ("scripts/check-silent-setup.sh",),
     "section leftover check": ("scripts/check-silent-setup.sh",),
+}
+# Of the package, a suite here reads only what these modules of prreview/ load, one with a `/` being a path in the
+# package, and MAIN beside them. ludics.suitetrace showed them (#2332): the verbs that the suite runs and what else it starts,
+# imports or ships, but for those that another one loads. Its weekly run is red on a file that a suite reads past them.
+MAIN = "prreview/__main__.py"
+LOADS: dict[str, tuple[str, ...]] = {"ship-pr/scripts/test-pr-review-" + name + ".sh": roots for name, roots in {
+    "api-contract": ("images", "state", "threads"),
+    "base-drift": ("merge",),
+    "base-lib": (),
+    "base-pushless": ("base",),
+    "base-red": ("base",),
+    "base-settle": ("base",),
+    "base-verdict": ("base",),
+    "budget": ("base", "merge", "retry", "watch"),
+    "checks-absent": ("merge",),
+    "merge": ("merge", "mergedry", "fleetworker/mergelease", "fleetworker/registry"),
+    "reply": ("body", "comment", "resolve"),
+    "retry": ("body", "merge", "resolve", "retry", "status", "watch"),
+    "rounds": ("status",),
+    "status": ("resolve", "status", "watch"),
+    "watch": ("status", "watch"),
+}.items()}
+# Every import statement of a loaded module is followed, one inside a function too, but in these functions.
+DEFERRED = {
+    MAIN: "_run",  # an arm for each verb, and LOADS names those a suite runs
+    "prreview/mergebuild.py": "_build_in_scratch",  # for a merge build, which the merge suite alone makes and names mergedry.py for
+    "fleetworker/graces.py": "project",  # for a slot or a leg, which none of those suites starts
 }
 SHELL = (".sh", "/py")
 # The suites whose every use of a shell file runs or copies it, their modules' uses included, by a reading
@@ -284,35 +315,50 @@ def changes(args: list[str]) -> list[Change]:
 
 # Comparing the text outside named spans on BOTH sides catches deletions, and
 # never has to guess which side of a boundary owns a zero-length diff hunk.
-type Spans = dict[str, tuple[int, int]]
+type Spans = dict[str, tuple[int, int]]  # None in its place says that a version cannot be read as parts
 
 
-def outside(old: str, new: str, before: Spans, after: Spans) -> str:
-    """Where the versions first differ outside the spans; empty when only spans differ."""
-    if list(before) != list(after):
+def outside(old: str, new: str, before: Spans | None, after: Spans | None) -> str:
+    """Where the versions first differ outside the spans; empty when only spans differ. A span of the new version
+    alone is passed over with the blank lines around it, but where the old one has none, which may be unread."""
+    unread = [spans is None for spans in (before, after)]
+    before, after = before or {}, after or {}
+    if unread[0] != unread[1] or [*before] != [name for name in after if name in before]:
         return "its two versions do not read as the same parts in the same order"
     i = j = 0
-    for (a, b), (c, d) in zip([*before.values(), (len(old), len(old))],
-                              [*after.values(), (len(new), len(new))], strict=True):
-        if old[i:a] != new[j:c]:
+    common = iter([*before.values(), (len(old), len(old))])
+    a, b = next(common)
+    passed = False
+    for name, (c, d) in [*after.items(), ("", (len(new), len(new)))]:
+        if passed:
+            i, j = (stop - len(text[at:stop].lstrip("\n")) for text, at, stop in ((old, i, a), (new, j, c)))
+        fresh = bool(name) and name not in before
+        want = new[j:c]
+        if fresh:
+            want = want.rstrip("\n") and want.rstrip("\n") + "\n"
+        stop = min(a, i + len(want)) if fresh else a
+        if old[i:stop] != want:
             same = len(os.path.commonprefix([old[i:a], new[j:c]]))
             was, now = (text.count("\n", 0, start + same) + 1 for text, start in ((old, i), (new, j)))
             return f"the versions first differ outside its parts at old line {was}, new line {now}"
-        i, j = b, d
+        i, j, passed = stop if fresh else b, d, fresh
+        if not fresh:
+            a, b = next(common, (len(old), len(old)))
     return ""
 
 
-def confined(old: str, new: str, before: Spans, after: Spans) -> list[str]:
-    if outside(old, new, before, after):
+def confined(old: str, new: str, before: Spans | None, after: Spans | None) -> list[str]:
+    if outside(old, new, before, after) or before is None or after is None:
         return []
-    return [name for name, (a, b) in before.items() if old[a:b] != new[slice(*after[name])]]
+    return [name for name, (c, d) in after.items() if name not in before or old[slice(*before[name])] != new[c:d]]
 
 
-def parts(source: str, module: str, mapping: sm.SuiteMap) -> Spans:
+def parts(source: str, module: str, mapping: sm.SuiteMap, known: Collection[str] | None = None) -> Spans | None:
+    """The module's parts. One that is not among the known ones, if given, takes in the comment lines right above it."""
     try:
         body = ast.parse(source.encode("latin1")).body
     except (SyntaxError, ValueError):
-        return {}
+        return None
     offsets = [0] + [i + 1 for i, c in enumerate(source) if c == "\n"] + [len(source)]
     spans: Spans = {}
     last = 0
@@ -321,14 +367,23 @@ def parts(source: str, module: str, mapping: sm.SuiteMap) -> Spans:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.decorator_list:
             first = node.decorator_list[0].lineno
         if first <= last or node.end_lineno is None or node.end_lineno >= len(offsets):
-            return {}  # statements sharing a line cannot be separated by line
-        last = node.end_lineno
+            return None  # statements sharing a line cannot be separated by line
+        above, last = last, node.end_lineno
         keys = {module + ":" + name for name in sm.bindings(node)} & mapping.keys()
         if len(keys) > 1 or keys & spans.keys():
-            return {}
+            return None
         for key in keys:
+            while known is not None and key not in known and first - 1 > above and source.startswith("#", offsets[first - 2]):
+                first -= 1
             spans[key] = offsets[first - 1], offsets[last]
     return spans
+
+
+def versions(change: Change, module: str, mapping: sm.SuiteMap) -> tuple[str, str, Spans | None, Spans | None]:
+    """The module's two versions, each with its parts."""
+    old, new = change.sources()
+    before = parts(old, module, mapping)
+    return old, new, before, parts(new, module, mapping, before)
 
 
 def arms(source: str) -> set[tuple[str, frozenset[str]]]:
@@ -440,10 +495,11 @@ def config_keys(old: str, new: str, diff: list[Change], mapping: sm.SuiteMap) ->
 def module_keys(change: Change, module: str, mapping: sm.SuiteMap, diff: list[Change] | None = None) -> list[str]:
     if not change.blobs or not any(k.startswith(module + ":") for k in mapping):
         return [module]
-    old, new = change.sources()
-    keys = confined(old, new, parts(old, module, mapping), parts(new, module, mapping)) or [module]
+    old, new, before, after = versions(change, module, mapping)
+    fresh = [key for key in after or {} if before is not None and key not in before]
+    keys = confined(old, new, before, after) or [module, *fresh]
     if module == CONFIG and {module, *CONFIG_PARTS} & {*keys}:
-        return config_keys(old, new, diff or [], mapping)
+        return [*config_keys(old, new, diff or [], mapping), *fresh]
     if module == DISPATCH.split(":")[0]:
         called = {name for _, modules in arms(old) ^ arms(new) for name in modules}
         keys.extend(sorted(called & mapping.keys()))
@@ -454,22 +510,21 @@ def why_whole(change: Change, module: str, mapping: sm.SuiteMap) -> str:
     """What forced the whole line of a module that has parts."""
     if not change.blobs:
         return UNCOMPARED
-    old, new = change.sources()
-    return (outside(old, new, parts(old, module, mapping), parts(new, module, mapping))
+    return (outside(*versions(change, module, mapping))
             or "Config or load_config changed, not in the one form that narrows")
 
 
-def sections(source: str) -> Spans:
+def sections(source: str) -> Spans | None:
     names = sm.section_names(source)
     headers = list(SECTION.finditer(source))
     if not isinstance(names, list) or [m[1] for m in headers] != names or len(set(names)) != len(names):
-        return {}
+        return None
     spans: Spans = {}
     for i, header in enumerate(headers):
         start = header.end()
         limit = headers[i + 1].start() if i + 1 < len(headers) else len(source)
         if source[start:start + 1] != "\n":
-            return {}
+            return None
         # A section itself can contain functions, brace groups and here-docs.
         # Parse the body as an if branch, without executing it. A previous
         # "} # comment" closing the section would be an unmatched brace here,
@@ -483,7 +538,7 @@ def sections(source: str) -> Spans:
                 break
             end = source.find("\n}\n", end + 2, limit)
         else:
-            return {}
+            return None
     return spans
 
 
@@ -655,13 +710,14 @@ def rereading(tree: Tree, library: str) -> list[str]:
 
 
 @functools.cache
-def imported(text: str) -> frozenset[str]:
-    """Every dotted name an import statement of this unit module names."""
-    nodes = list(ast.walk(ast.parse(text.encode("latin1"))))
+def imported(text: str, package: tuple[str, ...] = ("ludics", "tests"), but: str = "") -> frozenset[str]:
+    """Every dotted name an import statement of this module of the package names, outside the one function."""
+    nodes = [node for own in ast.parse(text.encode("latin1")).body
+             if not (but and isinstance(own, ast.FunctionDef) and own.name == but) for node in ast.walk(own)]
     found = {alias.name for node in nodes if isinstance(node, ast.Import) for alias in node.names}
     for node in nodes:
         if isinstance(node, ast.ImportFrom):
-            above = ["ludics", "tests"][:max(0, 3 - node.level)] if node.level else []
+            above = package[:max(0, len(package) + 1 - node.level)] if node.level else ()
             origin = ".".join([*above, *([node.module] if node.module else [])])
             found |= {origin, *(f"{origin}.{alias.name}" for alias in node.names)}
     return frozenset(found)
@@ -691,6 +747,34 @@ def importers(tree: Tree, module: str) -> list[str]:
     return found
 
 
+@functools.cache
+def loaded(checkout: str, roots: tuple[str, ...]) -> set[str] | None:
+    """The files of the package that loading these modules reads (LOADS), or None where one cannot be read. An
+    earlier commit's are not missed: the first file on the way to one that changed since is among these. Read once
+    for each checkout, by its absolute path."""
+    tree = Tree(checkout)
+    found: set[str] = set()
+    todo = [dotted(root) for root in roots]
+    while todo:
+        words = todo.pop().split(".")[1:]
+        for i in range(len(words) + 1):
+            stem = "/".join(words[:i])
+            for module in (f"{stem}/__init__.py".lstrip("/"), stem + ".py"):
+                path = f"{sm.PACKAGE}/{module}"
+                if path in found or not tree.is_file(path):
+                    continue
+                found.add(path)
+                package = "ludics", *module.split("/")[:-1]
+                if (text := tree.read(path)) is None:
+                    return None
+                try:
+                    named = imported(text, package, DEFERRED.get(module, ""))
+                except (SyntaxError, ValueError):
+                    return None
+                todo += [name for name in named if name.split(".")[0] == "ludics"]
+    return found
+
+
 def cuts(tree: Tree, workflow: str, name: str) -> list[str]:
     return cut_list(tree.read(workflow) or "", workflow, name)
 
@@ -710,9 +794,15 @@ def matches(path: str, patterns: tuple[str, ...]) -> bool:
     return found
 
 
-def reads(suite: str, section: str, path: str) -> bool:
+def reads(suite: str, section: str, path: str, code: Tree | None = None) -> bool:
+    """Whether the run reads the path. LOADS counts only with the checkout of the code that is judged."""
     if path == suite or (path in MAC_RUNNERS and suite not in (PYRIGHT, HOSTILE_RUNNER)):
         return True
+    # A removed file is in no import that is left, though the suite may have read it.
+    if code and suite in LOADS and path.startswith(sm.PACKAGE + "/") and path.endswith(".py") and code.is_file(path):
+        files = loaded(os.path.abspath(code.root), (MAIN, *(name + ".py" if "/" in name else f"prreview/{name}.py" for name in LOADS[suite])))
+        if files is not None:
+            return path in files
     patterns = INPUTS.get(suite) or next((INPUTS[key] for key in INPUTS if fnmatchcase(suite, key)), ("*",))
     return matches(path, patterns) or any(part in section and matches(path, extra) for part, extra in SECTION_READS.items())
 
@@ -875,19 +965,20 @@ def select(change: Change, diff: list[Change], tree: Tree, mapping: sm.SuiteMap)
     return runs, notes
 
 
-def voids(suite: str, section: str, path: str, selected: Runs) -> bool:
+def voids(suite: str, section: str, path: str, selected: Runs, code: Tree | None) -> bool:
     """Whether a change to the path voids the run's green, given what the map selects for the path."""
     args = selected.get(suite)
-    return args is not None and (not args or any(arg in section for arg in args)) or reads(suite, section, path)
+    return args is not None and (not args or any(arg in section for arg in args)) or reads(suite, section, path, code)
 
 
-def carry(runs: Runs, sha: str, changed: list[str], tree: Tree, mapping: sm.SuiteMap) -> tuple[Runs, list[str]]:
-    """The runs whose green at sha is void, and a note on each owed run."""
+def carry(runs: Runs, sha: str, changed: list[str], tree: Tree, mapping: sm.SuiteMap,
+          code: Tree | None) -> tuple[Runs, list[str]]:
+    """The runs whose green at sha is void, and a note on each owed run. The code is the tree where it holds the head."""
     by_map = {path: select(Change(path), [], tree, mapping)[0] for path in changed}
 
     def why(suite: str, section: str) -> str:
         for path in changed:
-            if voids(suite, section, path, by_map[path]):
+            if voids(suite, section, path, by_map[path], code):
                 return path
         return ""
 
@@ -944,11 +1035,13 @@ def packaged(diff: list[Change]) -> bool:
 
 
 def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap,
-             since: tuple[str, list[str]] | None = None) -> list[str]:
-    """The notes and commands for the diff; ``since`` is --carry's commit and the paths changed after it."""
+             since: tuple[str, list[str], Tree | None] | None = None) -> list[str]:
+    """The notes and commands for the diff; ``since`` is --carry's commit, the paths changed after it, and the
+    checkout where it is the head's."""
     runs, result, _ = owe(diff, tree, mapping)
     if since:
-        runs, notes = carry(runs, *since, tree, mapping)
+        sha, changed, code = since
+        runs, notes = carry(runs, sha, changed, tree, mapping, code)
         result += notes
     if any(change.path.startswith(sm.PACKAGE + "/prreview/") for change in diff) and (since is None or since[1]):
         result = [*OPTIONS, *result]
@@ -995,10 +1088,10 @@ def changed_since(args: list[str], sha: str) -> list[str]:
 
 def run(args: list[str]) -> int:
     since = None
+    tree = Tree(os.getcwd())
     if len(args) >= 4 and args[0] == "--base" and args[-2] == "--carry":
         args, sha = args[:-2], commit(args[-1])
-        since = sha[:12], changed_since(args, sha)
-    tree = Tree(os.getcwd())
+        since = sha[:12], changed_since(args, sha), tree if endpoints(args)[1] == commit("HEAD") else None
     diff = changes(args)
     mapping = sm.read_suite_map(Report(actions=False), tree)
     if mapping is None:
