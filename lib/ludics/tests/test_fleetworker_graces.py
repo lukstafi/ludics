@@ -215,7 +215,7 @@ class LegGrace(unittest.TestCase):
                 with self.subTest(value=value), mock.patch.object(leg, "stream", streamed), \
                         contextlib.redirect_stdout(io.StringIO()), mock.patch.object(leg, "put_file", return_value=Done(0, "")):
                     leg.run_leg(cfg, "it", record, [], ["t"], "far", "/h/co", "/h/wt", "origin", "main", "", "300")
-                    self.assertIn(f"grace_given={given} grace_default=10\n", streamed.call_args.args[1])
+                    self.assertIn(f"grace_given={given}\n", streamed.call_args.args[1])
                     told = streamed.call_args.kwargs
                     self.assertEqual(told["stop_wait"](), before)
                     told["settled"]("40")

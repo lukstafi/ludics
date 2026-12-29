@@ -1569,7 +1569,7 @@ while True:
 # name; the --worktree as the caller gave it), the queue poll, retry eligibility, the wrapper's word count and words
 # (fleet-worker.sh's own verb and flags, ending before its `--`), each run's nested-slot flags'
 # count and words, then the runner's argv.
-LEG = execution.WHOLE_STATUS + NOT_HOME + PIN + SWEEP + WORKTREE_ADD + WORKTREE + FLOOR + BASE + GATE + f"short_bound={SHORT_BOUND}\n" + r"""co=$(expand_tilde "$1") wt=$(expand_tilde "$2") remote="$3" rev="$4" want="$5" pname="$6" request="$7" fetch_timeout="$8" token="$9" fname="${10}" no_config="${11}" min_free="${12}" base="${13}" lock_wait="${14}" rkind="${15}" host="${16}" wgiven="${17}" poll="${18}" can_yield="${19}" nwrap="${20}"
+LEG = execution.WHOLE_STATUS + NOT_HOME + PIN + SWEEP + WORKTREE_ADD + WORKTREE + FLOOR + BASE + GATE + f"short_bound={SHORT_BOUND} grace_default={graces.DEFAULT_RUNNER}\n" + r"""co=$(expand_tilde "$1") wt=$(expand_tilde "$2") remote="$3" rev="$4" want="$5" pname="$6" request="$7" fetch_timeout="$8" token="$9" fname="${10}" no_config="${11}" min_free="${12}" base="${13}" lock_wait="${14}" rkind="${15}" host="${16}" wgiven="${17}" poll="${18}" can_yield="${19}" nwrap="${20}"
 # THE STOP's pid line came first, in the stub (``ack_stub``): this body is sent only once it was read.
 # No trailing `/`: `[ -L "$wt/" ]` follows the link and reads the directory behind it.
 wt=${wt%"${wt##*[!/]}"}; wt=${wt:-/}
@@ -1754,7 +1754,7 @@ if [ "$prc" -eq 0 ]; then
 fi
 # THE GRACES (graces.py, THE PROJECT'S LINE): with no figure from the caller, this commit's, said to the leg before
 # any wrapper starts, and handed to each of them.
-if [ -z "$grace_given" ]; then
+if [ -z "${grace_given:-}" ]; then
   FLEET_FORWARD+=("FLEET_RUNNER_GRACE=${pin_grace:-$grace_default}")
   printf 'execution-leg %s: grace: %s\n' "$token" "${pin_grace:-$grace_default}"
 fi
@@ -2760,7 +2760,7 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
     attempt = secrets.token_hex(8) if kind == "measurement" and record.get("window") is True else ""
     report = f"FLEET_FORWARD+=({shlex.quote(f'FLEET_WINDOW_LEG={request} {attempt}')})\n" if attempt else ""
     graced = {graces.ENV: cfg.env.get(graces.ENV, "")}  # THE GRACES' input, the far side's figure once it reports one
-    given = f"grace_given={shlex.quote(graced[graces.ENV])} grace_default={graces.DEFAULT_RUNNER}\n"
+    given = f"grace_given={shlex.quote(graced[graces.ENV])}\n"
     script = prelude(cfg, box) + report + given + disk_claims(records, host, request) + LEG
     argv = far_argv(
         cfg, box,

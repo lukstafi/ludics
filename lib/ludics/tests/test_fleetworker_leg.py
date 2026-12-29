@@ -1187,7 +1187,7 @@ class BackendPin(unittest.TestCase):
         self.assertEqual(why, ".github/fleet-leg line 2 is not one the fleet reads (slot-plan q): pin-flag <option>,"
                               " pin-env <NAME>, one slot-plan <path in the worktree>, one run-report <path in the worktree>,"
                               " one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>, one run-writes-gib <GiB> (1-9 digits),"
-                              " one merge-check <need> <shell command> a need,"
+                              " one stop-grace <seconds> (1-4 digits), one merge-check <need> <shell command> a need,"
                               f" requires-grammar <N> as the first of them (this reader reads grammar {grammar.VERSION}), a # comment or a blank line")
 
 
