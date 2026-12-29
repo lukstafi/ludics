@@ -970,24 +970,23 @@ gh_verdict() {
 }
 # Lists where startup files export a token (or source its file) by file, line and name, never by value.
 tok_grep="grep -Hnos -e GH_TOKEN -e GITHUB_TOKEN -e gh-token.sh"
-# tmux_tok_advice <names>: how to stop new sessions getting the variables of $ghenv, of which the
-# server's global environment holds <names>. Those are unset there, which costs no live session (a
-# box in a wave always has workers, so kill-server is no repair, #588). Any other comes from this
-# session where it exports one, else from the default shell's startup files: unsetting reaches neither.
-# SHORT, and the command last: a wave's driver relays the first 300 characters of a refused launch
-# and the last 200 of a failed unstick, and the command must stand whole in both.
-tmux_tok_advice() {
-  local v tmx fix=""
-  for v in $1; do
-    case " $ghenv " in *" $v "*) fix="$fix${fix:+ \\;} set-environment -gu $v" ;; esac
+# tmux_tok_repair <names>: the repair of every cause by which new sessions get the variables of $ghenv.
+# Those in <names>, which the server's global environment holds, are unset there, which costs no live
+# session (a box in a wave always has workers, so kill-server is no repair, #588). Any other comes
+# from this session where it exports that one, else from the default shell's startup files.
+tmux_tok_repair() {
+  local v tmx fix="" own="" files="" said=""
+  for v in GH_TOKEN GITHUB_TOKEN; do
+    case " $ghenv " in *" $v "*) ;; *) continue ;; esac
+    case $'\n'"$1"$'\n' in *$'\n'"$v"$'\n'*) fix="$fix${fix:+ \\;} set-environment -gu $v"; continue ;; esac
+    if [ -n "$(printenv "$v")" ]; then own="$own${own:+ and }$v"; else files="$files${files:+ and }$v"; fi
   done
   if [ -n "$fix" ]; then
-    if tmx=$(tmux_command); then printf '%s\n' "repair there (ends no worker): \`$tmx$fix\`"; else printf '%s\n' "$tmux_no_command"; fi
-  elif [ -n "$(tok_names)" ]; then
-    printf '%s\n' "this session exports one itself, and \`fleet-worker.sh preflight $BOX\` names the repair"
-  else
-    printf '%s\n' "repair there: remove the line of the default shell's startup that exports it: \`grep -Hnosi token ~/.zshenv ~/.bashrc ~/.config/fleet/env.sh\`"
+    if tmx=$(tmux_command); then said="; unset what the server's environment holds: \`$tmx$fix\`"; else said="; $tmux_no_command"; fi
   fi
+  [ -z "$own" ] || said="$said; this session exports $own: drop it"
+  [ -z "$files" ] || said="$said; the default shell's startup files export $files: remove the line, which \`$tok_grep ~/.zshenv ~/.bashrc ~/.config/fleet/env.sh\` lists without its value"
+  printf '%s\n' "${said#; }"
 }
 tmux_gh_session=""
 tmux_gh_release() {
@@ -1006,6 +1005,9 @@ tmux_gh_release() {
 # as the account this shell's probe proved: <login>, or with none given this shell is probed first
 # (a resume has no preflight in front of it, and a launch's preflight ran minutes earlier in another
 # shell). Returns 1 with tmux_gh_msg set on a failure; tmux_gh_down says GitHub did not answer.
+# For a token variable, tmux_gh_msg is one fixed sentence naming the preflight, and tmux_gh_repair the
+# repair, which the preflight alone prints: its commands have no fixed length, and a wave's driver
+# relays only the first 300 characters of a refused launch and the last 200 of a failed unstick.
 # A new session that carries a GitHub token variable fails too, however well its credential works: a
 # CLI worker started there hands the token to every process it starts (ludics-lite#567, #588). Only
 # a variable the probe session was read to hold fails; with no result there is none. On a box with no
@@ -1017,7 +1019,7 @@ tmux_gh_check() {
   if [ "${2:-}" = hold ]; then
     launcher=" $$ $(printf '%q' "$(LC_ALL=C TZ=UTC0 proc_start "$$")")"
   fi
-  tmux_gh_msg=""; tmux_gh_down=""
+  tmux_gh_msg=""; tmux_gh_down=""; tmux_gh_repair=""
   pf=$(mktemp "${TMPDIR:-/tmp}/fw-ghprobe.XXXXXX"); pd=$(mktemp -d "${TMPDIR:-/tmp}/fw-ghprobe.XXXXXX"); ps="fw-ghprobe-$$"
   gh_probe_write "$pf"
   if [ -z "$want" ]; then
@@ -1054,7 +1056,8 @@ tmux_gh_check() {
   tmux_gh_release
   if [ -n "$tok" ]; then
     # A credential that fails there too may be that token's: the next run says, once it is gone.
-    tmux_gh_msg="new tmux sessions on $BOX get $ghenv (ludics#588) -- $(tmux_tok_advice "$held")"
+    tmux_gh_msg="new tmux sessions on $BOX get $ghenv (ludics#588): \`fleet-worker.sh preflight $BOX\` prints the repair, which ends no worker"
+    tmux_gh_repair=$(tmux_tok_repair "$held")
   elif [ "$had" = 1 ]; then
     tmux_gh_msg="the running tmux server on $BOX gives a new session a GitHub credential that does not work ($srv): a CLI worker started now would inherit it; $(tmux_restart_advice "$(tm list-sessions -F '#{session_name}' 2>/dev/null)")"
   else
@@ -1418,6 +1421,9 @@ gh_down=""
 #   - a box with no gh-token.sh, a CI runner say, is not a fleet box: a token its session exports may
 #     be its one credential, and passes as any that `gh api user` accepts, in the session and in the
 #     tmux server alike. Where the session exports none, a server that gives one is still refused.
+#   - each refusal opens with a sentence that names this preflight, so what a driver relays of a refused
+#     launch leads to the repair. The refusals share one line, so an earlier one can push that sentence
+#     out: the driver then relays the earlier one, and this one at the next try.
 # Boundary: gh's stored token is read with `gh auth token -h github.com`, gh's own answer to
 # which token it would use with no variable set (hosts.yml or keyring alike), and compared with
 # the file's; `gh api user` below then proves it live. A token other than the file's, an absent
@@ -1478,7 +1484,7 @@ if [ -e "$tokf" ] || [ -L "$tokf" ]; then
       # Dropping the export leaves gh its stored login alone, so that is stored first.
       [ "$(bounded "$gh_timeout" gh_stored)" = same ] || tokdrop="store the fleet PAT in gh ($storecmd), then $tokdrop"
       [ "$BOX_IS_LOCAL" = 1 ] || tokdrop="a line of its shell startup sets it: $tokdrop"
-      note "this session on $BOX exports the fleet PAT as ${tokenv/ / and }, so every process it starts sees it (ludics#588) -- repair: $tokdrop"
+      note "this session on $BOX exports the fleet PAT as ${tokenv/ / and } (ludics#588): \`fleet-worker.sh preflight $BOX\` prints the repair -- repair: $tokdrop"
     elif [ -n "$envv" ]; then
       tokbad=1
       case "$BOX_IS_LOCAL" in
@@ -1527,7 +1533,7 @@ esac
 # The tmux server, only once this session's probe proved both halves: a failure there is then the
 # server's environment, or its default shell's startup.
 if [ -n "$tmux_ok" ] && [ "$ghst" = ok ] && [ "$gitst" = ok ]; then
-  tmux_gh_check "$ghlast" || note "$tmux_gh_msg"
+  tmux_gh_check "$ghlast" || note "$tmux_gh_msg${tmux_gh_repair:+ -- repair on $BOX: $tmux_gh_repair}"
   [ -z "$tmux_gh_down" ] || gh_down="${gh_down:+$gh_down; }in a tmux session: $tmux_gh_down"
 fi
 if [ -n "$refuse" ]; then
