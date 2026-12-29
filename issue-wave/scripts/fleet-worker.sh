@@ -229,10 +229,10 @@
 #                          # its start and end, which the measurement's conclusion cites in its
 #                          # evidence; --deadline as for `slot`, raising its window's; --record <dir> (an
 #                          # absolute, new or empty directory) takes the command's output into <dir>/log and leaves
-#                          # the record `conclude --from-run <dir>` reads, its exit the command's;
-#                          # --exclusive (with --request) starts nothing, where the hold would warn and go on, unless
-#                          # the registry has <id>'s measurement window open here and every slot was locked
-#                          # (lib/ludics/fleetworker/holdrecord.py)
+#                          # the record `conclude --from-run <dir>` reads, its exit the command's
+#                          # (lib/ludics/fleetworker/holdrecord.py); --exclusive, with --request, starts nothing
+#                          # where the hold would warn and go on: it needs <id>'s measurement window open here and
+#                          # every slot locked (slot.py's THE EXCLUSIVE HOLD)
 #   fleet-worker.sh execution leg --request <id> [--box <box>] --rev <sha|branch> --checkout <dir>
 #                          --worktree <dir> [--remote <name>] [--base <branch>] [--control <patch>] [--file <local file>]
 #                          [--reads-no-config] [--cpu|--gpu] [--wait <s>] [--wait-window[=<s>]] [--deadline <s>]
