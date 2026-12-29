@@ -2700,10 +2700,10 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
         return refused(f"{request} follows {requested} but records no resolved_revision (it was never dispatched);"
                        " reconcile it to reserved and dispatch it, which resolves the branch")
 
-    # One random token per attempt: the status line's (see the header), and the staged patch's
-    # name on the box, which no other leg's can share.
+    # Two random tokens per attempt: the status line's (see the header), and one for the staged files' names on
+    # the box, which no other leg's can share. A runner is given its {file}'s name, so that token is no secret.
     token = secrets.token_hex(8)
-    stem = f"{re.sub(r'[^A-Za-z0-9._-]', '_', request)}.{token}"
+    stem = f"{re.sub(r'[^A-Za-z0-9._-]', '_', request)}.{secrets.token_hex(8)}"
     host = fleet_name(cfg, box)
 
     def unsent(stage: str) -> None:
@@ -2895,7 +2895,9 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
     # The status line ends the far side's output; after a runner whose output ended with no newline
     # it ends that line, whose text is kept and ended. The pid line is read at a line's end, so a
     # banner the far login printed with no newline before it does not hide it.
-    reported = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": exit: ([0-9]{1,3})(?: ([^\r\n]*))?\r?\n?\Z")
+    # A suffix ends before another status, so a damaged one never takes the last status's place.
+    reported = re.compile(rb"execution-leg " + re.escape(token.encode()) +
+                          rb": exit: ([0-9]{1,3})(?: ((?:(?!execution-leg )[^\r\n])*))?\r?\n?\Z")
     told = re.compile(rb"([0-9]{1,3}) ([0-9a-f]{40}|[0-9a-f]{64}) (clean|UNREAD)")
     far = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": far: ([0-9]+)\r?\n\Z")
     yielded = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": held: ([0-9a-f]{40}|[0-9a-f]{64})\r?\n\Z")

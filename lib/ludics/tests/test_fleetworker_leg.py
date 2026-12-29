@@ -91,6 +91,13 @@ class Stream(unittest.TestCase):
                 self.assertEqual((rc, out), (3, f"partialexecution-leg f00: exit: 0 0 {sha} clean\nexecution-leg: exit: 3\n"))
                 self.assertEqual([call.args for call in ran.call_args_list], want)
 
+    def test_a_status_line_with_no_end_does_not_take_the_last_ones_place(self) -> None:
+        sha, ran = "a" * 40, mock.Mock()
+        rc, out, _ = self.run_far("printf 'execution-leg t0k: exit: 0 '\n"
+                                  f"printf 'execution-leg t0k: exit: 3 3 {sha} clean\\n'\n", local=False, ran=ran)
+        self.assertEqual((rc, out), (3, "execution-leg t0k: exit: 0 \nexecution-leg: exit: 3\n"))
+        ran.assert_called_once_with(3, sha, "clean")
+
     def test_output_with_no_newline_passes_through_as_it_comes(self) -> None:
         rc, out, _ = self.run_far("head -c 300000 /dev/zero | tr '\\0' 'z'; echo 'execution-leg t0k: exit: 3'\n", local=True)
         self.assertEqual(rc, 3)

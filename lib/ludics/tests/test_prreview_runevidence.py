@@ -169,6 +169,19 @@ class SlotBatch(treestate.Fixture):
         self.assertEqual(json.loads(Path(self.run_dir, "batch").read_text())["words"], inner, self.log)
         self.unstated(got)
 
+    def test_a_nested_batch_whose_command_becomes_the_same_batch_is_never_read_as_one(self) -> None:
+        # The words are the same twice, and the first call's work changed the tree the second one starts on.
+        again = os.path.join(self.dir, "again")
+        whole = self.slot(again)
+        Path(again).write_text("#!/bin/sh\necho check\n[ -z \"$FLEET_SLOT_HELD\" ] || [ \"$SLOT_STATE\" = other ] && exit 0\n"
+                               f"touch new; unset FLEET_SLOT_HELD; SLOT_STATE=other; export SLOT_STATE; exec {shlex.join(whole)}\n")
+        os.chmod(again, 0o755)
+        got = self.ran(*whole, env=self.slot("env"))
+        self.assertEqual(self.log.splitlines().count("check"), 2, self.log)
+        batch = json.loads(Path(self.run_dir, "batch").read_text())
+        self.assertEqual((batch["words"], batch["tree"]), (whole, "not clean: 1 uncommitted path(s): new"))
+        self.unstated(got)
+
     def test_either_file_alone_states_nothing(self) -> None:
         for name in (runfacts.ARGV, runfacts.BATCH):  # an older bg-run.sh, an older wrapper
             with self.subTest(without=name):
@@ -280,6 +293,11 @@ class Hold(treestate.Fixture):
 
     def test_a_holds_command_keeps_its_carriage_returns(self) -> None:
         self.assertTrue(runevidence.evidence(self.held("x", "a\r\nb"))[0].startswith("`x $'a\\r\\nb'`; exit 0; "))
+
+    def test_a_dirty_path_is_one_whatever_separator_it_holds(self) -> None:
+        self.git("config", "core.quotePath", "false")
+        Path(self.wt, "a\u2028b").touch()
+        self.assertIn("; tree NOT CLEAN at start (1 uncommitted path(s): a\\u2028b); ", runevidence.evidence(self.held("x"))[0])
 
     def test_what_a_record_lacks_is_named(self) -> None:
         for what, where, said in (("an older one", self.held("x", box=""), "; MISSING box: "),

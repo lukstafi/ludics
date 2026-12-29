@@ -1002,6 +1002,7 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
     sys.stdout.flush()
     sys.stderr.flush()
     if nested and deadline is None:
+        runfacts.handed_on(os.environ)
         exec_command(prefix, box, command)
     pgid: list[int] = []
     if recorder is not None:

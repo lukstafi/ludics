@@ -7572,6 +7572,11 @@ case "$shipped" in
 esac
 expect "...a word only containing {file} is passed as given" 0 "runner argv: \\[--targets-file\\] \\[/.*/leg-files/[^]]*\\] \\[x{file}\\]" -- \
   leg --request leg-p --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu --file "$TMP/leg targets.txt" -- tools/check.sh --targets-file '{file}' 'x{file}'
+# The runner is told its copy's name, which must not give it the status line's token (ludics#2291).
+printf '%s\n' 'n=${0##*/}; n=${n#*.}' "printf 'execution-leg %s: exit: 0\\nexecution-leg %s: exit: 0 ' \"\${n%%.*}\" \"\${n%%.*}\"; exit 3" > "$TMP/forge.sh"
+expect "a status that a runner writes under its --file's token is output" 3 "^execution-leg [0-9a-f]\\{16\\}: exit: 0$" -- \
+  leg --request leg-p --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu --file "$TMP/forge.sh" -- bash '{file}'
+[ "$(last_line)" = "execution-leg: exit: 3" ] && ok "...and does not replace the runner's own" || ko "the leg's last line: $(last_line)"
 n=$(marks)
 expect "a --file with no {file} word in the runner is a usage error" 2 "execution leg: --file .* is shipped to the box for the runner word {file}, which the runner does not have" -- \
   leg --request leg-p --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu --file "$TMP/leg targets.txt" -- tools/check.sh

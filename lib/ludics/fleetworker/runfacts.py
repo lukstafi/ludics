@@ -19,7 +19,8 @@ WHY BOTH. ``batch`` alone does not show that it was the whole run: a shell may e
 which then has the pid ``cpid`` names, whatever the shell ran before. ``argv`` shows it: bg-run.sh execs those
 words, so where they are the slot's or the leg's, nothing ran before. ``whole_run`` compares every word, not the
 command alone: a slot nested in an enclosing one becomes its command on the same pid, and a script there may do
-work and then become a slot whose command ends the outer one's words.
+work and then become a slot whose command ends the outer one's words. Nor do the words tell a nested slot from
+one its command becomes that was called with the same: it takes ``argv`` away before it becomes that command.
 
 NOTHING DEPENDS ON THEM. A file that cannot be written is left out without a word.
 
@@ -79,6 +80,14 @@ def batch_ended(env: Mapping[str, str], words: Sequence[str], kind: str, facts: 
     if run_dir:
         with contextlib.suppress(OSError):
             place_run_file(run_dir, BATCH, json.dumps({"words": list(words), "kind": kind, **facts}) + "\n")
+
+
+def handed_on(env: Mapping[str, str]) -> None:
+    """This process is about to become its command, whose own work no ``batch`` would then show (WHY BOTH)."""
+    run_dir = own_run_dir(env)
+    if run_dir:
+        with contextlib.suppress(OSError):
+            os.unlink(os.path.join(run_dir, ARGV))
 
 
 def script_text(data: bytes) -> str | None:

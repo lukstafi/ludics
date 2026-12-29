@@ -220,6 +220,17 @@ fresh argv_other
 bg_start "$d" "$TMP/fw/fleet-worker.sh" execution hold -- true
 expect "another verb runs" 0 'rc=5' -- "$BG" wait "$d" --within 20
 [ ! -e "$d/argv" ] && ok "...and leaves no argv" || ko "argv was written for execution hold"
+fresh argv_quoted
+bg_start "$d" bash -c "echo $TMP/fw/fleet-worker.sh execution slot"
+expect "a shell whose script ends in a slot's words runs" 0 'rc=0' -- "$BG" wait "$d" --within 20
+[ ! -e "$d/argv" ] && ok "...and leaves no argv" || ko "argv was written for a shell: $(tr '\0' ' ' < "$d/argv")"
+# A file-size limit the argv alone passes: bash's printf is this script's own process, which the limit's signal would end.
+fresh argv_limit
+printf -v long '%08192d' 0
+( ulimit -c 0; ulimit -f 4; exec "$BG" start "$d" -- "${words[@]}" "$long" ) > /dev/null 2>&1; src=$?
+[ "$src/$(cat "$d/rc" 2>&1)/$(cat "$d/log" 2>&1)" = "5/5/ran 8" ] && [ ! -e "$d/argv" ] && [ -z "$(find "$d" -name '.argv.*')" ] \
+  && ok "a slot whose argv passes the file-size limit runs all the same" \
+  || ko "under the limit: start $src, rc $(cat "$d/rc" 2>&1), log $(cat "$d/log" 2>&1), $(ls -A "$d" | tr '\n' ' ')"
 fresh argv_refused
 mkdir "$d/argv" # where the rename would then put it, which takes no file
 chmod 555 "$d/argv"

@@ -137,7 +137,8 @@
 #   argv -- only where the command is `<path>/fleet-worker.sh execution slot|leg ...`: its words, each
 #           ended by a NUL, before it starts. They show that nothing ran before that slot or leg, which
 #           cpid cannot, since a shell may exec its last command (lib/ludics/fleetworker/runfacts.py,
-#           ludics#2291). One that cannot be written is left out without a word;
+#           ludics#2291). One that cannot be written is left out without a word, and a nested slot takes its
+#           own away;
 #   log  -- the command's stdout and stderr, and the only file the command's output reaches;
 #   rc   -- the command's exit status, published (by rename) after the command returns.
 # The command runs with BG_RUN_DIR=<dir> in its environment (ludics#1063), so a command can tell
@@ -417,12 +418,12 @@ cmd_start() {
     exit 2
   fi
   rm -f -- "$dir/.pid.$$" "$dir/.new"
-  # `argv` (header), for a slot or a leg alone.
-  case "$1 ${2:-} ${3:-}" in
-    */fleet-worker.sh' execution slot' | */fleet-worker.sh' execution leg')
-      { printf '%s\0' "$@" > "$dir/.argv.$$" && mv -f -- "$dir/.argv.$$" "$dir/argv"; } 2>/dev/null \
-        || rm -f -- "$dir/.argv.$$" 2>/dev/null ;;
-  esac
+  # `argv` (header), for a slot or a leg alone. In a subshell that ignores SIGXFSZ, which a write past a
+  # file-size limit sends to the shell itself.
+  if [[ "$1" == */fleet-worker.sh && "${2:-}" == execution && ( "${3:-}" == slot || "${3:-}" == leg ) ]]; then
+    { ( trap '' XFSZ; printf '%s\0' "$@" > "$dir/.argv.$$" && mv -f -- "$dir/.argv.$$" "$dir/argv" ) \
+      || rm -f -- "$dir/.argv.$$"; } 2>/dev/null
+  fi
   # The command's process publishes its own pid before it execs the command, so there is no moment
   # at which the command runs untracked; it then execs perl, which resets the dispositions and
   # execs the command, all in that one process, so cpid and its start time stay the command's.

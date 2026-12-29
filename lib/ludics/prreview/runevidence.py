@@ -193,7 +193,8 @@ def hold_facts(directory: str) -> list[str]:
     else:
         status = f"exit {code}" if how == "exited" else f"exit {code} ({plain(how) or 'how it ended is not recorded'})"
     dirty = text_of(directory, "dirty")
-    paths = [line[3:] for line in (dirty or "").splitlines()]
+    # Git ends each path with a newline; it may leave another line separator in one as it is.
+    paths = [line[3:] for line in (dirty or "").split("\n")[:-1]]
     tree = None if dirty is None else "clean" if not dirty else (
         f"not clean: {len(paths)} uncommitted path(s): {', '.join(paths[:3])}{', ...' if len(paths) > 3 else ''}")
     return [span(shell_line(command)) if command else missing("command", "no readable cmd"), status,
