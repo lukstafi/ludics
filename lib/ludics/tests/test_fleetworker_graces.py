@@ -2,10 +2,13 @@
 longer than the one inside it, from one input -- the ladder, its readers in the slot, the leg and
 the transport, and bg-run.sh's shell spelling of its rung, run here and pinned to the module's."""
 
+import contextlib
+import io
 import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -14,7 +17,7 @@ import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
 from ludics.fleetworker import graces, group, leg, slot
 from ludics.fleetworker.config import load_config
-from ludics.fleetworker.transport import forwarded
+from ludics.fleetworker.transport import Done, forwarded
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 BG_RUN = os.path.join(ROOT, "issue-wave", "scripts", "bg-run.sh")
@@ -42,6 +45,109 @@ class Ladder(unittest.TestCase):
             with self.subTest(env=env):
                 self.assertTrue(all(inner < outer for inner, outer in zip(ladder, ladder[1:])), ladder)
         self.assertEqual(graces.seconds(graces.WRAPPER, {graces.ENV: "35"}), 45)
+
+
+class Project(unittest.TestCase):
+    """THE PROJECT'S LINE (ludics#935): a checkout whose ``.github/fleet-leg`` is committed, this process in it."""
+
+    def setUp(self) -> None:
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.addCleanup(os.chdir, os.getcwd())
+        self.repo = os.path.join(self.tmp, "repo")
+        os.makedirs(os.path.join(self.repo, ".github"))
+        self.git("init", "-q")
+        os.chdir(self.repo)
+        environ = mock.patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
+        for name in (graces.ENV, "FLEET_SLOT_HELD", "FLEET_MEASUREMENT_HELD"):
+            os.environ.pop(name, None)
+
+    def git(self, *args: str) -> None:
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True)
+
+    def write(self, text: str) -> None:
+        with open(os.path.join(self.repo, ".github", "fleet-leg"), "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+
+    def commit(self, text: str) -> None:
+        self.write(text)
+        self.git("add", ".github")
+        self.git("commit", "-q", "-m", "c")
+
+
+class ProjectLine(Project):
+    def test_the_committed_line_is_the_figure_and_the_variable_wins_over_it(self) -> None:
+        self.assertEqual(graces.project({**os.environ}), "", "no commit")
+        self.commit("requires-grammar 8\nstop-grace 40\n")
+        self.assertEqual(graces.project({**os.environ}), "40")
+        self.assertEqual(graces.project({**os.environ, graces.ENV: ""}), "40")
+        self.assertEqual(graces.project({**os.environ, graces.ENV: "7"}), "")
+        self.write("requires-grammar 8\nstop-grace 50\n")
+        self.assertEqual(graces.project({**os.environ}), "40", "an uncommitted edit counted")
+        # A repository the environment names (a git hook's) is not the one this process stands in.
+        os.chdir(self.tmp)
+        self.assertEqual(graces.project({**os.environ, "GIT_DIR": os.path.join(self.repo, ".git")}), "")
+
+    def test_a_file_without_the_line_is_not_judged(self) -> None:
+        for text in ("pin-flag --x\n", "no such directive\n", "requires-grammar 999\npin-flag --x\n", "# stop-grace 5\n", "x\0y\n"):
+            with self.subTest(text=text):
+                self.commit(text)
+                self.assertEqual(graces.project({**os.environ}), "")
+
+    def test_a_file_with_the_line_is_refused_as_a_leg_refuses_it(self) -> None:
+        for text, why in (("requires-grammar 8\nstop-grace soon\n", r"line 2 is not one the fleet reads \(stop-grace soon\)"),
+                          ("requires-grammar 8\nstop-grace\n", r"line 2 is not one the fleet reads \(stop-grace\)"),
+                          ("requires-grammar 8\nstop-grace 5\nbad line\n", r"line 3 is not one the fleet reads \(bad line\)"),
+                          ("stop-grace 5\n", "open it with requires-grammar 8"),
+                          ("requires-grammar 999\nstop-grace 5\n", "requires grammar 999"),
+                          ("requires-grammar 8\nstop-grace 5\n#\0\n", "holds NUL bytes")):
+            with self.subTest(text=text):
+                self.commit(text)
+                with self.assertRaisesRegex(ValueError, why):
+                    graces.project({**os.environ})
+
+
+class ProjectSlot(Project):
+    """The slot and the hold settle the input before they take anything, for themselves and for their command."""
+
+    def settle(self, *args: str) -> str:
+        seen: list[str] = []
+
+        def source(*_args: object, **_kwargs: object) -> None:
+            seen.append(os.environ.get(graces.ENV, "unset"))
+            raise cli.Exit(9)
+
+        cfg = load_config(SCRIPT, {"FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox"}, host="h")
+        with mock.patch.object(slot, "registry_source", source), mock.patch.object(slot, "hold", source), \
+                self.assertRaises(cli.Exit) as raised:
+            (slot.cmd_slot if args[0] == "slot" else slot.cmd_hold)(cfg, [*args[1:], "--", "true"])
+        return seen[0] if seen else f"{raised.exception.rc}: {raised.exception}"
+
+    def test_the_line_is_the_figure_of_the_wrapper_and_its_command(self) -> None:
+        for verb in ("slot", "hold"):
+            with self.subTest(verb=verb):
+                os.environ.pop(graces.ENV, None)
+                self.commit("pin-flag --x\n")
+                self.assertEqual(self.settle(verb), "unset")
+                self.commit("requires-grammar 8\nstop-grace 40\n")
+                self.assertEqual(self.settle(verb), "40")
+                self.assertEqual(graces.seconds(graces.WRAPPER, os.environ), 50)
+
+    def test_a_refused_line_takes_nothing(self) -> None:
+        self.commit("requires-grammar 8\nstop-grace soon\n")
+        for verb in ("slot", "hold"):
+            with self.subTest(verb=verb):
+                said = self.settle(verb)
+                self.assertIn(f"2: execution {verb}: .github/fleet-leg line 2 is not one the fleet reads", said.replace("fleet-worker.sh: ", ""))
+
+    def test_inside_a_slot_or_a_hold_the_environment_alone_is_read(self) -> None:
+        self.commit("requires-grammar 8\nstop-grace 40\n")
+        for marker in ("FLEET_SLOT_HELD", "FLEET_MEASUREMENT_HELD"):
+            with self.subTest(marker=marker), mock.patch.dict(os.environ, {marker: "x"}):
+                slot.settle_grace("slot")
+                self.assertNotIn(graces.ENV, os.environ)
 
 
 class SlotGrace(unittest.TestCase):
@@ -96,12 +202,31 @@ class LegGrace(unittest.TestCase):
                 self.assertIn((graces.ENV, value), forwarded(cfg, "far"))
 
 
-class BgRunRung(unittest.TestCase):
-    """bg-run.sh spells BG_RUN's rung in shell: what its start records is what the module derives."""
+    def test_the_figure_the_far_side_reports_is_that_of_the_legs_two_rungs_and_bg_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for value, given, before in (("", "''", 30), ("7", "7", 27)):
+                run = os.path.join(tmp, f"run-{given}")
+                os.mkdir(run)
+                with open(os.path.join(run, "cpid"), "w", encoding="utf-8") as f:
+                    f.write(f"{os.getpid()}\n")
+                cfg = load_config(SCRIPT, {"FLEET_LOCAL_BOX": "hub", "FLEET_BOXES": "hub far", graces.ENV: value, "BG_RUN_DIR": run}, host="h")
+                streamed = mock.Mock(return_value=0)
+                record = {"request_id": "it", "state": "launching", "request": {"execution_host": "far", "kind": "correctness"}}
+                with self.subTest(value=value), mock.patch.object(leg, "stream", streamed), \
+                        contextlib.redirect_stdout(io.StringIO()), mock.patch.object(leg, "put_file", return_value=Done(0, "")):
+                    leg.run_leg(cfg, "it", record, [], ["t"], "far", "/h/co", "/h/wt", "origin", "main", "", "300")
+                    self.assertIn(f"grace_given={given} grace_default=10\n", streamed.call_args.args[1])
+                    told = streamed.call_args.kwargs
+                    self.assertEqual(told["stop_wait"](), before)
+                    told["settled"]("40")
+                    self.assertEqual(told["stop_wait"](), 60)
+                    self.assertIn(" 55", " ".join(told["stop"]("123")[0]))
+                    with open(os.path.join(run, "grace"), encoding="utf-8") as f:
+                        self.assertEqual(f.read(), "65\n")
 
-    def setUp(self) -> None:
-        self.tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+class BgRunRung(Project):
+    """bg-run.sh spells BG_RUN's rung in shell: what its start records is what the module derives."""
 
     def bg(self, env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
         full = {k: v for k, v in os.environ.items() if k != graces.ENV} | env | {"BG_RUN_POLL": "1"}
@@ -117,6 +242,40 @@ class BgRunRung(unittest.TestCase):
                 with open(os.path.join(run, "pid"), encoding="utf-8") as pid:
                     lines = pid.read().split("\n")
                 self.assertEqual(lines[2], str(graces.seconds(graces.BG_RUN, env)))
+
+    def recorded(self, env: dict[str, str]) -> str:
+        spawned = self.bg(env, "spawn", os.path.join(self.tmp, "runs"), "--", "true")
+        self.assertEqual(spawned.returncode, 0, spawned.stderr)
+        self.assertTrue(self.bg({}, "wait", spawned.stdout.strip(), "--within", "30").stdout.startswith("rc=0"))
+        with open(os.path.join(spawned.stdout.strip(), "pid"), encoding="utf-8") as pid:
+            return pid.read().split("\n")[2]
+
+    def test_the_projects_line_is_recorded_and_the_variable_wins_over_it(self) -> None:
+        self.commit("no such directive\n")
+        self.assertEqual(self.recorded({}), "35")
+        self.commit("requires-grammar 8\nstop-grace 40\n")
+        self.assertEqual(self.recorded({}), "65")
+        self.assertEqual(self.recorded({graces.ENV: "7"}), "32")
+
+    def test_a_refused_line_is_refused_by_spawn_with_nothing_allocated(self) -> None:
+        self.commit("requires-grammar 8\nstop-grace soon\n")
+        parent = os.path.join(self.tmp, "bad")
+        done = self.bg({}, "spawn", parent, "--", "true")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("line 2 is not one the fleet reads (stop-grace soon)", done.stderr)
+        self.assertIn("nothing was allocated or run", done.stderr)
+        self.assertFalse(os.path.exists(parent))
+
+    def test_a_stop_takes_the_grace_a_leg_wrote_before_the_record(self) -> None:
+        run = self.bg({}, "spawn", os.path.join(self.tmp, "runs"), "--", "sh", "-c", "trap '' TERM; : > \"$BG_RUN_DIR/up\"; while :; do sleep 1; done")
+        run_dir = run.stdout.strip()
+        for _ in range(100):
+            if os.path.exists(os.path.join(run_dir, "up")):
+                break
+            time.sleep(0.1)
+        with open(os.path.join(run_dir, "grace"), "w", encoding="utf-8") as f:
+            f.write("1\n")
+        self.assertIn("(TERM, then KILL after 1 s)", self.bg({}, "stop", run_dir).stdout)
 
     def test_a_bad_input_is_refused_by_spawn_with_nothing_allocated(self) -> None:
         parent = os.path.join(self.tmp, "bad")

@@ -177,8 +177,8 @@ brief:
   guardian) ends the whole group; a deadline exits 124. A nested batch is exec'd in its enclosing
   group instead (``run_command``), so the enclosing wrapper's group kill reaches its tree. The
   group's TERM-to-KILL grace is ``graces.py``'s (ludics#827): ``WRAPPER``'s, or ``NESTED``'s for a
-  nested ``--deadline`` batch, from ``FLEET_RUNNER_GRACE``, which is refused before anything is taken
-  when it is not a whole number.
+  nested ``--deadline`` batch, from ``FLEET_RUNNER_GRACE`` or the project's ``stop-grace`` line
+  (``settle_grace``), either refused before anything is taken when it cannot be read.
 - THE CO-TENANTS (ludics-lite#566, ``cotenants.py``): a ``hold --request`` records the box's
   GPU-using processes outside its own tree when its command starts and once it has ended, into
   ``<slot dir>/<box>/measurement.<id>.gpu.jsonl``, which the measurement's conclusion cites. A hold
@@ -2312,6 +2312,19 @@ def check_graces(verb: str, cfg: Config) -> None:
         die(f"execution {verb}: {exc}")
 
 
+def settle_grace(verb: str) -> None:
+    """THE GRACES' input from THE PROJECT'S LINE, put in the environment this process and its command read; refused
+    as ``check_graces``' is. Nothing inside a slot or a hold, whose environment has the enclosing one's."""
+    if os.environ.get("FLEET_SLOT_HELD") or os.environ.get("FLEET_MEASUREMENT_HELD"):
+        return
+    try:
+        figure = graces.project(os.environ)
+    except ValueError as exc:
+        die(f"execution {verb}: {exc}")
+    if figure:
+        os.environ[graces.ENV] = figure
+
+
 @dataclass(frozen=True)
 class Reservation:
     """THE RESERVED SLOT: the slot ``index`` is the reservation ``holder``'s; ``mine`` when this batch is it."""
@@ -2532,6 +2545,7 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
                 del os.environ["FLEET_SLOT_HELD"]
             case _:
                 assert_never(verdict)
+    settle_grace("slot")
     registry_source()  # `execution: missing helper` before the registry is asked anything
     # THE WAITERS (ludics-lite#719): a batch that may wait out a window registers as a waiter in the
     # read that may find one, so no window can conclude and the next open between that read and its
@@ -2556,6 +2570,7 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
                             expired=short_expired(box, parsed.deadline) if parsed.short else "")
             case Take():
                 del os.environ["FLEET_MEASUREMENT_HELD"]
+                settle_grace("slot")
             case Refused(line=line):
                 cli.say(line)
                 return 1
@@ -2732,6 +2747,7 @@ def cmd_hold(cfg: Config, args: list[str]) -> int:
 
         return leg.hold_in_worktree(cfg, request, place["--rev"], place.get("--checkout", ""), place["--worktree"],
                                     deadline, command, no_config=no_config)
+    settle_grace("hold")
     box = cfg.local_box or short_hostname()
     hold_lock, marker, cap = "", "", 0
     opened: Callable[[], None] | None = None

@@ -327,6 +327,10 @@ grammar, a fail-closed allowlist: blank lines, ``#`` comment lines, and
     (no CR): what ``execution assign`` asks before it reserves (mergecheck.py). No leg runs it;
   - ``min-free-gib <GiB>``, at most one, decimal digits only: THE FREE-SPACE FLOOR above;
   - ``run-writes-gib <GiB>``, at most one, 1 to 9 decimal digits: THE FREE-SPACE FLOOR above;
+  - ``stop-grace <s>``, at most one, 1 to 4 decimal digits: the seconds the project's runner needs to end on a
+    SIGTERM, which every layer's grace is built on (graces.py, THE PROJECT'S LINE). A slot, a hold and
+    ``bg-run.sh`` read it too. Write it only once every box's ``refresh`` prints ``grammar=8`` or later: an older
+    checkout refuses the file, and with it every leg of the project;
   - ``requires-grammar <N>``, at most one, the first line that is not blank or a comment: THE
     GRAMMAR FLOOR (grammar.py, ludics#936). A file requiring a grammar above the sending
     checkout's version is refused before any other line is read, naming both versions and the
@@ -544,7 +548,9 @@ returned. The leg waits up to LEG's grace (30 s at the default input) for the st
 dies of the signal it got; the stop says its own last line when its ssh ends, then or later
 (``sshlog.alone``). A second signal ends the leg at once. Those graces, and the wrappers' inside
 them, are THE GRACES (ludics#827): each strictly longer than the one inside it, from the leg's own
-``FLEET_RUNNER_GRACE``, which ``transport.FORWARDED`` gives the far side's wrappers. The boundary: only a signal the leg receives while it streams reaches the
+``FLEET_RUNNER_GRACE``, which ``transport.FORWARDED`` gives the far side's wrappers, or, with none, from the
+tested commit's ``stop-grace``, which the far shell reports (``execution-leg <token>: grace: <s>``, consumed) before
+it starts a wrapper. The boundary: only a signal the leg receives while it streams reaches the
 far side. On the caller's own box the far shell runs in a session of its own, as over ssh, so a
 signal aimed at the leg's group reaches it only through the stop (ludics-lite#816: until then the
 group signal reached the wrapper before the far stop could see its tree, THE ESCAPED). A SIGKILL of
@@ -743,7 +749,7 @@ NOT_HOME = r"""not_home() {
 # pin_asks (the file's pins, the asks with `<backend>` for the value), pin_plan (its slot-plan path,
 # or empty), pin_floor and pin_writes (its disk settings, or empty), pin_report (its run-report path, or empty),
 # pin_owed (its owed-record path, or empty), pin_fail (its fail-lines command, or empty),
-# pin_checks (its merge-checks, a `<need> <command>` line each, or empty),
+# pin_checks (its merge-checks, a `<need> <command>` line each, or empty), pin_grace (its stop-grace, or empty),
 # and pin_any (a pin the argv satisfies) and pin_other (the first one naming another backend
 # than pin_target, as `<how>`).
 # THE GRAMMAR FLOOR (grammar.py, ludics#936): FLEET_LEG_GRAMMAR is this reader's version and
@@ -762,7 +768,7 @@ pin_grammar() {
   local text="$1" raw d w extra good n=0 sp cr nl previous need="" first=1 since s
   sp=" $(printf '\t')" cr=$(printf '\r') nl='
 '
-  pin_flags="" pin_envs="" pin_asks="" pin_plan="" pin_report="" pin_owed="" pin_floor="" pin_writes="" pin_fail="" pin_checks=""
+  pin_flags="" pin_envs="" pin_asks="" pin_plan="" pin_report="" pin_owed="" pin_floor="" pin_writes="" pin_fail="" pin_checks="" pin_grace=""
   while IFS= read -r raw || [ -n "$raw" ]; do
     n=$((n + 1))
     d="" w="" extra=""
@@ -800,6 +806,7 @@ pin_grammar() {
         esac ;;
       min-free-gib) case "$w" in ''|*[!0-9]*) ;; *) [ -n "$pin_floor" ] || good=1 ;; esac ;;
       run-writes-gib) case "$w" in ''|*[!0-9]*|??????????*) ;; *) [ -n "$pin_writes" ] || good=1 ;; esac ;;
+      stop-grace) case "$w" in ''|*[!0-9]*|?????*) ;; *) [ -n "$pin_grace" ] || good=1 ;; esac ;;
       # THE FAILING LINES: the rest of the line, as written, is one shell command (no CR, as no
       # other line takes one).
       fail-lines) case "$raw" in *"$cr"*) ;; *) [ -n "$w" ] && [ -z "$pin_fail" ] && good=1 extra="" ;; esac ;;
@@ -809,7 +816,7 @@ pin_grammar() {
         esac ;;
     esac
     if [ -z "$good" ] || [ -n "$extra" ]; then
-      printf '%s' ".github/fleet-leg line $n is not one the fleet reads ($d${w:+ $w}${extra:+ $extra}): pin-flag <option>, pin-env <NAME>, one slot-plan <path in the worktree>, one run-report <path in the worktree>, one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>, one run-writes-gib <GiB> (1-9 digits), one merge-check <need> <shell command> a need, requires-grammar <N> as the first of them (this reader reads grammar $FLEET_LEG_GRAMMAR), a # comment or a blank line"
+      printf '%s' ".github/fleet-leg line $n is not one the fleet reads ($d${w:+ $w}${extra:+ $extra}): pin-flag <option>, pin-env <NAME>, one slot-plan <path in the worktree>, one run-report <path in the worktree>, one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>, one run-writes-gib <GiB> (1-9 digits), one stop-grace <seconds> (1-4 digits), one merge-check <need> <shell command> a need, requires-grammar <N> as the first of them (this reader reads grammar $FLEET_LEG_GRAMMAR), a # comment or a blank line"
       return 1
     fi
     since=1
@@ -826,6 +833,7 @@ pin_grammar() {
       owed-record) pin_owed=$w ;;
       min-free-gib) pin_floor=$w ;;
       run-writes-gib) case "$w" in *[1-9]*) pin_writes=$w ;; *) pin_writes=0 ;; esac ;;
+      stop-grace) pin_grace=$w ;;
       # The line less its leading blanks, the key, the blanks after it and its trailing blanks.
       fail-lines) pin_fail=${raw#"${raw%%[!$sp]*}"}; pin_fail=${pin_fail#fail-lines}; pin_fail=${pin_fail#"${pin_fail%%[!$sp]*}"}
         pin_fail=${pin_fail%"${pin_fail##*[!$sp]}"} ;;
@@ -872,7 +880,7 @@ pin_scan() {
   done
 }
 backend_pin() {
-  local text="$1" gpu="$2" pin_flags pin_envs pin_asks pin_plan pin_report pin_owed pin_floor pin_writes pin_fail pin_checks pin_any="" pin_other="" pin_target="" hint="" e
+  local text="$1" gpu="$2" pin_flags pin_envs pin_asks pin_plan pin_report pin_owed pin_floor pin_writes pin_fail pin_checks pin_grace pin_any="" pin_other="" pin_target="" hint="" e
   shift 2
   pin_grammar "$text" || return 1
   [ "$gpu" = 1 ] && [ -n "$pin_flags$pin_envs" ] || return 0
@@ -902,7 +910,7 @@ backend_pin() {
   return 1
 }
 backend_pin_to() {
-  local text="$1" pin_target="$2" pin_flags pin_envs pin_asks pin_plan pin_report pin_owed pin_floor pin_writes pin_fail pin_checks pin_any="" pin_other=""
+  local text="$1" pin_target="$2" pin_flags pin_envs pin_asks pin_plan pin_report pin_owed pin_floor pin_writes pin_fail pin_checks pin_grace pin_any="" pin_other=""
   shift 2
   pin_grammar "$text" || return 1
   if [ -z "$pin_flags$pin_envs" ]; then
@@ -1734,7 +1742,7 @@ esac
 # THE BACKEND PIN (see the header): the project's rule at this commit, before the worktree moves.
 pins=$(fleet_leg_read "$co" "$sha"); prc=$?
 [ "$prc" -ne 1 ] || refuse "$pins; nothing ran"
-pin_plan="" pin_report="" pin_owed="" pin_floor="" pin_writes="" pin_fail=""
+pin_plan="" pin_report="" pin_owed="" pin_floor="" pin_writes="" pin_fail="" pin_grace=""
 if [ "$prc" -eq 0 ]; then
   case " ${nest[*]} " in *" --cpu "*) gpu=0 ;; *) gpu=1 ;; esac
   # --reads-no-config: the caller declares a runner that reads none of the project's configuration, so no
@@ -1743,6 +1751,12 @@ if [ "$prc" -eq 0 ]; then
   why=$(backend_pin "$pins" "$gpu" "$@") || refuse "$why (.github/fleet-leg at $sha); nothing ran"
   pin_grammar "$pins"
   [ "$no_config" != 1 ] || say "--reads-no-config: the runner is declared to read none of the project's configuration, so no backend pin was asked of it (.github/fleet-leg at $sha); its result is no backend's evidence"
+fi
+# THE GRACES (graces.py, THE PROJECT'S LINE): with no figure from the caller, this commit's, said to the leg before
+# any wrapper starts, and handed to each of them.
+if [ -z "$grace_given" ]; then
+  FLEET_FORWARD+=("FLEET_RUNNER_GRACE=${pin_grace:-$grace_default}")
+  printf 'execution-leg %s: grace: %s\n' "$token" "${pin_grace:-$grace_default}"
 fi
 # With no site override, select the project floor (or default) only after parsing the config.
 if [ -z "$min_free" ]; then
@@ -2239,7 +2253,7 @@ say "the leg (pid $pid) has ended"
 """
 # THE GRACES (graces.py, ludics#827): the far stop waits FAR_SHELL's grace for the far shell, which
 # outlasts its wrapper's (WRAPPER's, whose nested per-run slot has NESTED's), and the leg waits LEG's
-# for the far stop's report, under bg-run.sh stop's BG_RUN, each from FLEET_RUNNER_GRACE.
+# for the far stop's report, under bg-run.sh stop's BG_RUN, each from the run's one input.
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 ANNOUNCED = 1.0  # seconds a stop reads the far side's output for a pid line it has not yet consumed
 # THE ACKNOWLEDGEMENT (see the header): how long the leg waits for its far shell's pid line before it
@@ -2745,7 +2759,9 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
     # attempt as well, never the far shell's private status token.
     attempt = secrets.token_hex(8) if kind == "measurement" and record.get("window") is True else ""
     report = f"FLEET_FORWARD+=({shlex.quote(f'FLEET_WINDOW_LEG={request} {attempt}')})\n" if attempt else ""
-    script = prelude(cfg, box) + report + disk_claims(records, host, request) + LEG
+    graced = {graces.ENV: cfg.env.get(graces.ENV, "")}  # THE GRACES' input, the far side's figure once it reports one
+    given = f"grace_given={shlex.quote(graced[graces.ENV])} grace_default={graces.DEFAULT_RUNNER}\n"
+    script = prelude(cfg, box) + report + given + disk_claims(records, host, request) + LEG
     argv = far_argv(
         cfg, box,
         [checkout, worktree, remote, rev, want, pname, request, fetch_timeout, token, fname, "1" if no_config else "0",
@@ -2755,7 +2771,11 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
     )
 
     def stop(far_pid: str) -> tuple[list[str], str]:
-        return far_argv(cfg, box, [far_pid, token, str(graces.seconds(graces.FAR_SHELL, cfg.env))]), prelude(cfg, box) + STOP
+        return far_argv(cfg, box, [far_pid, token, str(graces.seconds(graces.FAR_SHELL, graced))]), prelude(cfg, box) + STOP
+
+    def settled(figure: str) -> None:
+        graced[graces.ENV] = figure
+        publish_run_file(cfg.env, "grace", f"{graces.seconds(graces.BG_RUN, graced)}\n", "the run's stop grace")
 
     def ended() -> None:
         try:
@@ -2775,7 +2795,7 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
     ack_wait = ack_wait_s(cfg)  # THE ACKNOWLEDGEMENT's bound, and the release's
 
     return stream(argv, script, box, token, local=is_local(cfg, box), stop=stop,
-                  stop_wait=graces.seconds(graces.LEG, cfg.env),
+                  stop_wait=lambda: graces.seconds(graces.LEG, graced), settled=settled,
                   gate=Gate(lambda spawn: execution.release_leg(cfg, request, host, ack_wait, spawn=spawn, deadline=budget, attempt=attempt),
                             unsent, ended if attempt else None),
                   ack_wait=ack_wait, can_yield=can_yield, ran=ran if words else None)
@@ -2880,7 +2900,8 @@ def ack_stub(token: str) -> str:
 
 
 def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
-           stop: Callable[[str], tuple[list[str], str]] | None = None, stop_wait: float | None = None,
+           stop: Callable[[str], tuple[list[str], str]] | None = None, stop_wait: Callable[[], float] | None = None,
+           settled: Callable[[str], None] | None = None,
            gate: Gate | None = None, ack_wait: float = ACK_WAIT, can_yield: bool = False,
            ran: Callable[[int, str, str], None] | None = None) -> int | Held:
     """A complete pre-run yield can return Held (THE WINDOW AT THE BOX).
@@ -2890,8 +2911,8 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
     ``ack_stub`` is written before this token's pid line is read and ``gate.release`` agrees (no
     gate: agreed); ``script``, the body, after. With ``stop``, which builds the far stop's argv and
     script for a pid, a SIGTERM, SIGINT or SIGHUP while it streams ends the far side too, waiting up
-    to ``stop_wait`` seconds for the far stop (THE GRACES' LEG; by default the default input's), and
-    raises LegStopped (THE STOP). ``ran`` is told what the status line says of the runner (THE RUN'S FACTS)."""
+    to ``stop_wait()`` seconds for the far stop (THE GRACES' LEG; by default the default input's), and
+    raises LegStopped (THE STOP). ``settled`` is told the stop grace the far side reports (THE GRACES). ``ran`` is told what the status line says of the runner (THE RUN'S FACTS)."""
     # The status line ends the far side's output; after a runner whose output ended with no newline
     # it ends that line, whose text is kept and ended. The pid line is read at a line's end, so a
     # banner the far login printed with no newline before it does not hide it.
@@ -2901,6 +2922,7 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
     told = re.compile(rb"([0-9]{1,3}) ([0-9a-f]{40}|[0-9a-f]{64}) (clean|UNREAD)")
     far = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": far: ([0-9]+)\r?\n\Z")
     yielded = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": held: ([0-9a-f]{40}|[0-9a-f]{64})\r?\n\Z")
+    graced = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": grace: ([0-9]{1,4})\r?\n\Z")
     held: Held | None = None
     ambiguous = False
     sentinel: int | None = None
@@ -2919,6 +2941,9 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
             far_pid = pid.group(1).decode()
             if pid.start() > 0:
                 out.write(line[: pid.start()] + b"\n")
+            return
+        if released and settled is not None and (match := graced.fullmatch(line)):
+            settled(match.group(1).decode())
             return
         found = reported.search(line)
         if found:
@@ -3147,7 +3172,7 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
             if far_pid is None:
                 child.kill()
         end_far(box, far_pid, why.signum, stop, local=local,
-                wait=graces.seconds(graces.LEG, {}) if stop_wait is None else stop_wait)
+                wait=graces.seconds(graces.LEG, {}) if stop_wait is None else stop_wait())
         if child is not None and child.stdout is not None:
             child.stdout.close()
         raise

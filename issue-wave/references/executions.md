@@ -232,9 +232,9 @@ own hold) is the exception: it takes no group of its own unless it has its own `
 stopping it alone can leave its children running. Stop the enclosing wrapper, whose group kill
 reaches everything the nested one started. What leaves the group (a process that calls `setsid`
 itself, a `bg-run.sh spawn` run) is not the wrapper's to end, and the command has no controlling
-terminal, so a program that opens `/dev/tty` (a password prompt) finds none. Where a project's runner
-needs more than 10 s to end on a TERM, set `FLEET_RUNNER_GRACE` to those seconds where the runs
-are started: every layer's grace is built on it.
+terminal, so a program that opens `/dev/tty` (a password prompt) finds none. A project whose runner
+needs over 10 s to end on a TERM says so in `.github/fleet-leg` (`stop-grace <s>`, grammar 8);
+`FLEET_RUNNER_GRACE`, where set, wins (`graces.py`).
 
 **Setup per native box.** From an ssh session the inhibitor needs a polkit grant that stock
 Ubuntu does not give: `/etc/polkit-1/rules.d/50-fleet-inhibit.rules`, installed by the Linux

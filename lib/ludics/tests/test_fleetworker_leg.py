@@ -50,7 +50,8 @@ class Stream(unittest.TestCase):
     """The leg's status is the sentinel's when it came, else the far side's own, and ssh's 255 with
     no sentinel is UNREACHABLE (4), since a runner's 255 always comes with one."""
 
-    def run_far(self, script: str, *, local: bool, ran: mock.Mock | None = None) -> tuple[int | leg.Held, str, str]:
+    def run_far(self, script: str, *, local: bool, ran: mock.Mock | None = None,
+                settled: mock.Mock | None = None) -> tuple[int | leg.Held, str, str]:
         out, said, err = io.BytesIO(), io.StringIO(), io.StringIO()
 
         class Out:
@@ -66,8 +67,15 @@ class Stream(unittest.TestCase):
 
         bash = shutil.which("bash") or "/bin/bash"
         with contextlib.redirect_stderr(err), mock.patch.object(leg.sys, "stdout", Out()):
-            rc = leg.stream([bash, "-s"], script, "box", "t0k", local=local, ran=ran)
+            rc = leg.stream([bash, "-s"], script, "box", "t0k", local=local, ran=ran, settled=settled)
         return rc, out.getvalue().decode(), said.getvalue() + err.getvalue()
+
+    def test_the_far_sides_grace_is_told_and_only_its_own_whole_line(self) -> None:
+        settled = mock.Mock()
+        rc, out, _ = self.run_far("printf 'execution-leg t0k: grace: 20\\nexecution-leg other: grace: 7\\n"
+                                  "x execution-leg t0k: grace: 8\\nexecution-leg t0k: exit: 0\\n'\n", local=False, settled=settled)
+        self.assertEqual((rc, out), (0, "execution-leg other: grace: 7\nx execution-leg t0k: grace: 8\nexecution-leg: exit: 0\n"))
+        self.assertEqual(settled.mock_calls, [mock.call("20")])
 
     def test_the_sentinel_is_the_status_and_every_line_passes_through(self) -> None:
         rc, out, _ = self.run_far("echo one\nprintf 'execution-leg t0k: exit: 125\\n'\nexit 0\n", local=False)
@@ -1245,9 +1253,24 @@ class GrammarFloor(unittest.TestCase):
                               capture_output=True, text=True)
         self.assertEqual((done.returncode, done.stdout), (0, "[tools/o.sh][30]"))
         # A met floor is no licence: a line this reader cannot read still refuses, as without one.
-        rc, why = self.pin("requires-grammar 1\nstop-grace 30\n")
+        rc, why = self.pin("requires-grammar 1\nstart-grace 30\n")
         self.assertEqual(rc, 1)
-        self.assertTrue(why.startswith(".github/fleet-leg line 2 is not one the fleet reads (stop-grace 30)"), why)
+        self.assertTrue(why.startswith(".github/fleet-leg line 2 is not one the fleet reads (start-grace 30)"), why)
+
+    def test_a_stop_grace_is_one_whole_number_of_at_most_four_digits(self) -> None:
+        """graces.py's THE PROJECT'S LINE."""
+        header = "requires-grammar 8\n"
+        for value in ("0", "35", "9999"):
+            done = subprocess.run([self.bash, "-c", leg.PIN + 'pin_grammar "$1" && printf "[%s]" "$pin_grace"', "x",
+                                   f"{header}pin-flag --x\n stop-grace\t{value} \n"], capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stdout), (0, f"[{value}]"))
+        for line in ("stop-grace", "stop-grace x", "stop-grace -1", "stop-grace 1.5", "stop-grace 5s", "stop-grace 5 s", "stop-grace 12345",
+                     "stop-grace 5\r", "stop-grace 5\nstop-grace 5"):
+            with self.subTest(line=line):
+                rc, why = self.pin(header + line)
+                self.assertEqual(rc, 1)
+                self.assertIn("is not one the fleet reads (stop-grace", why)
+        self.assertIn("open it with requires-grammar 8", self.pin("stop-grace 5")[1])
 
     def test_a_newer_reader_accepts_its_directive_under_the_floor_and_asks_for_it_without(self) -> None:
         self.assertEqual(self.pin("requires-grammar 2\nmin-free-gib 30\n", reader=self.NEXT), (0, ""))

@@ -8263,6 +8263,28 @@ legstop "a leg stopped in its control run stops too" "$TMP/leg-stop.pid" --contr
   sh -c 'if [ -e broken ]; then echo $$ > "$1"; exec sleep 120; fi; exit 0' x "$TMP/leg-stop.pid"
 [ -z "$(git -C "$lwt" status --porcelain)" ] && ok "...the control patch reverted over the connection the stop cut" ||
   ko "the stopped control left the worktree: $(git -C "$lwt" status --porcelain) -- $(cat "$lst/log")"
+# THE PROJECT'S LINE (graces.py, ludics#935): with no FLEET_RUNNER_GRACE, the tested commit's stop-grace, which
+# the caller's checkout does not have, is the figure of every layer: the box's slot, the leg and bg-run.sh.
+git -C "$lsrc" checkout -q -B leg-grace claude/topic && mkdir -p "$lsrc/.github" &&
+  printf 'requires-grammar 8\nstop-grace 20\n' > "$lsrc/.github/fleet-leg" && git -C "$lsrc" add .github/fleet-leg &&
+  git -C "$lsrc" commit -q -m "stop grace" && git -C "$lsrc" push -q "$lremote" leg-grace || ko "could not stage a stop grace (setup)"
+rm -f "$TMP/leg-grace.env"
+lst=$(env -u FLEET_RUNNER_GRACE bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" spawn "$TMP/leg runs" -- env SHIM_SSH_LOCAL=other SHIM_SSH_SESSION=1 \
+  "${FWL[@]}" execution leg --request leg-o --rev leg-grace --checkout "$lco" --worktree "$lwt" -- \
+  sh -c 'echo "$FLEET_RUNNER_GRACE" > "$1.new"; mv "$1.new" "$1"; exec sleep 120' x "$TMP/leg-grace.env")
+for i in $(seq 150); do [ -s "$TMP/leg-grace.env" ] && break; sleep 0.2; done
+if [ -s "$TMP/leg-grace.env" ]; then
+  [ "$(cat "$TMP/leg-grace.env")" = 20 ] && ok "a leg hands its runner's slots the tested commit's stop-grace" || ko "the runner's figure: $(cat "$TMP/leg-grace.env")"
+  [ "$(sed -n 3p "$lst/pid") $(cat "$lst/grace" 2>/dev/null)" = "35 45" ] && ok "...and tells bg-run.sh its rung, over the one recorded at the start" ||
+    ko "the recorded grace: $(sed -n 3p "$lst/pid"), the leg's: $(cat "$lst/grace" 2>&1)"
+  ! grep -q "execution-leg [0-9a-f]*: grace:" "$lst/log" && ok "...its report not passed on" || ko "the report reached the log: $(cat "$lst/log")"
+  expect "...and a stop of it ends the leg" 0 "^STOPPED $lst: process group" -- bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" stop "$lst"
+  for i in $(seq 200); do grep -q "^EXECUTION LEG STOP other: the leg (pid [0-9]*) has ended$" "$lst/log" && break; sleep 0.2; done
+  grep -q "(SIGTERM, then SIGKILL after 30s)$" "$lst/log" && ok "...the box's slot giving the runner's group 30 s" || ko "the slot's grace: $(cat "$lst/log")"
+else
+  ko "the runner of the leg with a stop grace never started: $(cat "$lst/log")"
+fi
+git -C "$lsrc" checkout -q main
 fixture_done leg-o
 # ...and on the caller's own box, where the far shell shares the leg's process group, a hangup to the
 # whole group (a closed terminal) reaches that shell too, which must still revert the control patch.
@@ -10025,6 +10047,27 @@ for gc in 12:22:cleaned 0:10:cut; do
   fi
   bgkill "$bgd"
 done
+# THE PROJECT'S LINE (graces.py, ludics#935): with nothing exported, the stop-grace committed in the checkout the
+# batch starts in is the figure of the slot and of bg-run.sh's record alike.
+grepo="$TMP/grace-repo"
+grace_line() { # <line>: commit a .github/fleet-leg with it
+  mkdir -p "$grepo/.github" && printf 'requires-grammar 8\n%s\n' "$1" > "$grepo/.github/fleet-leg" && git -C "$grepo" add .github &&
+    git -C "$grepo" -c user.name=t -c user.email=t@t commit -q -m "$1" || ko "could not commit $1 (setup)"
+}
+git init -q "$grepo" && grace_line "stop-grace 12"
+bgd=$(cd "$grepo" && env -u FLEET_RUNNER_GRACE "${FWS3[@]}" execution slot --cpu --bg "$TMP/slot-bg-line" -- \
+  sh -c 'echo "$FLEET_RUNNER_GRACE" > "$1.new"; mv "$1.new" "$1"; exec sleep 120' x "$TMP/grace-line.env")
+for _ in $(seq 100); do [ -s "$TMP/grace-line.env" ] && break; sleep 0.2; done
+[ "$(sed -n 3p "$bgd/pid") $(cat "$TMP/grace-line.env" 2>/dev/null)" = "37 12" ] && ok "a project's stop-grace is bg-run.sh's record and the batch's figure" ||
+  ko "the record and the figure: $(sed -n 3p "$bgd/pid") $(cat "$TMP/grace-line.env" "$bgd/log" 2>&1)"
+"$BGR" stop "$bgd" > /dev/null
+grep -q "(SIGTERM, then SIGKILL after 22s)$" "$bgd/log" && ok "...and the slot's grace is built on it" || ko "the slot's grace: $(cat "$bgd/log")"
+bgkill "$bgd"
+grace_line "stop-grace soon"
+# shellcheck disable=SC2016 # the inner sh expands these
+expect "a stop-grace that is not a whole number is refused before the slot is taken" 2 \
+  "execution slot: .github/fleet-leg line 2 is not one the fleet reads (stop-grace soon)" -- \
+  env -u FLEET_RUNNER_GRACE sh -c 'cd "$1" && shift && "$@"' x "$grepo" "${FWS[@]}" execution slot -- true
 expect "a FLEET_RUNNER_GRACE that is not a whole number is refused before the slot is taken" 2 \
   "execution slot: FLEET_RUNNER_GRACE must be a whole number" -- env FLEET_RUNNER_GRACE=soon "${FWS[@]}" execution slot -- true
 expect "--bg on a host with no fleet name is refused in the foreground" 2 "no fleet name" -- \
