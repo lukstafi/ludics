@@ -969,8 +969,8 @@ gh_verdict() {
 tok_grep="grep -Hnos -e GH_TOKEN -e GITHUB_TOKEN -e gh-token.sh"
 # tmux_tok_advice <names>: how to stop new sessions getting the variables of $ghenv, of which the
 # server's global environment holds <names>. Those are unset there, which costs no live session (a
-# box in a wave always has workers, so kill-server is no repair, #588). This session exporting none,
-# any other comes from the startup files of the default shell, which unsetting would not reach.
+# box in a wave always has workers, so kill-server is no repair, #588). Any other comes from this
+# session where it exports one, else from the default shell's startup files: unsetting reaches neither.
 tmux_tok_advice() {
   local v tmx fix="" files
   files="on $BOX, remove the line ($tok_grep ~/.zshenv ~/.bashrc ~/.config/fleet/env.sh lists the lines without their values) and try again"
@@ -978,7 +978,9 @@ tmux_tok_advice() {
   for v in $1; do
     case " $ghenv " in *" $v "*) fix="$fix && $tmx set-environment -gu $v" ;; esac
   done
-  if [ -z "$fix" ]; then printf '%s\n' "its default shell's startup files export it: $files"
+  if [ -z "$fix" ] && [ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then
+    printf '%s\n' "this session exports one itself: drop that first (\`fleet-worker.sh preflight $BOX\` names the repair)"
+  elif [ -z "$fix" ]; then printf '%s\n' "its default shell's startup files export it: $files"
   elif [ -z "$tmx" ]; then printf '%s\n' "$tmux_no_command"
   else printf '%s\n' "the server's global environment holds it: on $BOX, run \`${fix# && }\` and try again (new sessions lose it; running workers keep theirs); if a new session still gets one, its default shell's startup files export it too: $files"
   fi
@@ -1002,9 +1004,8 @@ tmux_gh_release() {
 # shell). Returns 1 with tmux_gh_msg set on a failure; tmux_gh_down says GitHub did not answer.
 # A new session that carries a GitHub token variable fails too, however well its credential works: a
 # CLI worker started there hands the token to every process it starts (ludics-lite#567, #588). Only
-# a variable the probe session was read to hold fails; with no result there is none. When this
-# session exports one itself, the server is not judged for it: PREFLIGHT's THE TOKEN IN THE
-# ENVIRONMENT says what becomes of such a session.
+# a variable the probe session was read to hold fails; with no result there is none. On a box with no
+# gh-token.sh, a session that exports one itself passes: PREFLIGHT's THE TOKEN IN THE ENVIRONMENT.
 # The session is not iw-*, so no `ls` reads it as a worker. With hold, the caller releases
 # a successful probe after publishing the worker, or on EXIT if it refuses before then.
 tmux_gh_check() {
@@ -1035,7 +1036,9 @@ tmux_gh_check() {
     done
     [ -n "$launcher" ] || tmux_gh_release
     gh_read "$pd"
-    [ -z "$ghenv" ] || [ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] || tok=1
+    if [ -n "$ghenv" ]; then
+      if [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] || [ -e "$HOME/.config/fleet/gh-token.sh" ] || [ -L "$HOME/.config/fleet/gh-token.sh" ]; then tok=1; fi
+    fi
     gh_verdict && [ "$ghst" = ok ] && [ -n "$want" ] && [ "$ghlast" != "$want" ] && srv="gh api user answers as $ghlast, not as $want"
   else
     rm -rf "$pd" "$pf"
@@ -1407,6 +1410,7 @@ gh_down=""
 #   - a caller that sets one for one call on purpose (`GH_TOKEN=... fleet-worker.sh preflight ...`)
 #     is refused where that box is this one: the script cannot tell it from an export. Drop it from
 #     the call, since gh's stored login is what a worker uses. It does not cross ssh to another box.
+#     `unstick`, which has no preflight, refuses it only where the resumed worker's session gets it.
 #   - a box with no gh-token.sh, a CI runner say, is not a fleet box: a token its session exports may
 #     be its one credential, and passes as any that `gh api user` accepts, in the session and in the
 #     tmux server alike. Where the session exports none, a server that gives one is still refused.

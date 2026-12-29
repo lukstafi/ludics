@@ -3636,6 +3636,11 @@ expect "a resume refuses against a tmux server whose GitHub credential is dead" 
 expect "...or gives a worker a GitHub token (#588)" 1 "UNSTICK REFUSED testbox/wo: the running tmux server on testbox gives a new session GH_TOKEN: .*set-environment -gu GH_TOKEN\`" -- \
   "$FW" unstick testbox wo --message "$TMP/msg.md"
 "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-environment -gu GH_TOKEN
+# A resume has no preflight to refuse the session's own export: the server it would start takes it.
+mkdir -p "$HOME/.config/fleet"; printf 'export GH_TOKEN=ghp_dead\n' > "$HOME/.config/fleet/gh-token.sh"; chmod 600 "$HOME/.config/fleet/gh-token.sh"
+expect "...or, with no server running, would start one from a session that exports one" 1 "UNSTICK REFUSED testbox/wo: a tmux server started from this session on testbox gives a new session GH_TOKEN: .*; this session exports one itself: drop that first (\`fleet-worker.sh preflight testbox\` names the repair)" -- \
+  env GH_TOKEN=ghp_dead FLEET_TMUX_SOCKET="fwtest-none-$$" "$FW" unstick testbox wo --message "$TMP/msg.md"
+rm "$HOME/.config/fleet/gh-token.sh"
 "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" kill-session -t =holder374
 cmp -s "$ISSUE_WAVE_STATE/workers/wo/meta" "$TMP/meta.before" && [ -f "$ISSUE_WAVE_STATE/workers/wo/exit" ] && ok "...leaving meta and exit as they were" || ko "meta or exit changed by a GitHub refusal"
 expect "...and with no server running, against the credential of the shell that would start one" 1 "UNSTICK REFUSED testbox/wo: GitHub credential refused in a non-interactive session on testbox (gh api user: gh: Bad credentials (HTTP 401))" -- \

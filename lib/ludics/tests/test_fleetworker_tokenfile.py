@@ -25,12 +25,14 @@ class TokenFile(unittest.TestCase):
             sourced = home / "sourced"
             token.write_text(f"touch {shlex.quote(str(sourced))}\nexport GH_TOKEN=fixture\n")
             token.chmod(0o600)
+            gh = home / "gh"
+            gh.write_text("#!/bin/sh\necho fixture\n")
+            gh.chmod(0o755)
             uid = os.getuid() if owned else os.getuid() + 1
             listing = f"{mode} 1 {uid} 0 0 Jan 1 00:00 {token}"
             script = f"""set -eu
 BOX=testbox BOX_IS_LOCAL=1 gh_timeout=5 tok_grep=grep
 bounded() {{ shift; "$@"; }}
-gh() {{ printf '%s\\n' fixture; }}
 note() {{ printf '%s\\n' "$*"; }}
 ls() {{
   [ "$1" != -lnde ] || [ {shlex.quote(acl)} != unreadable ] || return 1
@@ -41,7 +43,8 @@ ls() {{
 }}
 """ + TOKEN_CHECK + '\nprintf "tokbad=%s\\n" "$tokbad"\n'
             result = subprocess.run(["/bin/bash", "-c", script], text=True, capture_output=True,
-                                    env={**os.environ, "HOME": str(home), "GH_TOKEN": "fixture"})
+                                    env={**os.environ, "HOME": str(home), "GH_TOKEN": "fixture",
+                                         "PATH": f"{home}{os.pathsep}{os.environ['PATH']}"})
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout, sourced.exists()
 
