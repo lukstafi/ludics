@@ -1638,9 +1638,10 @@ out=$(: > "$TMP/state/hold-rog.releasing"; perl -e 'use Fcntl ":flock"; open(F, 
 [ "$rc" -eq 4 ] && alive "$lane_pid" \
   && ok "...and any hold, while another run has the holder mutex (rc=$rc)" \
   || ko "unhold --if-held-by went on without the mutex (rc=$rc) -- $out"
-chmod a-w "$WAKE_LAB_LOCK_DIR/rog.hold.lock"
+# A directory in the lock file's place cannot be written by root either; the flock stays with the file.
+mv "$WAKE_LAB_LOCK_DIR/rog.hold.lock" "$TMP/moved.lock"; mkdir -p "$WAKE_LAB_LOCK_DIR/rog.hold.lock"
 out=$(held_kick "rog-lan rog-nv-wsl" "$HOLDER_ANSWERS" 2>&1); rc=$?
-chmod u+w "$WAKE_LAB_LOCK_DIR/rog.hold.lock"
+rmdir "$WAKE_LAB_LOCK_DIR/rog.hold.lock"; mv "$TMP/moved.lock" "$WAKE_LAB_LOCK_DIR/rog.hold.lock"
 [ "$rc" -ne 0 ] && grep -q "hold lock's line could not be renewed" <<<"$out" && alive "$lane_pid" \
   && ok "...and so is one that cannot renew the line, the holder left running (rc=$rc)" \
   || ko "a --hold that could not renew the line (rc=$rc) -- $out"
