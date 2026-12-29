@@ -527,7 +527,7 @@ class Files(Checkout):
 
 def untraced(root: Path) -> set[str]:
     """The unit modules that CI's shards run and no trace does."""
-    ran = {f"lib/{module.replace('.', '/')}.py" for module in cast(list[str], runner.modules(root / "lib"))}
+    ran = {lat(f"lib/{module.replace('.', '/')}.py") for module in cast(list[str], runner.modules(root / "lib"))}
     return ran - {*suitemap.suites(Tree(str(root)))}
 
 
@@ -537,7 +537,7 @@ class Runs(unittest.TestCase):
         self.assertEqual(untraced(ROOT), set(), f"put each directly in {owed.UNITS}, where a trace finds it")
         root, elsewhere = scratch(self), {"lib/test_probe.py", "lib/ludics/tests/sub/test_probe.py"}
         write(root, dict.fromkeys(elsewhere | {"lib/ludics/__init__.py", "lib/ludics/tests/__init__.py",
-                                               "lib/ludics/tests/sub/__init__.py", "lib/ludics/tests/test_probe.py"}, ""))
+                                               "lib/ludics/tests/sub/__init__.py", "lib/ludics/tests/test_probe.py", "lib/ludics/tests/test_\u03c0.py"}, ""))
         self.assertEqual(untraced(root), elsewhere)
 
     def test_every_run_of_the_live_jobs_is_dealt_once_and_a_section_by_its_exact_name(self) -> None:
