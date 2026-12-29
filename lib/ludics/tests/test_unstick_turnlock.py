@@ -23,7 +23,7 @@ from ludics.fleetworker import farside
 
 
 class TurnLock(unittest.TestCase):
-    NO_NAPS = 'sleep() { [ "$1" = 0.5 ] || command sleep "$1"; }\n'  # turn_clear's alone
+    NO_NAPS = 'sleep() { [ "${FUNCNAME[2]:-}" = turn_clear ] || command sleep "$1"; }\n'  # turn_clear's alone, through nap
 
     def setUp(self) -> None:
         # The record under a name that reads as a glob, through a symlink: both as a state path may be.

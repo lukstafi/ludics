@@ -188,6 +188,39 @@ class FleetWorker(unittest.TestCase):
         self.assertIn('dir=$(fleet_worker "$fw" execution slot --bg', tiprun.FAR)
 
 
+class LocalScript(unittest.TestCase):
+    """What a local far side reads its script from: a file with no name, and the pipe where there is none."""
+
+    # Jobs in the background, a line read by the shell and one by a process it starts, and a function longer than the block bash
+    # reads: each moves or shares the script's offset, and a shell that lost its place skips or repeats a line.
+    TAIL = ("[ -f /dev/stdin ] && echo file || echo pipe\n"
+            + "".join(f'( sleep 0.01; /bin/echo job >/dev/null ) &\n/bin/echo {i}\n' for i in range(40))
+            + "long() {\n" + ": a line of a function that spans blocks\n" * 3000 + "}\nlong\n"
+            + "wait\nIFS= read -r line; echo \"$line\"\nthe line the shell reads itself\n"
+            + "sh -c 'IFS= read -r line; echo \"child $line\"'\nreads one line\necho \"args=$*\"\n")
+
+    def said(self) -> list[str]:
+        done = run_on(coordinator(), "hub", self.TAIL, ["a b", "c"], capture=True)
+        self.assertEqual(done.rc, 0)
+        return done.out.splitlines()
+
+    @unittest.skipUnless(os.path.exists("/dev/stdin"), "no /dev/stdin to look at")
+    def test_the_file_and_the_pipe_run_the_same_script(self) -> None:
+        rest = [*map(str, range(40)), "the line the shell reads itself", "child reads one line", "args=a b c"]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tempfile, "tempdir", d):
+            self.assertEqual(self.said(), ["file", *rest])
+            self.assertEqual(os.listdir(d), [])
+        with mock.patch.object(tempfile, "TemporaryFile", side_effect=OSError(28, "No space left on device")):
+            self.assertEqual(self.said(), ["pipe", *rest])
+
+    def test_a_file_that_cannot_be_written_whole_is_not_used(self) -> None:
+        full = mock.Mock()
+        full.write.side_effect = OSError(28, "No space left on device")
+        with mock.patch.object(tempfile, "TemporaryFile", return_value=full):
+            self.assertEqual(self.said()[-1], "args=a b c")
+        full.close.assert_called_once_with()
+
+
 HOLD_LOCK_GUARD = r"""
 hold_lock_guard() {
   perl -MFcntl=:flock -e '
