@@ -1279,7 +1279,7 @@ class Narrowing(unittest.TestCase):
             with self.subTest(case):
                 self.assertCountEqual(keys(new), ["m.py", "m.py:NEW", "m.py:g"])
         # The last line of a string is no comment, and a comment that was there is the next statement's.
-        self.assertEqual(keys('s = """\n# a\n# b"""\nNEW = 1\nX = 1\n', 's = """\n# b"""\nX = 1\n'), ["m.py", "m.py:NEW"])
+        self.assertEqual(keys('s = """\n# a"""\nNEW = 1\nt = 1  # """\nX = 1\n', 's = """\nt = 1  # """\nX = 1\n'), ["m.py", "m.py:NEW"])
         self.assertEqual(keys("# Of X.\nNEW = 1\nX = 1\n", "# Of X.\nX = 1\n"), ["m.py", "m.py:NEW"])
         # A removed one, the first one of a module, and an old version that does not parse.
         self.assertEqual(keys(old, both), ["m.py"])
