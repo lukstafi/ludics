@@ -324,7 +324,7 @@ class Holds(MergeCase):
                     self.assertEqual([c for c in self.calls() if c[:3] == ["api", "-X", "POST"]], [])
 
     def test_a_coordinators_hold_stops_the_merge_until_its_comment_is_deleted(self) -> None:
-        """The comment issue-wave's references/shared-library.md (step 3) has a coordinator post on every
+        """The comment issue-wave's references/shared-library.md has a coordinator post on every
         other PR (#2300), spelled as the page spells it: it names no head, so a push does not lift it, and no
         option goes over it."""
         comment = {"html_url": "u", "body": "ship-pr-evidence: owes coordinator-hold-post-no-result\n\nThe coordinator"
