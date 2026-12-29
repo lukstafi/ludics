@@ -176,6 +176,12 @@ class RunRecord:
             raise refuse(f"cannot write its record: {exc}")
         return record
 
+    def withdraw(self) -> None:
+        """Take the claim back, for a hold refused before its command: the directory is empty again."""
+        for name in ("request", "pid", "held"):
+            with contextlib.suppress(OSError):
+                os.unlink(self.path(name))
+
     def launch(self, command: Sequence[str]) -> int:
         """Write the launch-time facts and open the command's transcript: its descriptor, to be the
         command's stdout and stderr. A failure refuses the hold before its command starts."""

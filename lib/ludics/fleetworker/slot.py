@@ -43,8 +43,9 @@ brief:
   process. Its conditions, a fail-closed allowlist: the registry was read (else exit 4) and holds ``<id>`` as
   an outstanding measurement WINDOW on this box, so a plain measurement is refused like an unknown id; the
   box's slot count reads; no enclosing hold of ``<id>`` is live, since that one may have gone on without a
-  slot; every slot file and ``measurement.lock`` was locked. The opening published just before the command
-  then has the registry confirm the window under its own lock. A refusal leaves the window open.
+  slot; every slot file and ``measurement.lock`` was locked, the latter against every other live hold of
+  ``<id>``, for the same reason. The opening published just before the command then has the registry confirm
+  the window under its own lock. A refusal leaves the window open, and the ``--record`` directory empty.
 - THE DRAIN (ludics-lite#481): a ``hold --request`` takes every slot of the box before its command
   starts, so no batch runs beside a measurement. Drained, and just before the command, the hold of a
   window publishes its opening and its ``--deadline`` on the anchor, from any box (registry.py's THE
@@ -1510,19 +1511,24 @@ def hold(box: str, inhibitor: Guard | None, why: str, hold_lock: str, marker: st
                            if name.startswith("slot.") and name[5:].isdigit() and name[5:].isascii())
         except OSError as exc:
             raise cli.Exit(1, f"{HOLD_PREFIX} REFUSED {box}: cannot list drain directory {shlex.quote(directory)}: {exc}; nothing started")
+
+        def refused(why: str) -> cli.Exit:
+            if record is not None:
+                record.withdraw()
+            return cli.Exit(1, f"{HOLD_PREFIX} REFUSED {box}: --exclusive{why}")
+
+        def unlocked(what: str, exc: OSError) -> cli.Exit:
+            return refused(f", and {what} cannot be locked: {exc}; nothing started, and the window stays open: hold again,"
+                           f" or `execution conclude {request} --never-started`")
+
         # A hold nested in a live hold of this same measurement finds the slots held by its
         # enclosing one, and waiting for them would wait for itself.
         nested = os.environ.get("FLEET_MEASUREMENT_HELD") == marker and _is_held(hold_lock) is True
         if nested:
             if exclusive:
-                raise cli.Exit(1, f"{HOLD_PREFIX} REFUSED {box}: --exclusive inside a live hold of {request}, whose slots this"
-                                  " one cannot vouch for: give the option to the outer hold; nothing started")
+                raise refused(f" inside a live hold of {request}, whose slots this one cannot vouch for: give the option"
+                              " to the outer hold; nothing started")
             indices = set[int]()
-
-        def unlocked(what: str, exc: OSError) -> cli.Exit:
-            return cli.Exit(1, f"{HOLD_PREFIX} REFUSED {box}: --exclusive, and {what} cannot be locked: {exc}; nothing started,"
-                               f" and the window stays open: hold again, or `execution conclude {request} --never-started`")
-
         for index in sorted(indices):
             try:
                 path = os.path.join(directory, f"slot.{index}")
@@ -1541,7 +1547,13 @@ def hold(box: str, inhibitor: Guard | None, why: str, hold_lock: str, marker: st
         # same measurement is not refused, and inherited by the whole command tree. Fail-open.
         try:
             descriptor = os.open(hold_lock, os.O_CREAT | os.O_RDWR, 0o644)
-            fcntl.flock(descriptor, fcntl.LOCK_SH)
+            if exclusive:  # a live hold of this measurement may have gone on without a slot this one has now
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    errline(f"{HOLD_PREFIX} {box}: measurement {request} waits for another live hold of it to end")
+                    fcntl.flock(descriptor, fcntl.LOCK_EX)
+            fcntl.flock(descriptor, fcntl.LOCK_SH)  # shared again: a hold nested in this one takes it too
             os.set_inheritable(descriptor, True)
         except OSError as exc:
             if exclusive:

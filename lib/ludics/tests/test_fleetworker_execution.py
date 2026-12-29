@@ -2153,6 +2153,9 @@ class ConcludeOrder(unittest.TestCase):
                     execution.cmd_execution(cfg, args)
                 self.assertEqual(raised.exception.rc, 9)
                 self.assertEqual(read.call_args.args[1], ["conclude", *form, *flags])
+        # A hand-back's own --from-run is its option, wherever it stands.
+        self.assertEqual(execution.form_first(["conclude", "--request", "q", "--from-run", "/r", "--standing-handback", "--verdict", "pass"]),
+                         ["conclude", "--standing-handback", "--request", "q", "--from-run", "/r", "--verdict", "pass"])
 
     def test_the_other_forms_are_left_as_they_came(self) -> None:
         for args in (["conclude"], ["conclude", "/p.json"], ["conclude", "/p.json", "--observed-from", "/c"],

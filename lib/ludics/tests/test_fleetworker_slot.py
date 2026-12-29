@@ -585,6 +585,40 @@ class ExclusiveHold(unittest.TestCase):
         self.assertEqual((rc, started), (1, False))
         self.assertIn("--exclusive inside a live hold of m", said)
 
+    def test_it_waits_out_a_live_hold_that_went_on_without_a_slot(self) -> None:
+        box = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, box, True)
+        path = os.path.join(box, "measurement.lock")
+        degraded = open(path, "w")
+        self.addCleanup(degraded.close)
+        fcntl.flock(degraded, fcntl.LOCK_SH)  # and no slot: it warned of each, and its command runs
+        said: list[str] = []
+
+        def say(line: str) -> None:
+            said.append(line)
+            if "waits for another live hold" in line:
+                run.assert_not_called()
+                degraded.close()
+
+        with mock.patch.object(slot, "errline", side_effect=say), mock.patch.dict(os.environ), \
+                mock.patch.object(slot, "run_command", side_effect=cli.Exit(0)) as run, self.assertRaises(cli.Exit):
+            os.environ.pop("FLEET_MEASUREMENT_HELD", None)
+            slot.hold("testbox", None, "w", path, "testbox m", 1, ["true"], None, exclusive=True)
+        self.assertEqual(said[0], "EXECUTION HOLD testbox: measurement m waits for another live hold of it to end")
+        run.assert_called_once()
+        with open(path) as nested:  # shared again, so a hold nested in this one is not kept out
+            fcntl.flock(nested, fcntl.LOCK_SH | fcntl.LOCK_NB)
+
+    def test_a_refusal_leaves_the_record_directory_free_for_the_next_hold(self) -> None:
+        record = os.path.join(tempfile.mkdtemp(), "r")
+        self.addCleanup(shutil.rmtree, os.path.dirname(record), True)
+        for shut, outer in (("slot.2", False), ("measurement.lock", False), ("", True)):
+            with self.subTest(shut=shut, outer=outer):
+                refused = self.held(self.records(self.WINDOW), "--exclusive", "--record", record, shut=shut, outer=outer)
+                self.assertEqual(refused[::3], (1, False))
+                self.assertEqual(os.listdir(record), [])
+        self.assertEqual(self.held(self.records(self.WINDOW), "--exclusive", "--record", record)[::3], (0, True))
+
     def test_it_goes_with_a_request_and_no_worktree(self) -> None:
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")
         for args in (["--exclusive"], ["--exclusive", "--request", "m", "--worktree", "/w", "--rev", "main"]):

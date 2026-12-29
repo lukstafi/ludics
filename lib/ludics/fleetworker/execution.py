@@ -1891,18 +1891,20 @@ def flag_values(args: list[str], names: Sequence[str], usage: str) -> dict[str, 
     return values
 
 
-CONCLUDE_FORMS = {"--from-run": 2, "--from-bg-run": 2, "--unreached-leg": 2, "--standing-handback": 1}  # the words each takes
+RUN_FORMS = ("--from-run", "--from-bg-run", "--unreached-leg")  # each with a <run-dir>
 
 
 def form_first(args: list[str]) -> list[str]:
-    """``conclude``'s arguments with its form's flag and operand first, whatever ``--name <value>`` pairs come
+    """``conclude``'s arguments with its form's flag and <run-dir> first, whatever ``--name <value>`` pairs come
     before them; unchanged where no form is in a flag's place."""
-    i = 1
+    i, at = 1, 0
     while i < len(args) and args[i].startswith("--"):
-        if words := CONCLUDE_FORMS.get(args[i]):
-            return [args[0], *args[i : i + words], *args[1:i], *args[i + words :]]
+        if args[i] == "--standing-handback":  # whose own option --from-run is no form then
+            return [args[0], args[i], *args[1:i], *args[i + 1 :]]
+        if not at and args[i] in RUN_FORMS:
+            at = i
         i += 2
-    return args
+    return [args[0], *args[at : at + 2], *args[1:at], *args[at + 2 :]] if at else args
 
 
 def run_dir_arg(args: list[str], mode: str, where: str) -> str:
