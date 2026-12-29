@@ -895,30 +895,26 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
     def test_a_test_that_borrows_the_callers_identity_is_red_under_foreign_env(self):
         """#2338: such a test passed from a coordinator's session and was red first in CI, which has
         none. The package is the real one, and each variable it reads an identity from is set."""
-        with tempfile.TemporaryDirectory(prefix="python-shards-borrow-") as temporary:
-            root = Path(temporary).resolve()
-            (root / "scripts").mkdir()
-            shutil.copy(ROOT / "scripts/run-python-tests.py", root / "scripts")
-            shutil.copytree(ROOT / "lib/ludics", root / "lib/ludics", ignore=shutil.ignore_patterns("tests", "__pycache__"))
-            (root / "lib" / "test_borrows.py").write_text(
-                "import os, unittest\nfrom ludics.fleetworker import config, identity\n"
-                "class T(unittest.TestCase):\n    def test_borrows(self):\n"
-                "        identity.check_identity(config.load_config('fleet-worker.sh', os.environ))\n",
-                encoding="utf-8")
-            names = subprocess.run(
-                [str(ROOT / "scripts/py"), "-c",
-                 "from ludics.fleetworker.identity import IDENTITY; print(*(name for name, _ in IDENTITY))"],
-                capture_output=True, text=True, check=True).stdout.split()
-            self.assertIn("FLEET_COORDINATOR", names)
-            for argv in (["--modules", "test_borrows"], ["--all"]):
-                for flag, rc in (([], 0), (["--foreign-env"], 1)):
-                    with self.subTest(argv=argv, flag=flag):
-                        done = subprocess.run(
-                            [str(ROOT / "scripts/py"), str(root / "scripts/run-python-tests.py"), *argv, *flag],
-                            capture_output=True, text=True, check=False,
-                            env={**os.environ, **dict.fromkeys(names, "borrowed"), "PYTHON_TEST_CUTS": ""})
-                        self.assertEqual(done.returncode, rc, done.stderr)
-                        self.assertEqual("no coordinator identity: " in done.stderr, bool(flag), done.stderr)
+        root = self.modules_tree(test_borrows=(
+            "import os, unittest\nfrom ludics.fleetworker import config, identity\n"
+            "class T(unittest.TestCase):\n    def test_borrows(self):\n"
+            "        identity.check_identity(config.load_config('fleet-worker.sh', os.environ))\n"))
+        shutil.copytree(ROOT / "lib/ludics", root / "lib/ludics", ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        # Not run_tree's own interpreter, which may be too old for the package.
+        names = subprocess.run(
+            [str(ROOT / "scripts/py"), "-c",
+             "from ludics.fleetworker.identity import IDENTITY; print(*(name for name, _ in IDENTITY))"],
+            capture_output=True, text=True, check=True).stdout.split()
+        self.assertIn("FLEET_COORDINATOR", names)
+        for argv in (["--modules", "test_borrows"], ["--all"]):
+            for flag, rc in (([], 0), (["--foreign-env"], 1)):
+                with self.subTest(argv=argv, flag=flag):
+                    done = subprocess.run(
+                        [str(ROOT / "scripts/py"), str(root / "scripts/run-python-tests.py"), *argv, *flag],
+                        capture_output=True, text=True, check=False,
+                        env={**os.environ, **dict.fromkeys(names, "borrowed"), "PYTHON_TEST_CUTS": "", "TMPDIR": str(root / "tmp")})
+                    self.assertEqual(done.returncode, rc, done.stderr)
+                    self.assertEqual("no coordinator identity: " in done.stderr, bool(flag), done.stderr)
 
     def test_a_run_gives_what_its_tests_start_compiled_modules_that_an_edit_outdates(self):
         """#2276: a -B start under each kind of run reads the package's module and the standard library's

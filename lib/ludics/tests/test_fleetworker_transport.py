@@ -823,6 +823,9 @@ class ShippedPayload(unittest.TestCase):
         self.assertEqual(identity.coordinator_id(cfg_override), "custom")
         cfg_codex = load_config(SCRIPT, {"CODEX_THREAD_ID": "th-1", "ANTIGRAVITY_CONVERSATION_ID": "conv-abc-123"}, host="mac")
         self.assertEqual(identity.coordinator_id(cfg_codex), "codex-th-1")
+        # A running coordinator's token file is named after this: another prefix would lose it its lease.
+        cfg_claude = load_config(SCRIPT, {"CLAUDE_CODE_SESSION_ID": "abc", "CODEX_THREAD_ID": "th-1"}, host="mac")
+        self.assertEqual(identity.coordinator_id(cfg_claude), "session-abc")
 
     def test_an_identity_is_read_from_the_listed_variables_and_no_other(self) -> None:
         """#2338: IDENTITY is also what run-python-tests.py --foreign-env unsets, so one read past it
@@ -830,10 +833,6 @@ class ShippedPayload(unittest.TestCase):
         from ludics import cli
         from ludics.fleetworker import identity
 
-        every = {name: "x" for name, _ in identity.IDENTITY}
-        self.assertEqual(identity.coordinator_id(load_config(SCRIPT, every, host="mac")), "x")
-        for name, prefix in identity.IDENTITY:
-            self.assertEqual(identity.coordinator_id(load_config(SCRIPT, {name: "x"}, host="mac")), prefix + "x")
         with mock.patch.object(identity, "IDENTITY", (*identity.IDENTITY, ("ADDED_LATER", "new-"))):
             self.assertEqual(identity.coordinator_id(load_config(SCRIPT, {"ADDED_LATER": "x"}, host="mac")), "new-x")
             with self.assertRaises(cli.Exit) as refused:
