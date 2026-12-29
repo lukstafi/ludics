@@ -77,6 +77,9 @@
 #   - --tally <ERE> / RUN_AGAINST_BASE_TALLY makes the last matching line the result line's
 #     verdict, and a run with no matching line says so instead of showing its last line; an empty
 #     or malformed pattern, and --red without --mutants, exit 125 (#779);
+#   - every --red given counts, each checked alone, and RUN_AGAINST_BASE_RED counts when none is given; a
+#     --mutants or --check-mutants after the suite's own arguments exits 125 with the corrected command, or
+#     beside a stray `--` in words, and nothing runs (#2325);
 #   - --mutants <file> runs one mutant per line (comments and blanks skipped) and reports each as
 #     killed with its red lines (at most 10 listed; this helper's own lines never count), killed
 #     with nothing red, timed out, SURVIVED or refused, with the closing count and exit 125 / 1 /
@@ -102,7 +105,8 @@
 #   - --jobs <n> gives the report and exit status of a batch without it, from at most <n> runs at once,
 #     each one's output whole, and a table whose rows name the commit; the count is lowered to what
 #     fits the box's memory; a bad one, one of which not even one fits, or one with no memory limit or
-#     no --mutants, exits 125; after a suite path it is the suite's word, and an exported JOBS is the
+#     no --mutants, exits 125; the runs with no mutant share that count, all of them before the first mutant,
+#     and one that fails ends the others (#2325); after a suite path it is the suite's word, and an exported JOBS is the
 #     suite's too; TERM and INT end every run then going (#2183);
 #   - the command of a run, of a batch and of one side by side gets the caller's value of every variable
 #     whose name stands anywhere in the helper's own text (#2238);
@@ -2885,6 +2889,36 @@ if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: batch: [1] a hang: MISSED, ex
 else
   ko "a hanging mutant with no --timeout: rc=$rc -- $out"
 fi
+# Every --red counts (#2325): each mutant below prints a red line of one kind, which one pattern alone matches.
+for kind in ONE TWO THREE; do
+  printf '%s\n' '[[mutant]]' "name = \"$kind\"" "red = \"case $kind\"" 'file = "scripts/lib.sh"' 'old = "add()"' "new = \"add() { :; }; # RED-$kind\""
+done >"$TMP/m.toml"
+# shellcheck disable=SC2016 # expanded by the inner sh
+red_cmd='kind=$(sed -n "s/.*RED-\([A-Z]*\).*/\1/p" scripts/lib.sh); [ -z "$kind" ] || { echo "$kind: case $kind"; exit 1; }'
+red_verdicts() { sed -nE 's/^run-against-base: batch: \[[1-3]\] ([A-Z]+): ([A-Za-z]+), .*/\1 \2/p' <<<"$out" | tr '\n' ' '; }
+RUN_AGAINST_BASE_RED='^THREE:' run_rab --command --mutants "$TMP/m.toml" --red '^ONE:' --red '^TWO:' -- sh -c "$red_cmd"
+if [ "$rc" -eq 1 ] && [ "$(red_verdicts)" = 'ONE killed TWO killed THREE MISSED ' ]; then
+  ok "of two --red patterns either one makes a line red, and a line that neither matches is not"
+else
+  ko "two --red patterns: rc=$rc, [$(red_verdicts)] -- $out"
+fi
+RUN_AGAINST_BASE_RED='^THREE:' run_rab --command --mutants "$TMP/m.toml" -- sh -c "$red_cmd"
+if [ "$rc" -eq 1 ] && [ "$(red_verdicts)" = 'ONE MISSED TWO MISSED THREE killed ' ]; then
+  ok "...and RUN_AGAINST_BASE_RED counts when no --red is given"
+else
+  ko "RUN_AGAINST_BASE_RED: rc=$rc, [$(red_verdicts)] -- $out"
+fi
+# Joined, `(ONE` and `x)` would be one good expression.
+for bad in '[' '(ONE'; do
+  run_rab --command --mutants "$TMP/m.toml" --red '^ONE:' --red "$bad" --red 'x)' -- sh -c "$red_cmd"
+  if [ "$rc" -eq 125 ] && grep -qF -- "grep -E accepts: $(printf '%q' "$bad")" <<<"$out" && ! grep -qF 'batch:' <<<"$out"; then
+    ok "...and a broken second one, $bad, is named, and nothing runs"
+  else
+    ko "a broken second --red $bad: rc=$rc -- $out"
+  fi
+done
+run_rab test-toy.sh --mutants "$TMP/m.toml" --red '^ONE:' --red '^TWO:' -- one
+spec_refusal "a stray -- after two --red patterns" "test-toy.sh --mutants $TMP/m.toml --red $(printf '%q' '^ONE:') --red $(printf '%q' '^TWO:') one"
 printf '%s\n' '[[mutant]]' 'name = "minus"' 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "$1 + $2"' 'new = "$1 - $2"' >"$TMP/m.toml"
 run_rab test-toy.sh --mutants "$TMP/m.toml"
 if [ "$rc" -eq 0 ] && cap_says 60; then ok "...at 60 s for a quick suite"; else ko "the cap's floor: rc=$rc -- $out"; fi
@@ -3032,6 +3066,77 @@ else
   ko "the count of the suite's words: rc=$rc -- $out -- in a batch: $batch_out"
 fi
 rm -f "$R/scripts/test-words.sh"
+# A batch's option after the suite's own arguments is refused, and both printed commands do what they say (#2325).
+arg_mutant "a" >"$TMP/m.toml"
+as_printed() { # COMMAND: that command, as a shell reads it back
+  out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 bash -c "$1" 2>&1)
+  rc=$?
+}
+for option in --mutants --check-mutants; do
+  run_rab test-parts.sh --also test-parts.sh --red '^FAIL' "a  b" "$option" "$TMP/m.toml" --jobs 3
+  refused=$rc
+  said=$out
+  fixed=$(sed -nE "s/.* stays the suite's\): (.*) \(or, for a suite that takes $option itself, give it in the \`args\` of a spec's mutant\)\$/\1/p" <<<"$said")
+  as_printed "${fixed:-false}"
+  want='ARGC=3 ARGS=[a  b --jobs 3]'
+  [ "$option" = --mutants ] && ran=2 || ran=0
+  if [ "$refused" -eq 125 ] && ! grep -q '^ARGC=' <<<"$said" && [ "$fixed" != "${fixed/ --red/}" ] \
+    && [ "$rc" -eq 0 ] && [ "$(grep -cxF "$want" <<<"$out")" -eq "$ran" ]; then
+    ok "$option after the suite's own arguments is refused, and the printed command is the batch"
+  else
+    ko "misplaced $option: rc=$refused -- $said -- then [$fixed]: rc=$rc -- $out"
+  fi
+done
+run_rab test-parts.sh --also test-parts.sh "a  b" --mutants "$TMP/m.toml"
+as_printed "$(sed -nE 's/.* itself: (.*)\)$/\1/p' <<<"$out" | grep .)"
+if [ "$rc" -eq 1 ] && grep -qxF "ARGC=3 ARGS=[a  b --mutants $TMP/m.toml]" <<<"$out"; then
+  ok "...and the other printed command gives the suite the word itself"
+else
+  ko "a suite's own --mutants: rc=$rc -- $out"
+fi
+run_rab --jobs 2 test-parts.sh one --mutants
+if [ "$rc" -eq 125 ] && grep -qF -- '--jobs 2 test-parts.sh --mutants FILE one (or, ' <<<"$out" && ! grep -qF -- '--command' <<<"$out"; then
+  ok "...and one with no file after it, and --jobs before the suite path, is refused the same way"
+else
+  ko "a misplaced --mutants with no file: rc=$rc -- $out"
+fi
+# Beside a stray `--` the words after it need not all be the suite's, so what to change is said, and no command
+# is printed. With a batch given, the `--command` form is not printed either: a mutant's `args` would replace
+# the suite, which there stands after its interpreter.
+in_words() { # LABEL PRINTED ARGS...: refused, with nothing run and as many commands printed
+  local label=$1 printed=$2
+  shift 2
+  run_rab "$@"
+  if [ "$rc" -eq 125 ] && ! grep -qE '^ARGC=|batch:' <<<"$out" && [ "$(grep -oF "$RAB " <<<"$out" | grep -c .)" -eq "$printed" ] \
+    && grep -qF -- '--mutants stands among' <<<"$out" && grep -qF "in the \`args\` of a spec's mutant" <<<"$out"; then
+    ok "...and $label is refused in words, with $printed command(s)"
+  else
+    ko "in words, $label: rc=$rc -- $out"
+  fi
+}
+printf '%s\n' 'raise SystemExit(0)' >"$R/scripts/test-plain.py"
+in_words "one after a stray --" 0 test-parts.sh --also test-parts.sh -- one --mutants "$TMP/m.toml"
+in_words "one after a stray -- and a word like an option" 0 test-plain.py --also test-plain.py -- --base fixed --mutants "$TMP/m.toml"
+in_words "a second one, of a suite under python3" 1 test-plain.py --also test-plain.py --mutants "$TMP/m.toml" one --mutants "$BM"
+rm -f "$R/scripts/test-plain.py"
+# With no --command, the words after a `--` hold options still to be read: --mutants is the value of --red here.
+run_rab --also test-parts.sh --mutants "$TMP/m.toml" -- test-parts.sh --red --mutants one
+refused=$rc
+as_printed "$(sed -nE 's/.*drop the `--`: (.*) \(or for the command form.*/\1/p' <<<"$out" | grep .)"
+if [ "$refused" -eq 125 ] && [ "$(grep -cxF 'ARGC=1 ARGS=[one]' <<<"$out")" -eq 2 ] && grep -qF 'batch: [1] a: MISSED, exit 1, nothing red' <<<"$out"; then
+  ok "...and the command printed for a -- with no --command keeps each option's value"
+else
+  ko "a -- with no --command and --red --mutants: rc=$refused, then $rc -- $out"
+fi
+# Only the two words as they are spelled: a startup file that makes bash match without regard to case adds none.
+for word in --MUTANTS --CHECK-MUTANTS; do
+  BASH_ENV="$TMP/startup.sh" run_rab test-parts.sh --also test-parts.sh --base fixed one "$word" x
+  if [ "$rc" -eq 0 ] && grep -qxF "ARGC=3 ARGS=[one $word x]" <<<"$out"; then
+    ok "...and $word is the suite's word, under a startup file too"
+  else
+    ko "$word among the suite's words: rc=$rc -- $out"
+  fi
+done
 # The line about the whole suite, for a batch of either form (the other two are above).
 printf '%s\n' 'lib.sh s/+/-/' >"$BM"
 arg_mutant "a" >"$TMP/m.toml"
@@ -3504,6 +3609,77 @@ out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 R
   "$RAB" --jobs 2 --command --mutants "$TMP/jobs.toml" -- true 2>&1)
 read -r took cap <<<"$(sed -nE 's/^run-against-base: batch: the run with no mutant took ([0-9]+)s, so each mutant is stopped after ([0-9]+)s .*/\1 \2/p' <<<"$out")"
 if [ -n "$cap" ] && [ "$cap" -eq $((6 * took)) ]; then ok "--jobs 2 gives each mutant one time more before its cap"; else ko "the cap under --jobs 2: ${cap:-none} for ${took:-none}s -- $out"; fi
+# The runs with no mutant share the count (#2325). `a` and `b` wait for each other; each run notes how many
+# stood there, and a mutant's run how many lists' runs with none had ended.
+cat >"$TMP/lists.sh" <<'EOF'
+at=$1 name=$2
+if grep -q MUTANT scripts/lib.sh; then
+  echo "after $(ls "$at" | grep -c '^done')"
+  echo "FAIL: add 2 3"
+  exit 1
+fi
+[ "$name" != broken ] || { for i in $(seq 1 100); do [ ! -e "$at/on.long" ] || exit 3; sleep 0.1; done; exit 4; }
+: >"$at/on.$name"
+echo "$$" >"$at/pid.$name"
+[ "$name" != long ] || sleep 20
+for i in $(seq 1 "${LISTS_WAIT:-100}"); do
+  { [ "$name" = a ] && [ -e "$at/met.b" ]; } || { [ "$name" = b ] && [ -e "$at/on.a" ]; } || [ "$name" = c ] || { sleep 0.1; continue; }
+  : >"$at/met.$name"
+  echo "met $name"
+  break
+done
+ls "$at" | grep -c '^on' >"$at/seen.$name"
+sleep 1
+ls "$at" | grep -c '^on' >>"$at/seen.$name"
+[ "$name" != c ] || sleep 3
+: >"$at/done.$name"
+rm "$at/on.$name"
+EOF
+lists_run() { # MEMORY NAME...: a batch with a mutant for each name, --jobs 2
+  local memory=$1 name
+  shift
+  rm -rf "$TMP/lists-at"
+  mkdir "$TMP/lists-at"
+  for name in "$@"; do
+    printf '%s\n' '[[mutant]]' "name = \"$name\"" 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "}"' 'new = "} # MUTANT"' "args = [\"$TMP/lists.sh\", \"$TMP/lists-at\", \"$name\"]"
+  done >"$TMP/m.toml"
+  out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_CAP_FLOOR=1 RUN_AGAINST_BASE_MEMORY="$memory" \
+    "$RAB" --jobs 2 --command --mutants "$TMP/m.toml" -- bash 2>&1)
+  rc=$?
+}
+most_lists() { cat "$TMP"/lists-at/seen.* 2>/dev/null | sort -n | tail -n 1; }
+lists_run 100 a b c
+if [ "$rc" -eq 0 ] && [ "$(grep -cE '^met [ab]$' <<<"$out") $(most_lists)" = '2 2' ] \
+  && [ "$(grep -c 'batch: \[0/3\] no mutant' <<<"$out")" -eq 3 ]; then
+  ok "under --jobs 2 the runs with no mutant go two at a time and no more, one for each list"
+else
+  ko "runs with no mutant side by side: rc=$rc, at most $(most_lists) at once -- $out"
+fi
+if [ "$(grep -cxF 'after 3' <<<"$out")" -eq 3 ]; then ok "...and the first mutant starts when all of them have ended"; else ko "a mutant before the runs with none ended -- $out"; fi
+# `c` takes three seconds more, so its cap is no other list's.
+caps=$(sed -nE 's/^run-against-base: batch: the run with no mutant \(.* ([abc])\) took ([0-9]+)s, so each mutant \(.*\) is stopped after ([0-9]+)s .*/\1 \3 \2/p' <<<"$out" | sort)
+ran=$(awk '/^run-against-base: batch: \[[1-3]\/3\] / { name = $NF } /^run-against-base: timeout: / && name { print name, $NF + 0 }' <<<"$out" | sort)
+if [ "$(grep -c . <<<"$caps")" -eq 3 ] && [ -z "$(awk '$2 != 6 * $3' <<<"$caps")" ] && [ "$ran" = "$(cut -d' ' -f1,2 <<<"$caps")" ] \
+  && [ "$(awk '{ print $2 }' <<<"$caps" | sort -n | tail -n 1)" = "$(awk '$1 == "c" { print $2 }' <<<"$caps")" ] && [ "$(awk '{ print $2 }' <<<"$caps" | sort -u | grep -c .)" -ge 2 ]; then
+  ok "...and each mutant's cap is 6 times what its own list's run took"
+else
+  ko "caps of runs with no mutant side by side: [$caps], ran under [$ran] -- $out"
+fi
+LISTS_WAIT=2 lists_run $((box * 2 / 3)) a b c
+if [ "$rc" -eq 0 ] && [ "$(most_lists)" = 1 ]; then
+  ok "...and one at a time where the box's memory holds the limit of no more"
+else
+  ko "runs with no mutant over the memory: rc=$rc, at most $(most_lists) at once -- $out"
+fi
+lists_run 100 long broken c
+long=$(cat "$TMP/lists-at/pid.long")
+if [ "$rc" -eq 125 ] && grep -qE 'the run with no mutant \(arguments: .* broken\) fails, exit 3 \(see above\): no mutant was run' <<<"$out" \
+  && ! grep -qF 'after ' <<<"$out" && [ ! -e "$TMP/lists-at/on.c" ] && [ ! -e "$TMP/lists-at/done.long" ] && ! kill -0 "$long" 2>/dev/null; then
+  ok "...and one that fails ends the batch and the run beside it, with no further run"
+else
+  ko "a run with no mutant that fails beside another: rc=$rc, the other's pid $long -- $out"
+fi
+worktrees_clean "after a failed run with no mutant beside another"
 jobs_refused() { # LABEL WANT_TEXT
   if [ "$rc" -eq 125 ] && grep -qF -- "$2" <<<"$out" && ! grep -qF 'batch: [' <<<"$out"; then ok "--jobs $1 is refused, and nothing runs"; else ko "--jobs $1: rc=$rc -- $out"; fi
 }
