@@ -22,6 +22,8 @@ The record, file by file, in the order it is written:
   (a directory it could not open, whose paths it then does not list) is no reading (ludics#2104).
   Otherwise neither,
   and ``--from-run`` refuses a held record without them: it is no evidence for any commit.
+- ``box``: the box's fleet name, else its host's (ludics#2291), for ``pr-review.sh run-evidence``. Nothing judges
+  by it, and one that cannot be written is left out without a word.
 - ``cmd``: the command, shell-quoted; ``wt``: the top of that work tree, else the directory itself.
 - ``log``: the command's stdout and stderr, and nothing else: the hold's own lines stay on its
   stderr, so the transcript is the command's alone.
@@ -49,6 +51,7 @@ refuses it. A record write that fails before the command starts refuses the hold
 one that fails after it is a WARNING, never a changed verdict. The worktree form (``hold
 --worktree``) runs as a leg, whose record is the leg's: it takes no ``--record``."""
 
+import contextlib
 import os
 import shlex
 import subprocess
@@ -123,14 +126,14 @@ def _write(path: str, text: str) -> None:
 class RunRecord:
     """One claimed record directory (see the module's docstring)."""
 
-    def __init__(self, directory: str, label: str) -> None:
-        self.directory, self.label = directory, label
+    def __init__(self, directory: str, label: str, box: str = "") -> None:
+        self.directory, self.label, self.box = directory, label, box
 
     def path(self, name: str) -> str:
         return os.path.join(self.directory, name)
 
     @classmethod
-    def claim(cls, directory: str, label: str, request: str = "") -> "RunRecord":
+    def claim(cls, directory: str, label: str, request: str = "", box: str = "") -> "RunRecord":
         """Take ``directory`` for this hold's record, or refuse (exit 2, nothing started)."""
         quoted = shlex.quote(directory)
 
@@ -162,7 +165,7 @@ class RunRecord:
                     os.rmdir(directory)
                 raise refuse(f"it is inside the work tree {shlex.quote(top)}, which does not ignore it: its files"
                              " would read as uncommitted paths at launch; put the record outside the checkout")
-        record = cls(directory, label)
+        record = cls(directory, label, box)
         try:
             descriptor = os.open(record.path("held"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
@@ -179,6 +182,9 @@ class RunRecord:
         cwd = os.getcwd()
         env = _git_env()
         top = _top(cwd, env)
+        if self.box:
+            with contextlib.suppress(OSError):
+                _write(self.path("box"), self.box + "\n")
         try:
             if top:
                 self.source(top, env)

@@ -10,6 +10,8 @@ for a non-ASCII word, which its suite compares with, where this one asks the bas
 
 import os
 import re
+import shlex
+from collections.abc import Iterable
 
 from ludics import proc
 
@@ -38,19 +40,30 @@ def shell_quote(word: str) -> str:
         if quoted is not None:
             return quoted if quoted.startswith("$'") else _TILDE.sub(r"\1\~", quoted)
     if any(ord(c) < 32 or ord(c) >= 127 for c in word):
-        out: list[str] = []
-        named = {"\n": "\\n", "\t": "\\t", "\r": "\\r", "\a": "\\a", "\b": "\\b", "\f": "\\f",
-                 "\v": "\\v", "\x1b": "\\E", "'": "\\'", "\\": "\\\\"}
-        for c in word:
-            if c in named:
-                out.append(named[c])
-            elif 32 <= ord(c) < 127:
-                out.append(c)
-            else:
-                out.extend(f"\\{b:03o}" for b in c.encode("utf-8", "surrogateescape"))
-        return "$'" + "".join(out) + "'"
+        return _ansi_c(word)
     quoted = _TILDE.sub(r"\1\~", "".join("\\" + c if c in _Q_SPECIAL else c for c in word))
     return "\\" + quoted if quoted.startswith("#") else quoted
+
+
+def _ansi_c(word: str) -> str:
+    """``word`` as bash's ``$'...'``, in ASCII."""
+    out: list[str] = []
+    named = {"\n": "\\n", "\t": "\\t", "\r": "\\r", "\a": "\\a", "\b": "\\b", "\f": "\\f",
+             "\v": "\\v", "\x1b": "\\E", "'": "\\'", "\\": "\\\\"}
+    for c in word:
+        if c in named:
+            out.append(named[c])
+        elif 32 <= ord(c) < 127:
+            out.append(c)
+        else:
+            out.extend(f"\\{b:03o}" for b in c.encode("utf-8", "surrogateescape"))
+    return "$'" + "".join(out) + "'"
+
+
+def shell_line(words: Iterable[str]) -> str:
+    """``words`` on one line that bash and zsh read back as them: ``shlex.join``, but ``$'...'`` for a word
+    with an unprintable character, whose newline would end the line. It starts no process."""
+    return " ".join(shlex.quote(word) if word.isprintable() else _ansi_c(word) for word in words)
 
 
 def _bash_printf_q(word: str) -> str | None:

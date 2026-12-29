@@ -343,10 +343,13 @@
 #                                          # neither is there to run. Its last line states the check
 #                                          # for the PR (#2275).
 #   pr-review.sh run-evidence <run dir>...
-#                                          # the line a PR owes for each bg-run.sh directory: of a
-#                                          # merge-build --recheck-only its own last line; of any other
-#                                          # run the exit status, with MISSING naming what the worker
-#                                          # supplies (#2275; see prreview/runevidence.py).
+#                                          # the line a PR owes for each run: of an `execution slot`
+#                                          # batch or an `execution leg` under bg-run.sh, or an
+#                                          # `execution hold --record` directory, its command, exit,
+#                                          # commit, tree and box (#2291); of a merge-build
+#                                          # --recheck-only its own last line (#2275); of any other
+#                                          # bg-run.sh run the exit status. MISSING names what the
+#                                          # worker supplies (see prreview/runevidence.py).
 #                                          # It prints only. Exit 0 nothing missing, 1 something is.
 #   pr-review.sh lease-preflight <owner/repo> [--boxes <box> ...]
 #                                          # read each box's lease support, anchor identity, and

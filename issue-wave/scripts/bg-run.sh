@@ -124,7 +124,7 @@
 # refusal; it was kept for callers that named their own directories, which `start` no longer
 # accepts, so it is gone, and this is the case its removal accepts. Over a run that is still live
 # the refusal is what it always was: the run there is the one a wait should report. `start`
-# writes four files and nothing else:
+# writes these files and nothing else:
 #   pid  -- this script's own pid, published before the command starts. Publishing it is the
 #           claim: it is created exclusively, so of two starts racing on one directory exactly one
 #           runs its command;
@@ -134,13 +134,19 @@
 #           below), so a pid the system has since reused for another process is not read as
 #           the run's (where it cannot be read, the line is empty and the bare pid stands); `pid`
 #           carries a third, the run's stop grace in seconds (THE GRACES);
+#   argv -- only where the command is `<path>/fleet-worker.sh execution slot|leg ...`: its words, each
+#           ended by a NUL, before it starts. They show that nothing ran before that slot or leg, which
+#           cpid cannot, since a shell may exec its last command (lib/ludics/fleetworker/runfacts.py,
+#           ludics#2291). A slot that starts with FLEET_SLOT_HELD or FLEET_MEASUREMENT_HELD has none: nested,
+#           it becomes its command, which may exec another. One that cannot be written is left out
+#           without a word;
 #   log  -- the command's stdout and stderr, and the only file the command's output reaches;
 #   rc   -- the command's exit status, published (by rename) after the command returns.
 # The command runs with BG_RUN_DIR=<dir> in its environment (ludics#1063), so a command can tell
 # the directory it runs in. A child of the command inherits it too, so a command that writes there
 # first checks that `cpid` names its own pid (the exec chain keeps it): `fleet-worker.sh execution
-# leg --request <id>`, and `execution slot --request <id>`, write `request` (below) that way, and
-# nothing else here reads BG_RUN_DIR.
+# leg --request <id>`, and `execution slot --request <id>`, write `request` (below) that way, either
+# one `batch` (runfacts.py), and nothing else here reads BG_RUN_DIR.
 #
 # `wait` polls every 5 s (BG_RUN_POLL, whole seconds) and returns the first settled verdict, or
 # the current one once --within seconds are spent (default: under the cap, THE SUBAGENT CAP). It
@@ -413,6 +419,13 @@ cmd_start() {
     exit 2
   fi
   rm -f -- "$dir/.pid.$$" "$dir/.new"
+  # `argv` (header), for a slot or a leg alone. In a subshell that ignores SIGXFSZ, which a write past a
+  # file-size limit sends to the shell itself.
+  if [[ "$1" == */fleet-worker.sh && "${2:-}" == execution && ( "${3:-}" == leg ||
+        ( "${3:-}" == slot && -z "${FLEET_SLOT_HELD:-}${FLEET_MEASUREMENT_HELD:-}" ) ) ]]; then
+    { ( trap '' XFSZ; printf '%s\0' "$@" > "$dir/.argv.$$" && mv -f -- "$dir/.argv.$$" "$dir/argv" ) \
+      || rm -f -- "$dir/.argv.$$"; } 2>/dev/null
+  fi
   # The command's process publishes its own pid before it execs the command, so there is no moment
   # at which the command runs untracked; it then execs perl, which resets the dispositions and
   # execs the command, all in that one process, so cpid and its start time stay the command's.

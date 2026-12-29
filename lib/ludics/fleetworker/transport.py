@@ -21,7 +21,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 from ludics import cli
@@ -401,10 +401,11 @@ def _ssh() -> str:
 _PUT = 'mkdir -p "$(dirname "$1")" && cat > "$1"'
 
 
-def put_file(cfg: Config, box: str, src: str, dst: str) -> Done:
+def put_file(cfg: Config, box: str, src: str, dst: str, shipped: Callable[[bytes], None] | None = None) -> Done:
     """Copy a local file to a path on the box, its parent created (fleet-worker.sh's ``put_file``).
     The destination travels as ONE quoted word ($HOME kept expandable, the rest quoted), never
-    interpolated into the command text where a quote or $() in a configured path would run."""
+    interpolated into the command text where a quote or $() in a configured path would run.
+    ``shipped`` is told the bytes that are sent: a second read of ``src`` may find others."""
     if not is_local(cfg, box):
         check_box(cfg, box)  # before the source is opened: a refused box never reads it
     try:
@@ -413,6 +414,8 @@ def put_file(cfg: Config, box: str, src: str, dst: str) -> Done:
     except OSError as exc:
         sys.stderr.write(f"{src}: {exc.strerror}\n")
         return Done(1, "")
+    if shipped is not None:
+        shipped(data)
     if is_local(cfg, box):
         return run([_bash(), "-c", _PUT, "--", cfg.path(dst)], stdin=data)
     if dst.startswith("$HOME/"):

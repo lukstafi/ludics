@@ -152,6 +152,8 @@ brief:
 - THE TREE LINES (ludics#2028, ``treestate.py``): ``slot --own-checkout <dir>`` also writes the
   commit and the state of that checkout to the batch's log, as its command starts and once it has
   ended, so the log alone shows whether a green ran on a clean tree. They report and never refuse.
+- THE RUN'S FACTS (ludics#2291, ``runfacts.py``): a batch that is a bg-run.sh run's own command and took a slot
+  leaves its command, its box and THE TREE LINES' start in the run directory, for ``pr-review.sh run-evidence``.
 - THE BATCH LOG (ludics#181, ``batchlog.py``): a batch that took a slot leaves one line in the box's
   ``batches.jsonl`` once its command has ended: command, start, end, status, and how long it waited.
   One refused after a wait leaves a line too, with no end (ludics#2105).
@@ -436,7 +438,7 @@ from ludics.fleetworker.config import (
     in_roster,
     short_hostname,
 )
-from ludics.fleetworker import batchlog, cotenants, graces, group, holders, idleleg, slotrecord, treestate
+from ludics.fleetworker import batchlog, cotenants, graces, group, holders, idleleg, runfacts, slotrecord, treestate
 # HOLDER_READ is re-exported for the tests; ``read_holder`` is called by its name here, so a test
 # patching ``slot.read_holder`` reaches the drain.
 from ludics.fleetworker.slotrecord import HOLDER_READ as HOLDER_READ, Holder, read_holder, record_holder
@@ -446,6 +448,7 @@ from ludics.fleetworker.identity import die
 from ludics.fleetworker.registry import WINDOW_START_WAIT, holder_facts, one_line
 from ludics.fleetworker.sshlog import not_reached, unresolved
 from ludics.fleetworker.transport import substitution
+from ludics.shellquote import shell_line
 
 HOLD_WAIT = 30  # seconds for systemd-inhibit to answer HELD or refuse; it answers at once
 # caffeinate starts its utility BEFORE it takes the assertions (measured on mac-studio, 2026-10-30:
@@ -963,7 +966,8 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
                 deadline: int | None, nested: bool = False,
                 recorder: "Recorder | None" = None, on_start: Callable[[], None] | None = None,
                 record: RunRecord | None = None, expired: str = "",
-                tree: treestate.TreeLines | None = None, logged: batchlog.BatchLine | None = None) -> NoReturn:
+                tree: treestate.TreeLines | None = None, logged: batchlog.BatchLine | None = None,
+                facts: Callable[[], None] | None = None) -> NoReturn:
     """Run the command: resolved before the guard (a command that cannot be found takes no
     inhibitor), the guard beside it when there is one, then the command as the leader of a process
     group of its own, which a deadline or a signal to this wrapper ends (THE GROUP, ``group.py``).
@@ -984,7 +988,7 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
     takes the command's output and, once it has ended, its status. ``expired`` (THE SHORT LANE) is
     said once the deadline has ended the command, before the wrapper exits 124. ``tree`` (THE TREE
     LINES) is a slot batch's, written around the command; ``logged`` (THE BATCH LOG) is one's too,
-    appended once the command has ended."""
+    appended once the command has ended, and so is ``facts`` (THE RUN'S FACTS)."""
     if shutil.which(command[0]) is None:
         refuse_unrunnable(prefix, box, command, "no such executable")
     if prefix == SLOT_PREFIX and unguarded_pipeline(command):
@@ -1032,6 +1036,8 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
         record.ended(pgid[0], *ending(outcome))
     if logged is not None:
         logged.ended(*ending(outcome))
+    if facts is not None and pgid:
+        facts()
     if tree is not None:
         tree.ended(f"SIG{signal_word(outcome.signum)}" if isinstance(outcome, group.Interrupted) else "")
     match outcome:
@@ -1289,7 +1295,7 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
               owed: Callable[[float], str | None] | None = None,
               measuring: Callable[[], str] | None = None, own_checkout: str = "",
               lane: int | None = None, short: bool = False, leg_read: LegRead | None = None,
-              cpu_on_tokens: bool = False, logged: batchlog.BatchLine | None = None) -> NoReturn:
+              cpu_on_tokens: bool = False, logged: batchlog.BatchLine | None = None, words: Sequence[str] = ()) -> NoReturn:
     """Wait up to ``wait`` seconds for a slot (a GPU token unless ``cpu``), then run the command in it;
     from the first pass that finds none free, under a WaitingRecord (``waiting``, when the window
     wait already keeps one). ``owed`` (THE OWN MEASUREMENT) is asked every ``OWN_POLL`` seconds of
@@ -1305,7 +1311,8 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
     by the caller) goes into the holder record, so ``--holders`` can say whose checkout a confirmed
     hold is (ludics#1745), and is the checkout THE TREE LINES read. ``lane`` is THE SHORT LANE's slot (``lane_slot``, resolved by the caller;
     None: no lane), ``short`` whether this batch declared ``--short``, ``cpu_on_tokens`` whether the
-    box is under THE SHARED TOKENS. ``logged`` is THE BATCH LOG's, told when the slot is taken."""
+    box is under THE SHARED TOKENS. ``logged`` is THE BATCH LOG's, told when the slot is taken.
+    ``words`` is what this process was called with, for THE RUN'S FACTS."""
     order = slot_order(cap, tokens, cpu, reservation, lane, short, cpu_on_tokens)
     # The lane as this batch's class sees it: an ordinary batch kept out of a slot of its legal order.
     kept_out = lane is not None and not short and lane in slot_order(cap, tokens, cpu, reservation, None, False,
@@ -1397,13 +1404,18 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
                 held += f", GPU token {index} of {tokens}"
             if in_lane:
                 held += ", the short-batch lane"
-            errline(f"{SLOT_PREFIX} {box}: {held}{',' if in_lane else ''} held for: {' '.join(command)}")
+            errline(f"{SLOT_PREFIX} {box}: {held}{',' if in_lane else ''} held for: {shell_line(command)}")
             # The marker a nested `execution slot` (and a runner that takes its own slot) reads.
             os.environ["FLEET_SLOT_HELD"] = f"{box} {index} {cap} {'gpu' if not tokens or index <= tokens else 'cpu'}"
+            tree = treestate.TreeLines(f"{SLOT_PREFIX} {box}", own_checkout) if own_checkout else None
+
+            def facts() -> None:
+                read = {"untold": "the batch named no --own-checkout"} if tree is None else tree.facts
+                runfacts.batch_ended(os.environ, words, "slot", {"command": list(command), "box": box, **read})
+
             run_command(SLOT_PREFIX, box, command, inhibitor, f"{box} {held}: {' '.join(command)}", bound,
                         on_start=counting, expired=short_expired(box, bound) if short else "",
-                        tree=treestate.TreeLines(f"{SLOT_PREFIX} {box}", own_checkout) if own_checkout else None,
-                        logged=logged)
+                        tree=tree, logged=logged, facts=facts)
         if leg_read is not None and waiting is not None and (left := deadline - time.monotonic()) > 0:
             try:
                 leg_read(left)
@@ -2390,15 +2402,13 @@ class Owed(Exception):
 def bind_run(cfg: Config, box: str, request: str) -> str | None:
     """THE RUN'S BINDING: write ``request`` into the bg-run.sh directory this batch is the command
     of, or the refusal line."""
-    from ludics.fleetworker import leg  # leg.py imports this module
-
     refused = f"{SLOT_PREFIX} REFUSED {box}: --request {request}"
-    run_dir = leg.own_run_dir(cfg.env)
+    run_dir = runfacts.own_run_dir(cfg.env)
     if not run_dir:
         return (f"{refused} names a bg-run.sh run's reservation, and this batch is not the direct command of one:"
                 " give it --bg <parent>, or run it as `bg-run.sh spawn <parent> -- <this command>`; no slot taken")
     try:
-        placed = leg.place_run_file(run_dir, "request", request + "\n")
+        placed = runfacts.place_run_file(run_dir, "request", request + "\n")
     except OSError as exc:
         return f"{refused} cannot be recorded in {shlex.quote(run_dir)}: {exc}; no slot taken"
     if not placed:
@@ -2647,7 +2657,7 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
               measuring=None if inside else measuring_now, leg_read=leg_read,
               own_checkout=os.path.realpath(own) if own else "",
               lane=lane_slot(cap, tokens, reservation, cpu_on_tokens), short=parsed.short, cpu_on_tokens=cpu_on_tokens,
-              logged=logged)
+              logged=logged, words=[cfg.script, "execution", "slot", *args])
 
 
 def outstanding_at_timeout(records: list[dict[str, Any]], box: str) -> str:
@@ -2764,6 +2774,6 @@ def cmd_hold(cfg: Config, args: list[str]) -> int:
         repeat = HOLDER_REPEAT
     repeat = max(repeat, 0.1) if math.isfinite(repeat) else HOLDER_REPEAT
     # THE RUN RECORD is claimed last, past every refusal, so a refused hold leaves no record behind.
-    record = RunRecord.claim(record_dir, f"{HOLD_PREFIX} {box}", request) if record_dir else None
+    record = RunRecord.claim(record_dir, f"{HOLD_PREFIX} {box}", request, box=box) if record_dir else None
     hold(box, inhibitor_path(cfg), why, hold_lock, marker, cap, command, deadline, repeat, opened=opened,
          record=record)
