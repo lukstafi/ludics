@@ -157,6 +157,15 @@ class ProjectLine(Project):
                     graces.project(os.environ)
                 put(path, whole)
         self.assertEqual(graces.project(os.environ), 40)
+        # A branch whose commit is known from packed-refs alone, with no file of its own, is no new one either.
+        self.git("pack-refs", "--all")
+        run = graces.proc.run_tool
+
+        def lost(name: str, args: Any, **kwargs: Any) -> Any:
+            return graces.proc.Completed(128, "", "") if "--verify" in args else run(name, args, **kwargs)
+
+        with mock.patch.object(graces.proc, "run_tool", lost), self.assertRaisesRegex(ValueError, "cannot read HEAD of the checkout"):
+            graces.project(os.environ)
         put("HEAD", "ref: refs/heads/new\n")
         self.assertIsNone(graces.project(os.environ))
         if os.geteuid():  # root reads it all the same
@@ -371,9 +380,13 @@ class BgRunRung(Project):
 
     def test_a_repository_the_environment_names_is_not_the_one_it_reads(self) -> None:
         self.commit("requires-grammar 8\nstop-grace 40\n")
+        other = os.path.join(self.tmp, "other")
+        subprocess.run(["git", "clone", "-q", self.repo, other], check=True)
+        subprocess.run(["git", "-C", other, "rm", "-q", ".github/fleet-leg"], check=True)
+        subprocess.run(["git", "-C", other, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "c"], check=True)
         for name in GIT_REPO_VARS:  # which outrank the directory, where a hook exports them
             with self.subTest(name=name):
-                self.assertEqual(self.recorded({name: self.tmp}), "65")
+                self.assertEqual(self.recorded({name: os.path.join(other, ".git")}), "65")
 
     def test_the_run_has_the_figure_its_spawn_settled_though_head_has_moved(self) -> None:
         self.commit("requires-grammar 8\nstop-grace 40\n")
