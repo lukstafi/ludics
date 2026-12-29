@@ -33,6 +33,7 @@ from ludics.prreview.gate import (
     Gate, RunKey, WaivedRun, advisory_parse, job_waiver, load_gate_config, run_waiver, running_list,
 )
 from ludics.prreview.runners import Idle, Recover, Wait
+from ludics.prreview.workflows import base_copy_may_run
 
 
 def grep_refuses_in(locale: str, pattern: str) -> bool:
@@ -316,6 +317,43 @@ class WorkflowYaml(unittest.TestCase):
         self.assertEqual(workflow_yaml.workflow_keys("on: push\n", "push"), [], "declared with no keys is an answer")
         self.assertIsNone(workflow_yaml.workflow_keys(DOCS, "push"), "a mapping that never reached the event")
         self.assertIsNone(workflow_yaml.workflow_keys("name: x\n", ""), "no trigger at all is a misread file")
+
+    def test_a_positive_filter_is_read_for_the_event_asked(self) -> None:
+        def pats(text: str, event: str) -> list[str] | None:
+            found = workflow_yaml.positive_paths(text, event)
+            return None if found is None else [p.pattern for p in found]
+        both = 'on:\n  push:\n    paths: ["a/**"]\n  pull_request:\n    paths:\n      - "b/**"\n'
+        self.assertEqual((pats(both, "push"), pats(both, "pull_request")), (["^a/.*$"], ["^b/.*$"]))
+        self.assertIsNone(pats("on:\n  pull_request:\n    types: [opened]\n", "pull_request"))
+        shared = 'on:\n  pull_request:\n    paths: &p ["b/**"]\n  push:\n    paths: *p\n'
+        self.assertEqual((pats(shared, "push"), pats(shared, "pull_request")), (["^b/.*$"], ["^b/.*$"]))
+        back = 'on:\n  push:\n    paths: &p ["b/**"]\n  pull_request:\n    paths: *p\n'
+        with self.assertRaises(workflow_yaml.UnsupportedPaths, msg="only push's alias is resolved"):
+            pats(back, "pull_request")
+
+    def test_what_a_base_s_copy_may_run_on_a_head(self) -> None:
+        """WHAT THE BASE GAINED's closed list (ludics#552): each line outside it may cover the head."""
+        pr = "on:\n  pull_request:\n"
+        for runs, name, text in (
+            (False, "a paths filter that misses", pr + '    paths: ["src/**"]\n'),
+            (False, "a paths-ignore that covers", pr + '    paths-ignore: ["docs/**"]\n'),
+            (False, "no pull request event", "on:\n  push:\n  schedule:\n    - cron: '0 3 * * 1'\n  workflow_dispatch:\n"),
+            (False, "inert events in the flow form", "on: [workflow_call, merge_group, push]\n"),
+            (True, "a paths filter that matches", pr + '    paths: ["src/**", "docs/*.md"]\n'),
+            (True, "a paths-ignore that leaves the path", pr + '    paths-ignore: ["src/**"]\n'),
+            (True, "no filter", pr),
+            (True, "no filter, in the flow form", "on: [push, pull_request]\n"),
+            (True, "a negated path", pr + '    paths: ["src/**", "!src/a"]\n'),
+            (True, "both filters", pr + '    paths: ["src/**"]\n    paths-ignore: ["docs/**"]\n'),
+            (True, "an alias for a filter", pr + "    paths-ignore: *docs\n"),
+            (True, "a branches filter, which is not read", pr + "    branches: [release]\n"),
+            (True, "a pull_request_target", 'on:\n  pull_request_target:\n    paths: ["src/**"]\n'),
+            (True, "a review event", "on: pull_request_review\n"),
+            (True, "a file that does not parse", "on:\n\tpull_request:\n"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(base_copy_may_run(text, ["docs/a.md"]), runs)
+        self.assertTrue(base_copy_may_run(pr + '    paths: ["src/**"]\n', ["docs/a\\tb.md"]), "an escaped name")
 
     def test_the_glob(self) -> None:
         self.assertEqual(workflow_yaml.glob_ere("docs/**"), "^docs/.*$")
@@ -1040,6 +1078,74 @@ class GateLoop(unittest.TestCase):
         self.assertEqual((gate.check("7", 0), gate.verdict), (3, "unknown"))
         self.assertIn("whether any workflow's trigger fires on this change could not be read", self.out.getvalue())
         self.assertFalse([c for c in gh.calls if any("actions/workflows" in a for a in c)])
+
+    def gained_head(self, on_base: str, at_head: str | None = None, *, down: str = "") -> tuple[int, Gate, FakeClock]:
+        """``check --wait`` of two hours on a docs-only head pushed ten seconds before it, whose base holds
+        docs.yml as ``on_base``, and the head as ``at_head`` or not at all. ``down``: a read that fails."""
+        head, base, fork = "a" * 40, "b" * 40, "c" * 40
+        ci = 'on:\n  pull_request:\n    paths-ignore: ["docs/**"]'
+        listing = ".github/workflows/ci.yml"
+        docs = ".github/workflows/docs.yml"
+        gh = FakeGh()
+        if down:
+            gh.on(down, rc=1, err="gh: HTTP 503")
+        gh.on("pulls/7", ".updated_at", out=f"{head}\t2026-01-01T00:00:00Z\t{base}\ttopic\to/r\t-")
+        gh.on("pulls/7", out=f"{head}\t{base}\ttopic")
+        gh.on(f"commits/{head}/check-runs", out="")
+        gh.on(f"actions/runs?head_sha={head}", out="")
+        gh.on("activity?ref=refs/heads/topic", out=f"{head}\t2026-01-01T00:00:00Z")
+        gh.on(f"compare/{base}...{head}", out=fork)
+        gh.on(f"compare/{fork}...{head}", out=f"1\n0\n{head}\t{fork}")
+        gh.on(f"commits/{head}?per_page=100", out=f"\t{fork}\ndocs/a.md\t")
+        gh.on("pulls?state=closed", out=f"{'d' * 40}\t{'d' * 40}")
+        gh.on(f"commits/{'d' * 40}/check-runs", out="1\nci\tgithub-actions")
+        gh.on("actions/workflows?per_page=100", "--jq .total_count", out="2")
+        gh.on("actions/workflows?per_page=100", out="2\n1\tci\tactive\n2\tdocs\tactive")
+        gh.on("actions/workflows/1", out=".github/workflows/ci.yml")
+        gh.on("actions/workflows/2", out=docs)
+        gh.on(f"contents/.github/workflows?ref={base}", out=f"2\n{listing}\n{docs}")
+        gh.on(f"contents/.github/workflows?ref={head}", out=f"1\n{listing}" if at_head is None else f"2\n{listing}\n{docs}")
+        gh.on("workflows/ci.yml?ref=", out=ci)
+        gh.on(f"workflows/docs.yml?ref={base}", out=on_base)
+        if at_head is None:
+            gh.on(f"workflows/docs.yml?ref={head}", rc=1, err="gh: Not Found (HTTP 404)")
+        else:
+            gh.on(f"workflows/docs.yml?ref={head}", out=at_head)
+        clock = FakeClock(t=1767225600.0 + 10)
+        gate = make_gate(gh, clock)
+        return gate.check("7", 7200), gate, clock
+
+    def test_a_workflow_the_base_gained_ends_the_wait_once_the_grace_is_over(self) -> None:
+        # ludics#552: GitHub starts no run when the base alone moves, so the rest of the wait buys nothing.
+        covers = 'on:\n  pull_request:\n    paths: ["docs/**"]'
+        ignores = 'on:\n  pull_request:\n    paths-ignore: ["docs/**"]'
+        docs = ".github/workflows/docs.yml"
+        for case, at_head in (("added", None), ("changed", ignores)):
+            with self.subTest(case):
+                self.out.truncate(0)
+                self.out.seek(0)
+                rc, gate, clock = self.gained_head(covers, at_head)
+                self.assertEqual((rc, gate.verdict, gate.base_gained), (4, "unjudged", [docs]), self.out.getvalue())
+                self.assertEqual(sum(clock.sleeps), 290, "the rest of the 300 s grace, and no more of the two hours")
+                self.assertIn("inside the 5m run-creation grace", self.out.getvalue())
+                self.assertIn(f"the base has added or changed {docs} since this head left it", self.out.getvalue())
+                self.assertIn("merge the base in and push, or close and reopen the PR", self.out.getvalue())
+                self.assertNotIn("Actions outage", self.out.getvalue())
+        # One that leaves the head out settles it, once no run of an older copy can still be coming.
+        misses = 'on:\n  pull_request:\n    paths: ["src/**"]'
+        for case, at_head in (("added", None), ("changed", ignores)):
+            with self.subTest(case, covers=False):
+                rc, gate, clock = self.gained_head(misses, at_head)
+                self.assertEqual((rc, gate.verdict, gate.base_gained), (0, "absent", []), self.out.getvalue())
+                self.assertEqual(sum(clock.sleeps), 290)
+        # Unchanged at both ends, a workflow that covers the head is no gain: its missing run is an outage's.
+        rc, gate, clock = self.gained_head(covers, covers)
+        self.assertEqual((rc, gate.verdict, gate.base_gained), (4, "unjudged", []))
+        self.assertIn("most likely an Actions outage", self.out.getvalue())
+        self.assertEqual(sum(clock.sleeps), 7200, "and the wait goes on for it, as before")
+        # The base's copy unread is no gain that is known, and no absence either.
+        rc, gate, _ = self.gained_head(covers, down=f"workflows/docs.yml?ref={'b' * 40}")
+        self.assertEqual((rc, gate.verdict, gate.base_gained), (3, "unknown", []))
 
     def test_a_failed_read_after_the_cap_does_not_hide_it(self) -> None:
         # The recognition read a workflow list and then met its read cap (ludics#1950); asking for

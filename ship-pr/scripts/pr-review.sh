@@ -546,7 +546,9 @@
 #      SHIP_PR_BASE_ABSENT_GRACE=seconds a commit with no workflow run yet is allowed before its
 #      absence is read as a fact (300; paths-ignore pushes never get one) -- on a PR head with no
 #      check either, only when the paths-ignore recognition clears it or the repository has no
-#      workflow; past the grace any other is an outage, no verdict (ludics#1658). Either settles it
+#      workflow; past the grace any other is an outage, no verdict (ludics#1658), or a head that a
+#      workflow the base gained since may cover: `merge` refuses it (exit 4) with what gets a run, and
+#      a wait ends there, since a moved base starts none (ludics#552). Either settles it
 #      inside the grace too, no workflow only where no other app is seen to post checks
 #      (ludics#2023; `Reads.no_check_provider`). A `checks` or `merge`
 #      wait that has had nothing to wait for that long reads whether the PR conflicts with its

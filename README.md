@@ -1263,7 +1263,9 @@ fresher of the head's push and the PR's `updated_at`, never from the commit's da
 past that grace a head with no run and no check that the paths-ignore recognition below does not
 clear — an Actions outage or a startup failure created no run (ludics#1658), which is no path
 filter. Exit 3, naming the read: a head whose push does not read and whose absence only that clock
-would settle, unless the PR's `closed_at` bounds it. Exit 1: a run
+would settle, unless the PR's `closed_at` bounds it. Where the base gained a workflow since the head
+left it that may cover the head, the exit 4 past the grace names it and what gets a run, never a wait
+(ludics#552); one that leaves the head out holds nothing past the grace, for `merge` or its `--wait` re-run. Exit 1: a run
 that concluded red without producing a check to be red, over a green, pending or stopped check
 alike. Exit 0: green over a finished, judged run list; a checkless head in a
 repository with no workflow at all, past the grace or, where neither the base nor the last merged
@@ -1277,15 +1279,16 @@ deliberately — and every other trigger is one whose run can never carry this c
 refusals as much as the recognition — a trigger with no filter, a source path in the range, a path
 under `.github/workflows/` anywhere in it (a filter that moved mid-range), a workflow file at
 either end of the merge that the repository's list does not carry (that list is built from the
-default branch plus whatever has run, so it is no inventory of the merge context's files), a
+default branch plus whatever has run, so it is no inventory of the merge context's files; one the base
+alone holds is judged on the base's copy), a
 workflow-directory response at the Contents API's cap, a listed workflow the advisory NAME would
 once have skipped (those names have no ref, so they describe the default branch's copy and not the
 one that runs here), an unparseable workflow, a `paths-ignore` item that YAML folds into the one
 above it (#1930), an unreadable or truncated workflow list,
 a PR whose base SHA or branch did not come back, a declared `push` trigger in any form, a base
 that moved under the recognition (a retarget moves the evidence without moving the head), an event outside the inert list
-(`pull_request_target`, the review events, `schedule` and `workflow_dispatch` among them), a base-side edit to the workflow (a
-`pull_request` run uses the merge context's copy, so the two sides must be identical), and a
+(`pull_request_target`, the review events, `schedule` and `workflow_dispatch` among them), a base-side edit to the workflow whose new copy may cover
+the head (a `pull_request` run uses the merge context's copy), and a
 sampled merged PR whose check runs show a provider other than Actions, none at all, or more than
 its page holds — each of
 which leaves the grace to answer as it did before, while the named inert events do not block the

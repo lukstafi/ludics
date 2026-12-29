@@ -189,7 +189,7 @@ from ludics.prreview.drift import (
     Advance, AdvanceUnread, Drift, OffBase, base_advance, read_base_drift, say_advance,
 )
 from ludics.prreview.clock import Clock, clock_from_env
-from ludics.prreview.gate import Gate, GateConfig, RunKey, load_gate_config
+from ludics.prreview.gate import Gate, GateConfig, RunKey, gained_remedy, load_gate_config
 from ludics.prreview.mergebuild import (
     CONFIG_FILE, BuildConfig, BuildVerdict, Ceiling, SlotOverride, clone_of, clone_preflight, merge_build,
     owed_evidence, post_merge, read_config, read_turns, refresh_build,
@@ -1137,7 +1137,10 @@ class Merge:
     def absent_base_holds(self, *, resend: bool) -> bool:
         """``absent_base_holds``: is the PR's base still the one the ABSENT verdict was read against?
         An outer attempt can gate a moved base again (no wait, no waiver) and answers False once
-        that passes on the SAME head. A gateway resend needs a fresh invocation if the base moved."""
+        that passes on the SAME head. A gateway resend needs a fresh invocation if the base moved.
+
+        A moved base starts no run for the head (ludics#552), so a refusal over a workflow the move
+        brought (``Gate.read_base_gained``) says how to get one, and never to wait."""
         repo, pr = self.repo, self.num
         gated = self.gate.check_sha
         was = self.gate.gate_base
@@ -1163,11 +1166,14 @@ class Merge:
         )
         rc = self.gate.check(pr, 0)
         if rc != 0:
+            gained = self.gate.read_base_gained() if rc == 4 and self.gate.verdict == "unjudged" else []
+            said = f"NOT merged: {repo}#{pr}'s base moved since its ABSENT verdict was read, and"
+            if gained:
+                fail(rc, f"{said} {gained_remedy(gained)}. Then re-run merge.")
             fail(
                 rc,
-                f"NOT merged: {repo}#{pr}'s base moved since its ABSENT verdict",
-                f"was read, and the gate read against the new base is {self.gate.verdict} (above). Re-run merge",
-                "(--wait to wait for a run the new base's workflows may create).",
+                f"{said} the gate read against the new base is {self.gate.verdict} (above). Re-run merge,",
+                "with --wait where the line above waits for a run, a check or the creation grace.",
             )
         if self.gate.check_sha != gated:
             fail(
@@ -1306,6 +1312,12 @@ class Merge:
                             "passed either (see above).",
                         ),
                     ))
+                elif gate.base_gained:
+                    fail(
+                        4,
+                        f"REFUSING to merge {repo}#{pr}: {gained_remedy(gate.base_gained)}. Then re-run merge.",
+                        "Only a maintainer who verified the head locally merges it unread, with --allow-no-verdict.",
+                    )
                 elif waived > 0:
                     fail(
                         4,

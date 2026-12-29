@@ -1,9 +1,9 @@
 """The workflow-file readers, ported once from pr-review.sh: `base` settles a tip's absence with
 them, and the paths-ignore recognition (``checks``/``merge``, workflows.py) reads files with them.
 
-Positive push filters (#1859), closed list for ``push_paths`` only:
-* In a valid workflow's block on: (or "on":), plain push: and paths: keys. Read a nonempty
-  indented block list or one-line flow list, optionally anchored, or one whole-list alias to
+Positive path filters (#1859), closed list for ``positive_paths`` (``push_paths``: push's) only:
+* In a valid workflow's block on: (or "on":), a plain event key and its paths: key. Read a nonempty
+  indented block list or one-line flow list, optionally anchored, or, under push:, one whole-list alias to
   an earlier pull_request.paths list there. For an alias, require one literal &name in the
   file (even a second occurrence in a comment refuses). Names use _IDENT.
 * Items are one-line plain or single/double quoted paths, with ASCII letters, digits, dot,
@@ -365,12 +365,12 @@ def glob_ere(pattern: str, *, positive: bool = False) -> str | None:
 
 
 class UnsupportedPaths(ValueError):
-    """A positive push filter that cannot prove absence."""
+    """A positive path filter that cannot prove absence."""
 
 
-def _event_paths(text: str, event: str) -> tuple[str, list[str]]:
+def _event_paths(text: str, event: str, *, before_push: bool = False) -> tuple[str, list[str]]:
     """The paths value and its block items. Only direct children can define an anchor
-    or use it. For an alias source, stop before push so a forward reference cannot bind."""
+    or use it. ``before_push``: for an alias source, stop at push so a forward reference cannot bind."""
     on = False
     event_ind = key_ind = paths_ind = item_ind = -1
     active = False
@@ -395,7 +395,7 @@ def _event_paths(text: str, event: str) -> tuple[str, list[str]]:
             item_ind = column
             items.append(re.sub(r" +#.*$", "", line.key[2:]).strip(" "))
         elif line.ind == event_ind:
-            if active or (event != "push" and re.match(r"push *:", line.key)):
+            if active or (before_push and re.match(r"push *:", line.key)):
                 break
             active = bool(re.match(event + " *:", line.key)) and _no_value(line.rest)
         elif active:
@@ -407,16 +407,21 @@ def _event_paths(text: str, event: str) -> tuple[str, list[str]]:
 
 
 def push_paths(text: str) -> list[re.Pattern[str]] | None:
-    """Compile the entire positive push list before asking about any changed file."""
-    keys = workflow_keys(text, "push") or []
+    return positive_paths(text, "push")
+
+
+def positive_paths(text: str, event: str) -> list[re.Pattern[str]] | None:
+    """The event's ``paths:``, or None where the reader finds none. Compile the entire positive list
+    before asking about any changed file."""
+    keys = workflow_keys(text, event) or []
     if "paths" not in keys:
         return None
     if keys.count("paths") != 1 or "paths-ignore" in keys:
-        raise UnsupportedPaths("expected one push paths filter")
-    value, items = _event_paths(text, "push")
-    if value.startswith("*"):
+        raise UnsupportedPaths(f"expected one {event} paths filter")
+    value, items = _event_paths(text, event)
+    if event == "push" and value.startswith("*"):
         anchor = "&" + value[1:]
-        source, source_items = _event_paths(text, "pull_request")
+        source, source_items = _event_paths(text, "pull_request", before_push=True)
         if (items or not _IDENT.fullmatch(value[1:]) or text.count(anchor) != 1
                 or source.split(" ", 1)[0] != anchor):
             raise UnsupportedPaths("unresolved or ambiguous paths alias")
