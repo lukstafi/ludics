@@ -59,7 +59,7 @@ NOT_PATHS: frozenset[tuple[str, str]] = frozenset({
     ("budget.py", "--job"), ("budget.py", "--job="), ("budget.py", "--repo"), ("budget.py", "--repo="),
     ("budget.py", "-R"), ("budget.py", "-j"),
     ("checks.py", "--check"), ("checks.py", "--check="), ("checks.py", "--settle"), ("checks.py", "--wait"),
-    ("checks.py", "--wait="),
+    ("checks.py", "--wait="), ("checks.py", "--head"), ("checks.py", "--head="),
     ("comment.py", "--allow-mention"),
     ("comment.py", "--coordinator"),
     ("comment.py", "--coordinator="),
