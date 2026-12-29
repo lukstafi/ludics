@@ -85,10 +85,11 @@ branch at it (``pushlog.read_stand``, whose boundary says what that log cannot t
 not show in time is exit 4, ``verdict=unjudged``, the last line before the trailer (and before
 ``checks: held:``) naming both heads and what to do. Either way no head was judged, so there is no
 branch comparison and the PR is not read again. Without ``--wait`` the head is read once, and
-another head there is the same 5 or 4 at once. A log read the polling budget stopped is 3. Boundary: ``--head`` binds the first read alone; once
-that head shows, a later move off it is the ordinary 5. The 120 seconds count from the first read that
-shows another head, and a PR read that does not answer is ridden out within the whole wait, as without
-the option, so an outage can make it longer.
+another head there is the same 5 or 4 at once. A log read the polling budget stopped is 3.
+Boundary: ``--head`` binds the first read alone; once that head shows, a later move off it is the
+ordinary 5. The 120 seconds count from the first read that shows another head and bound the polling of
+a GitHub that answers. A quota hold and a PR read that does not answer are waited out within the whole
+wait, as without the option, so either can make it longer; the next answered read then decides.
 
 ``--settle`` (#1039; only with a ``--wait`` of more than 0 seconds) keeps the wait going past a red while a check the fold
 judges -- every required check, or the ``--check`` selection -- is still running, so every red of

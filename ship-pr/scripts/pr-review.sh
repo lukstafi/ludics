@@ -197,8 +197,10 @@
 #                                          # no verdict yet / absent; ends with a
 #                                          # `checks: verdict=…` trailer (see prreview/checks.py).
 #                                          # --head <full sha> judges that head alone: right
-#                                          # after a push, --wait gives GitHub up to 2 min to
-#                                          # serve it (4 if it does not, 5 if it was replaced);
+#                                          # after a push, --wait polls up to 2 min for GitHub
+#                                          # to serve it (4 if it does not, 5 if it was
+#                                          # replaced), longer only over a quota hold or reads
+#                                          # that do not answer;
 #                                          # --check judges only the checks the ERE names;
 #                                          # --settle (with --wait) waits past a red until no
 #                                          # judged check is still running, so every red is

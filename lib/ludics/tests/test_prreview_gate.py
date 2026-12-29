@@ -2297,7 +2297,7 @@ OLD_HEAD, NEW_HEAD, LATER_HEAD = "a" * 40, "b" * 40, "c" * 40
 
 class ChecksHead(unittest.TestCase):
     """ludics#2341: ``checks --head <sha>`` judges that head and no other. A wait started right after a
-    push gives GitHub two minutes, inside the wait, to serve it; a head that was replaced is 5 at once."""
+    push polls for it for two minutes, inside the wait; a head that was replaced is 5 at once."""
 
     def run_checks(self, serves: Callable[[int], str], log: str | None, *args: str,
                    log_err: str = "gh: HTTP 503",
@@ -2347,7 +2347,7 @@ class ChecksHead(unittest.TestCase):
         self.assertEqual((rc, out.splitlines()[-1]), (0, "checks: verdict=green branch=current"), out)
         self.assertEqual(clock.sleeps, [5, 10], "read again after 5s, then 10s")
         self.assertEqual(out.count(f"waiting for GitHub to serve {NEW_HEAD}"), 1, "said once")
-        self.assertIn(f"which still reads {OLD_HEAD}; up to 2m", out)
+        self.assertIn(f"which still reads {OLD_HEAD}; up to 120s", out)
         self.assertNotIn("--head:", out, "and the report is the head's own")
 
     def test_a_head_that_never_shows_is_four_and_the_last_line_names_both(self) -> None:
@@ -2456,7 +2456,9 @@ class ChecksHead(unittest.TestCase):
                 rc, out, clock, _gh = self.held_log(1200, lambda at: NEW_HEAD if at >= 1200 else OLD_HEAD, log)
                 self.assertEqual((rc, clock.sleeps), (0, [1200]), out)
 
-    def test_a_quota_hold_counts_within_the_two_minutes(self) -> None:
+    def test_a_quota_hold_is_waited_out_whole_and_the_next_read_decides(self) -> None:
+        # The two minutes bound the polling, not the hold: their clock runs through it, so what a short hold
+        # leaves of them is still polled, and after a long one a single read decides.
         for hold, sleeps, waited in ((100, [100, 5, 10, 5], "2m"), (1200, [1200], "20m")):
             with self.subTest(hold=hold):
                 rc, out, clock, _gh = self.held_log(hold, lambda _at: OLD_HEAD, NEW_HEAD)

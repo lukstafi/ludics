@@ -86,7 +86,7 @@ PR_EVENTS = ("pull_request", "pull_request_target")
 WAIVED_CANCEL = "cancelled — WAIVED: cancelled when --override was given"
 # ``Gate.conflicting``'s projection: the one PR read that ends in this filter.
 MERGEABLE_STATE_JQ = '.mergeable_state // "-"'
-# ``checks --head`` (ludics#2341): how long a wait gives GitHub to serve the head it was given, in
+# ``checks --head`` (ludics#2341): how long a wait polls for the head it was given (``_other_head``), in
 # seconds, and the pause between its reads, doubling. A push shows within seconds as a rule; one that
 # has not in two minutes is a lag no wait of ours has a bound for (branchtip.py's took over 17).
 HEAD_SERVED_WITHIN = 120
@@ -1632,12 +1632,16 @@ class Gate:
         The PR read alone does not tell a head GitHub does not serve yet from one that was replaced, so
         each round asks the branch's activity log (``read_stand``). An older update that left the
         branch at ``expect`` is a head pushed and then replaced: superseded, 5. Otherwise the PR is read
-        again, for HEAD_SERVED_WITHIN seconds from the first read that answered another head, a quota
-        hold waited out since then included, and never past the wait; then 4, ``not_served`` naming both
-        heads. The log can lag as the PR does, so that line says what the log showed and concludes nothing
-        from it. A log read the polling budget stopped is 3, as any of the gate's own. A PR read that did
-        not answer is ``_unread``'s, ridden out within the whole wait: an outage is no word on which head
-        the PR has."""
+        again, polled for HEAD_SERVED_WITHIN seconds from the first read that answered another head and
+        never past the wait; then 4, ``not_served`` naming both heads. The log can lag as the PR does, so
+        that line says what the log showed and concludes nothing from it. A log read the polling budget
+        stopped is 3, as any of the gate's own.
+
+        BOUNDARY: those seconds bound the polling of a GitHub that answers with another head, not the time
+        spent. A quota hold (budget.py) and a PR read that did not answer (``_unread``) are waited out
+        within the whole wait, as for every read of the gate, and the clock runs on meanwhile: past the
+        bound, the next answered read decides. Ending at the bound inside a hold would only have the
+        caller start again and wait the same hold out."""
         where = f"{self.repo}#{pr}"
         budget = self.session.budget
         since = self._other_since = self.clock.now() if self._other_since is None else self._other_since
@@ -1684,7 +1688,7 @@ class Gate:
         if self._other_pause is None:
             warn(
                 f"build gate for {shlex.quote(where)}: waiting for GitHub to serve {self.expect} as the PR's head,"
-                f" which still reads {sha}; up to {fmt_age(ends - now)}"
+                f" which still reads {sha}; up to {ends - now}s"
             )
         self._other_pause = pause(HEAD_READ_PAUSE, HEAD_READ_CAP, self._other_pause, False)
         self.clock.sleep(min(self._other_pause, ends - now))
