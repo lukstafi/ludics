@@ -1915,6 +1915,7 @@ prreview/core.py
     lib/ludics/tests/test_prreview_mergeline.py
     lib/ludics/tests/test_prreview_mergedry.py
     issue-wave/scripts/test-cache-misses.py
+    lib/ludics/tests/test_fleetcutreport.py
     lib/ludics/tests/test_fleetworker_supervision.py
     lib/ludics/tests/test_fleetworker_waveabpairs.py
     lib/ludics/tests/test_fleetworker_workers.py

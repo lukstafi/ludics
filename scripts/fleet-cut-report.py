@@ -59,6 +59,7 @@ from ludics import bash5, cijobs, owed
 from ludics.checkprompts import suitemap
 from ludics.checkprompts.registers import MACOS_WEEKLY, SKILL_SCRIPTS
 from ludics.checkprompts.tree import Tree
+from ludics.prreview.core import json_docs
 
 sys.dont_write_bytecode = True
 
@@ -166,8 +167,9 @@ def at_commit(sha: str, workflow: str) -> tuple[int, list[list[str]]]:
 
 def read_run(run_id: int, workflow: str, job_name: "re.Pattern[str]") -> Run:
     # Every attempt: a re-run hides the job it replaces, and that one may have ended at the cap.
-    pages = json.loads(timings.gh(
-        "api", "--paginate", "--slurp", f"repos/{timings.REPO}/actions/runs/{run_id}/jobs?filter=all&per_page=100"))
+    # gh prints the pages one after another; its --slurp, which joins them, is not in gh 2.46.0.
+    pages = json_docs(timings.gh(
+        "api", "--paginate", f"repos/{timings.REPO}/actions/runs/{run_id}/jobs?filter=all&per_page=100"))
     run = Run()
     timed = []
     read_commit = cache(at_commit)
