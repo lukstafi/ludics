@@ -386,9 +386,17 @@ class Group(unittest.TestCase):
 
     def killed_outright(self) -> None:
         mark = self.mark()
+        told, tell = os.pipe()
         child = os.fork()
         if child == 0:
+            session = os.setsid
+
+            def setsid() -> None:  # the guardian's session, and so its process group
+                session()
+                os.write(tell, b"%d" % os.getpid())
+
             try:
+                os.setsid = setsid
                 group.run(["bash", "-c", f"sleep {mark} & wait"], None, "T", lambda _: None)
             finally:
                 os._exit(0)
@@ -398,7 +406,12 @@ class Group(unittest.TestCase):
         self.assertTrue(running(mark), "the fixture never started")
         os.kill(child, signal.SIGKILL)
         os.waitpid(child, 0)
-        self.assertTrue(gone(mark), "a SIGKILLed wrapper left its group running")
+        ended = gone(mark)
+        if not ended:  # a guardian that missed the death would wait for ever, holding this run's stderr
+            os.killpg(int(os.read(told, 64)), signal.SIGKILL)
+        os.close(told)
+        os.close(tell)
+        self.assertTrue(ended, "a SIGKILLed wrapper left its group running")
 
     def test_a_command_that_cannot_start_raises_and_restores_the_handlers(self) -> None:
         before: list[Callable[[int, FrameType | None], object] | int | None] = [
