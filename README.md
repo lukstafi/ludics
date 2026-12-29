@@ -157,7 +157,7 @@ GITHUB_TOKEN gh auth login -h github.com --with-token --insecure-storage` (a 060
 which ssh and tmux sessions can read where a keyring may not). No session exports it: a token in
 the environment reaches every process the session starts, and dune recorded it in its build trace
 (ahrefs/ocannl#1280, ludics-lite#567). The preflight checks that gh's stored token is the file's
-(a session that still exports the file's token passes with a note) and calls `gh api user` from
+(a session, or a CLI worker's tmux server, that exports a token is refused, ludics#588) and calls `gh api user` from
 that session kind. It refuses a rejected token with the repair, which is also the rotation
 procedure: replace the box's file from the anchor's, `ssh <box> 'f=~/.config/fleet/gh-token.sh; umask 077; cat > "$f.new" && chmod 600 "$f.new" && mv "$f.new" "$f"' <
 ~/.config/fleet/gh-token.sh` (a fresh 0600 file, swapped in), then store it in gh with the command above on that box.

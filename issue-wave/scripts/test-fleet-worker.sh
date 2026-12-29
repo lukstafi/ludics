@@ -1393,7 +1393,7 @@ if [ "$*" = "auth git-credential get" ]; then
   printf 'protocol=https\nhost=github.com\nusername=x-access-token\npassword=%s\n' "$tok"; exit 0
 fi
 if [ "$*" = "auth token -h github.com" ]; then
-  [ -z "${GH_TOKEN+x}${GITHUB_TOKEN+x}" ] || { echo "gh shim: auth token asked with a token variable set"; exit 3; }
+  ! { printenv GH_TOKEN || printenv GITHUB_TOKEN; } >/dev/null || { echo "gh shim: auth token asked with a token variable set"; exit 3; }
   case "${SHIM_GH_STORED:-}" in '') echo "no oauth token found for github.com" >&2; exit 1 ;; hang) sleep 30 ;; esac
   printf '%s\n' "$SHIM_GH_STORED"; exit 0
 fi
@@ -2407,7 +2407,7 @@ expect "a gh token answering HTTP 401 refuses with the repair" 1 "PREFLIGHT REFU
 expect "...and refuses the native Claude preflight too" 1 "GitHub credential refused in a non-interactive session on testbox" -- env SHIM_GH=401 "$FW" preflight testbox --native-claude --no-cross
 expect "...and the native Codex preflight" 1 "GitHub credential refused in a non-interactive session on testbox" -- env SHIM_GH=401 "$FW" preflight testbox --native-codex --no-cross
 expect "...and the Codex CLI preflight" 1 "GitHub credential refused" -- env SHIM_GH=401 "$FW" preflight testbox --codex --no-probe --no-cross
-expect "a rejected token exported in the session names it in the repair" 1 "repair: remove the GH_TOKEN this session exports (it outranks gh's stored login and blocks gh auth login) from other's shell startup, then restart any tmux server that inherited it; for the stored login: ssh -t other" -- \
+expect "a rejected token exported in the session names it in the repair" 1 "repair: remove the GH_TOKEN this session exports (it outranks gh's stored login and blocks gh auth login) from other's shell startup; for the stored login: ssh -t other .*; then rerun, which names the repair of a tmux server that holds it too" -- \
   env SHIM_GH=401 GH_TOKEN=gho_dead "${FWO[@]}" preflight other --native-claude --no-cross
 # The fleet's PAT file (2026-09-24): its contract is checked whatever gh answers, and a dead PAT
 # is replaced in the file, never by gh auth login.
@@ -2432,7 +2432,7 @@ SH
 chmod +x "$TMP/token-ls/ls"
 for token_mode in -rw------- -r--------; do
   expect "a $token_mode token file with an @ xattr marker passes" 0 "PREFLIGHT OK" -- \
-    env PATH="$TMP/token-ls:$PATH" SHIM_TOKEN_MODE="$token_mode" SHIM_TOKEN_MARKER=@ GH_TOKEN=ghp_dead "$FW" preflight testbox --native-claude --no-cross
+    env PATH="$TMP/token-ls:$PATH" SHIM_TOKEN_MODE="$token_mode" SHIM_TOKEN_MARKER=@ SHIM_GH_STORED=ghp_dead "$FW" preflight testbox --native-claude --no-cross
   expect "a $token_mode token file with a + ACL marker refuses and names the ACL" 1 "ACL.*repair: replace it here with a regular 0600 file.*if the replacement inherits an ACL.*chmod -N.*setfacl -b" -- \
     env PATH="$TMP/token-ls:$PATH" SHIM_TOKEN_MODE="$token_mode" SHIM_TOKEN_MARKER=+ GH_TOKEN=ghp_dead "$FW" preflight testbox --native-claude --no-cross
   expect "a $token_mode token file with @ hiding an ACL refuses" 1 "ACL.*repair: replace it here with a regular 0600 file.*if the replacement inherits an ACL" -- \
@@ -2440,13 +2440,19 @@ for token_mode in -rw------- -r--------; do
 done
 expect "an @ token file whose ACL cannot be inspected refuses" 1 "ACL could not be checked.*repair: replace it here" -- \
   env PATH="$TMP/token-ls:$PATH" SHIM_TOKEN_MODE=-rw------- SHIM_TOKEN_MARKER=@ SHIM_TOKEN_ACL=unreadable GH_TOKEN=ghp_dead "$FW" preflight testbox --native-claude --no-cross
-# Two states pass (ludics-lite#567): the earlier one, where the session exports the file's token
-# (noted, since every child process sees it), and the target, where the session exports none and
-# gh's stored token is the file's. A session with no working credential in either is refused.
-expect "the earlier state, the session exporting the file's PAT, passes with a note" 0 "PREFLIGHT OK testbox skills=[0-9a-f]* (this session exports the fleet PAT as GH_TOKEN, so every process it starts sees it: store it in gh and drop the export, ludics-lite#567)$" -- \
+# One state passes: the session exports none and gh's stored token is the file's. A session that
+# exports the file's token is refused (#588; every child process sees it, ludics-lite#567), as is one
+# with no working credential in either.
+expect "a session exporting the file's PAT is refused, though it works, with the store and the unset" 1 "PREFLIGHT REFUSED testbox: this session on testbox exports the fleet PAT as GH_TOKEN (ludics#588): \`fleet-worker.sh preflight testbox\` prints the repair -- repair: store the fleet PAT in gh (in a terminal on this box: .*--insecure-storage), then unset GH_TOKEN (or open a new shell) and rerun" -- \
   env GH_TOKEN=ghp_dead "$FW" preflight testbox --native-claude --no-cross
-expect "...and so does one exporting it as GITHUB_TOKEN, named" 0 "PREFLIGHT OK other skills=[0-9a-f]* (this session exports the fleet PAT as GITHUB_TOKEN," -- \
-  env GITHUB_TOKEN=ghp_dead "${FWO[@]}" preflight other --native-claude --no-cross
+grep -q ghp_dead <<<"$out" && ko "the exported token reached the refusal -- $out" || ok "...without printing its value"
+expect "...and with gh storing it already, the unset alone" 1 "as GH_TOKEN and GITHUB_TOKEN (ludics#588): .* -- repair: unset GH_TOKEN GITHUB_TOKEN (or open a new shell) and rerun" -- \
+  env GH_TOKEN=ghp_dead GITHUB_TOKEN=ghp_dead SHIM_GH_STORED=ghp_dead "$FW" preflight testbox --native-claude --no-cross
+expect "...and so is a remote session exporting it as GITHUB_TOKEN, whose startup line goes" 1 "PREFLIGHT REFUSED other: this session on other exports the fleet PAT as GITHUB_TOKEN (ludics#588): .* -- repair: a line of its shell startup sets it: remove that line (ssh other 'grep -Hnos " -- \
+  env GITHUB_TOKEN=ghp_dead SHIM_GH_STORED=ghp_dead "${FWO[@]}" preflight other --native-claude --no-cross
+printf 'GH_TOKEN=ghp_dead\n' > "$TMP/unexported"   # in every bash, and in no process it starts
+expect "...but not one whose BASH_ENV assigns it unexported, which no process sees" 0 "PREFLIGHT OK testbox skills=[0-9a-f]*$" -- \
+  env BASH_ENV="$TMP/unexported" SHIM_GH_STORED=ghp_dead "$FW" preflight testbox --native-claude --no-cross
 expect "the target state, no export and gh storing the file's PAT, passes clean" 0 "PREFLIGHT OK testbox skills=[0-9a-f]*$" -- \
   env -u GH_TOKEN -u GITHUB_TOKEN SHIM_GH_STORED=ghp_dead "$FW" preflight testbox --native-claude --no-cross
 expect "...over ssh too" 0 "PREFLIGHT OK other skills=[0-9a-f]*$" -- \
@@ -2463,9 +2469,9 @@ expect "...and a gh token store that never answers is bounded and refused" 1 "gh
   env -u GH_TOKEN -u GITHUB_TOKEN SHIM_GH_STORED=hang FLEET_GH_TIMEOUT=2 "$FW" preflight testbox --native-claude --no-cross
 expect "a stored token other than the file's is a per-box login, refused though it is live" 1 "PREFLIGHT REFUSED testbox: gh's stored token on testbox is not the PAT in ~/.config/fleet/gh-token.sh (a per-box login) -- repair: store the fleet PAT in gh" -- \
   env -u GH_TOKEN -u GITHUB_TOKEN SHIM_GH_STORED=ghp_other "$FW" preflight testbox --native-claude --no-cross
-expect "the stored file's PAT, dead, is refused with replace-then-store" 1 "repair: the PAT in ~/.config/fleet/gh-token.sh is dead: replace it from the anchor: ssh other .*; then store it in gh (ssh other '(. ~/.config/fleet/gh-token.sh; printenv GH_TOKEN) | env -u GH_TOKEN -u GITHUB_TOKEN gh auth login .*') and restart any tmux server that inherited the old value$" -- \
+expect "the stored file's PAT, dead, is refused with replace-then-store" 1 "repair: the PAT in ~/.config/fleet/gh-token.sh is dead: replace it from the anchor: ssh other .*; then store it in gh (ssh other '(. ~/.config/fleet/gh-token.sh; printenv GH_TOKEN) | env -u GH_TOKEN -u GITHUB_TOKEN gh auth login .*') and rerun, which names the repair of a tmux server that holds the old one$" -- \
   env -u GH_TOKEN -u GITHUB_TOKEN SHIM_GH=401 SHIM_GH_STORED=ghp_dead "${FWO[@]}" preflight other --native-claude --no-cross
-expect "a dead PAT from gh-token.sh is replaced from the anchor's file" 1 "repair: the PAT in ~/.config/fleet/gh-token.sh is dead: replace it from the anchor: ssh other 'f=~/.config/fleet/gh-token.sh; umask 077; cat > .*f.new.* && chmod 600 .*f.new.* && mv .*f.new.*' < ~/.config/fleet/gh-token.sh; then store it in gh (.*) and restart any tmux server that inherited the old value$" -- \
+expect "a dead PAT from gh-token.sh is replaced from the anchor's file" 1 "repair: the PAT in ~/.config/fleet/gh-token.sh is dead: replace it from the anchor: ssh other 'f=~/.config/fleet/gh-token.sh; umask 077; cat > .*f.new.* && chmod 600 .*f.new.* && mv .*f.new.*' < ~/.config/fleet/gh-token.sh; then store it in gh (.*) and rerun, which names the repair of a tmux server that holds the old one$" -- \
   env SHIM_GH=401 GH_TOKEN=ghp_dead "${FWO[@]}" preflight other --native-claude --no-cross
 expect "a LIVE token a later startup line exports is refused as the override" 1 "PREFLIGHT REFUSED other: this session's GH_TOKEN is not the token ~/.config/fleet/gh-token.sh exports on other: a line of its shell startup sets it.*grep -Hnos -e GH_TOKEN -e GITHUB_TOKEN" -- \
   env GH_TOKEN=ghp_other "${FWO[@]}" preflight other --native-claude --no-cross
@@ -2519,7 +2525,7 @@ expect "a git credential for another account than gh's is refused" 1 "PREFLIGHT 
   env SHIM_GH_CRED=other "$FW" preflight testbox --native-claude --no-cross
 out=$(env SHIM_GH=down SHIM_GH_CRED=none "$FW" preflight testbox --no-probe --no-cross 2>&1)
 grep -q 'shim-token' <<<"$out" && ko "the git credential reached the preflight's output -- $out" || ok "the git credential never reaches the output"
-out=$(env GH_TOKEN=ghp_dead "$FW" preflight testbox --native-claude --no-cross 2>&1)
+out=$("$FW" preflight testbox --native-claude --no-cross 2>&1)
 grep -q 'shim-token' <<<"$out" && ko "the git credential reached a passing preflight's output -- $out" || ok "...nor a passing one's"
 }
 
@@ -2777,13 +2783,34 @@ real_server "$envsock" iw-real SHIM_GH_LOGIN=other-user
 expect "a real server whose credential is another account's refuses" 1 "the running tmux server on testbox gives a new session a GitHub credential that does not work (gh api user answers as other-user, not as shim-user)" -- \
   "${fresh[@]}" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --no-probe --no-cross
 kill_real_server "$envsock"
-# A server still holding the token every session used to export (ludics-lite#567): its credential
-# works, so nothing refuses, but a CLI worker started there hands it to every process it starts.
-real_server "$envsock" iw-real GH_TOKEN=ghp_dead
-expect "a real server that still gives new sessions GH_TOKEN is noted, with the restart" 0 "PREFLIGHT OK testbox skills=[0-9a-f]* (a new session of the running tmux server on testbox gets GH_TOKEN, so a CLI worker started now hands the fleet PAT to every process it starts: wait for its live worker session(s) (iw-real; .*; ludics-lite#567)$" -- \
+# A server that gives new sessions a token (#588): its credential works, but a CLI worker started
+# there hands it to every process it starts. The printed repair is followed as printed, with a live
+# worker on the server.
+real_server "$envsock" iw-real GH_TOKEN=ghp_dead GITHUB_TOKEN=ghp_dead
+pane=$("$REAL_TMUX" -L "$envsock" list-panes -t =iw-real -F '#{pane_pid}')
+expect "a real server that gives new sessions a GitHub token refuses, though the token works" 1 "PREFLIGHT REFUSED testbox: new tmux sessions on testbox get GH_TOKEN and GITHUB_TOKEN (ludics#588): \`fleet-worker.sh preflight testbox\` prints the repair, which ends no worker -- repair on testbox: unset what the server's environment holds: \`tmux -S .* set-environment -gu GH_TOKEN .; set-environment -gu GITHUB_TOKEN\`$" -- \
   "${fresh[@]}" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --no-probe --no-cross
-expect "...and not when this session exports one too (its own export is the cause)" 0 "PREFLIGHT OK testbox skills=[0-9a-f]*$" -- \
+grep -q 'ghp_dead\|kill-server\|wait for' <<<"$out" && ko "the refusal prints the token, or a repair that ends or waits for live sessions -- $out" \
+  || ok "...with no value printed and nothing to wait for or kill"
+expect "...but not a native worker, which never runs under tmux" 0 "PREFLIGHT OK testbox skills=[0-9a-f]*$" -- \
+  "${fresh[@]}" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --native-claude --no-cross
+# No gh-token.sh here, as on a CI runner: the session's own token may be the box's one credential.
+expect "...nor, on a box with no fleet token file, a session that exports one itself" 0 "PREFLIGHT OK testbox skills=[0-9a-f]*$" -- \
   "${fresh[@]}" GH_TOKEN=ghp_dead FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --no-probe --no-cross
+# ...where one its shell merely assigned is no export, and excuses nothing.
+printf 'GH_TOKEN=ghp_dead\n' > "$TMP/unexported"
+expect "...while one a session's BASH_ENV assigns unexported does not excuse the server" 1 "new tmux sessions on testbox get GH_TOKEN and GITHUB_TOKEN" -- \
+  "${fresh[@]}" BASH_ENV="$TMP/unexported" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --no-probe --no-cross
+"${fresh[@]}" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --no-probe --no-cross > "$TMP/tok-refusal" 2>&1
+remedy=$(sed -n 's/.*environment holds: `\([^`]*\)`.*/\1/p' "$TMP/tok-refusal")
+[ -n "$remedy" ] && "${fresh[@]}" bash -c "$remedy" && ok "...and prints commands that run" || ko "the printed repair failed: $remedy -- $(cat "$TMP/tok-refusal")"
+expect "...after which the preflight passes" 0 "PREFLIGHT OK testbox skills=[0-9a-f]*$" -- \
+  "${fresh[@]}" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --no-probe --no-cross
+[ -n "$pane" ] && [ "$("$REAL_TMUX" -L "$envsock" list-panes -t =iw-real -F '#{pane_pid}')" = "$pane" ] && kill -0 "$pane" 2>/dev/null &&
+  ok "...with the worker's session still running its process" || ko "the repair cost the live session: pane $pane"
+"$REAL_TMUX" -L "$envsock" set-environment -g BASH_ENV "$TMP/unexported"
+expect "...and passes a server whose BASH_ENV assigns one unexported, which no worker's process sees" 0 "PREFLIGHT OK testbox skills=[0-9a-f]*$" -- \
+  "${fresh[@]}" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --no-probe --no-cross
 kill_real_server "$envsock"
 # A probe session that reaches a server caught exiting is tried again, as a worker's session is
 # (ludics-lite#658: a concurrent launch's probe session had been that server's last); one that
@@ -2811,9 +2838,26 @@ expect "...while a default shell that leaves it alone passes" 0 "PREFLIGHT OK te
   "${fresh[@]}" SHELL="$(command -v bash)" FLEET_TMUX_SOCKET="$nosock" "$FW" preflight testbox --no-probe --no-cross
 kill_real_server "$nosock"
 printf '#!/usr/bin/env bash\nexport GITHUB_TOKEN=ghp_dead\nexec bash "$@"\n' > "$TMP/tokshell"; chmod +x "$TMP/tokshell"
-expect "...and one whose startup exports a token is noted, naming the variable" 0 "PREFLIGHT OK testbox skills=[0-9a-f]* (a tmux server started from this session on testbox gives a new session GITHUB_TOKEN: its default shell's startup files export it" -- \
+expect "...and one whose startup exports a token refuses, naming the variable and the line to remove" 1 "PREFLIGHT REFUSED testbox: new tmux sessions on testbox get GITHUB_TOKEN (ludics#588): .* -- repair on testbox: the default shell's startup files export GITHUB_TOKEN: remove the line, which \`grep -Hnos " -- \
   "${fresh[@]}" SHELL="$TMP/tokshell" FLEET_TMUX_SOCKET="$nosock" "$FW" preflight testbox --no-probe --no-cross
+grep -q 'set-environment\|ghp_dead' <<<"$out" && ko "a startup export's refusal prints the token, or a server command that would not help -- $out" || ok "...with no value printed, and no command for a server that does not hold it"
 kill_real_server "$nosock"
+# A running server that holds none, whose default shell exports one: told from the server's own.
+real_server "$envsock" iw-real
+"$REAL_TMUX" -L "$envsock" set-option -g default-shell "$TMP/tokshell"
+expect "...as does a running server whose default shell exports one, with no server command either" 1 "new tmux sessions on testbox get GITHUB_TOKEN (ludics#588): .* -- repair on testbox: the default shell's startup files export GITHUB_TOKEN: remove the line" -- \
+  "${fresh[@]}" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --no-probe --no-cross
+grep -q 'set-environment' <<<"$out" && ko "a startup export's refusal prints a server command -- $out" || ok "...so the two causes are told apart"
+# Both causes at once: each is named with its repair, and the server's command leaves the other alone.
+"$REAL_TMUX" -L "$envsock" set-environment -g GH_TOKEN ghp_dead
+expect "a server that holds one token and whose default shell exports the other names both repairs" 1 "get GH_TOKEN and GITHUB_TOKEN (ludics#588): .* holds: \`tmux -S .* set-environment -gu GH_TOKEN\`; the default shell's startup files export GITHUB_TOKEN: remove the line" -- \
+  "${fresh[@]}" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --no-probe --no-cross
+remedy=$(sed -n 's/.*environment holds: `\([^`]*\)`.*/\1/p' <<<"$out")
+[ -n "$remedy" ] && "${fresh[@]}" bash -c "$remedy" || ko "the printed repair failed: $remedy -- $out"
+expect "...and after the server's, the startup file's alone is left" 1 "get GITHUB_TOKEN (ludics#588): .* -- repair on testbox: the default shell's startup files export GITHUB_TOKEN: remove the line" -- \
+  "${fresh[@]}" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --no-probe --no-cross
+grep -q 'set-environment' <<<"$out" && ko "the repaired server is named again -- $out" || ok "...and the server is not named again"
+kill_real_server "$envsock"
 # A preflight killed outright (no trap runs) while its probe session is live: the probe ends that
 # session itself, so a remain-on-exit server keeps no dead fw-ghprobe-* session.
 real_server "$envsock" iw-real SHIM_GH_SLOW=3
@@ -3090,6 +3134,18 @@ expect "a tmux server whose GitHub credential dies after the preflight still ref
   env SHIM_BASE_TOUCH="$TMP/gh-dead-now" "$FW" launch testbox wg --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
 [ -e "$ISSUE_WAVE_STATE/workers/wg" ] && ko "a GitHub refusal at launch left a record behind" || ok "...and leaves no record"
 "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-environment -gu SHIM_GH_DEAD_WHEN; rm -f "$TMP/gh-dead-now"
+# ...and of a token it gives new sessions (#588): in the server's environment the launch's preflight
+# refuses it, and one that first appears during the base gate is refused by the late probe.
+"$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-environment -g GH_TOKEN ghp_dead
+expect "a launch refuses a tmux server that gives a worker a GitHub token" 1 "PREFLIGHT REFUSED testbox: new tmux sessions on testbox get GH_TOKEN (ludics#588): \`fleet-worker.sh preflight testbox\` prints the repair, .*set-environment -gu GH_TOKEN\`" -- \
+  "$FW" launch testbox wk --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
+"$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-environment -gu GH_TOKEN
+printf '#!/usr/bin/env bash\n[ ! -e %q ] || export GH_TOKEN=ghp_dead\nexec bash "$@"\n' "$TMP/tok-now" > "$TMP/lateshell"; chmod +x "$TMP/lateshell"
+"$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-option -g default-shell "$TMP/lateshell"
+expect "...and one that starts giving it after the preflight" 1 "LAUNCH REFUSED testbox/wk: new tmux sessions on testbox get GH_TOKEN (ludics#588): \`fleet-worker.sh preflight testbox\` prints the repair, which ends no worker$" -- \
+  env SHIM_BASE_TOUCH="$TMP/tok-now" "$FW" launch testbox wk --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
+[ -e "$ISSUE_WAVE_STATE/workers/wk" ] && ko "a token refusal at launch left a record behind" || ok "...and leaves no record"
+"$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-option -gu default-shell; rm -f "$TMP/tok-now"
 "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" kill-session -t =holder374
 # The late probe first re-proves the launch's own far-side shell, the one a new server would start
 # from: here its credential dies during the base gate, with no server running.
@@ -3595,6 +3651,15 @@ expect "...and the worker still reads as its previous successful turn" 0 "DONE t
 expect "a resume refuses against a tmux server whose GitHub credential is dead" 1 "UNSTICK REFUSED testbox/wo: the running tmux server on testbox gives a new session a GitHub credential that does not work (gh api user: gh: Bad credentials (HTTP 401))" -- \
   "$FW" unstick testbox wo --message "$TMP/msg.md"
 "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-environment -gu SHIM_GH
+"$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-environment -g GH_TOKEN ghp_dead
+expect "...or gives a worker a GitHub token (#588)" 1 "UNSTICK REFUSED testbox/wo: new tmux sessions on testbox get GH_TOKEN (ludics#588): \`fleet-worker.sh preflight testbox\` prints the repair, which ends no worker$" -- \
+  "$FW" unstick testbox wo --message "$TMP/msg.md"
+"$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-environment -gu GH_TOKEN
+# A resume has no preflight to refuse the session's own export: the server it would start takes it.
+mkdir -p "$HOME/.config/fleet"; printf 'export GH_TOKEN=ghp_dead\n' > "$HOME/.config/fleet/gh-token.sh"; chmod 600 "$HOME/.config/fleet/gh-token.sh"
+expect "...or, with no server running, would start one from a session that exports one" 1 "UNSTICK REFUSED testbox/wo: new tmux sessions on testbox get GH_TOKEN (ludics#588): \`fleet-worker.sh preflight testbox\` prints the repair" -- \
+  env GH_TOKEN=ghp_dead FLEET_TMUX_SOCKET="fwtest-none-$$" "$FW" unstick testbox wo --message "$TMP/msg.md"
+rm "$HOME/.config/fleet/gh-token.sh"
 "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" kill-session -t =holder374
 cmp -s "$ISSUE_WAVE_STATE/workers/wo/meta" "$TMP/meta.before" && [ -f "$ISSUE_WAVE_STATE/workers/wo/exit" ] && ok "...leaving meta and exit as they were" || ko "meta or exit changed by a GitHub refusal"
 expect "...and with no server running, against the credential of the shell that would start one" 1 "UNSTICK REFUSED testbox/wo: GitHub credential refused in a non-interactive session on testbox (gh api user: gh: Bad credentials (HTTP 401))" -- \

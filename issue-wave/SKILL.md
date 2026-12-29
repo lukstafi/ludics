@@ -520,6 +520,8 @@ Preflight refuses on:
   non-interactive ssh (ludics-lite#360: the console's `gh auth status` was green while minix's
   token answered 401 over ssh), and a git HTTPS credential (`git credential fill`) that is
   missing, refused, or another account's than gh's (repair: `gh auth setup-git`);
+- a session that exports the fleet's token, or a CLI worker's tmux server that gives a new session one
+  (ludics#588; follow the printed repair: it ends no live worker);
 - for CLI workers only, a live one-word headless turn (`claude auth status` cannot stand in for
   it: on 2026-09-02 it reported `loggedIn:true` while every `claude -p` on minix failed), and the
   GitHub probe again in a throwaway tmux session of the server the worker inherits (repair:

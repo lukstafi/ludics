@@ -19,6 +19,7 @@ import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import call, patch
 from typing import Any, cast
 
@@ -48,6 +49,7 @@ from ludics.fleetworker.supervision import (
 )
 from ludics.fleetworker.workers import feeder_wait_ok, preflight_note, valid_name
 from ludics.fleetworker.transport import UNREACHABLE, Done
+from ludics.fleetworker.waveprep import Prep
 from ludics.prreview.core import Json, JsonStreamError, json_docs, json_stream
 from ludics.prreview.jqsem import JqError, jstr, tojson
 from ludics.tests.fake import git_warning_once, half_made_worktree
@@ -1927,6 +1929,43 @@ check() (
                     result = self.client("export PATH=/new\n", f"printf '{printed}' > \"$HOME/sock\"\n{self.STALE}{action}")
                     self.assertIn("no command is printed, since the server's socket could not be read as a plain absolute path", result.stdout)
                     self.assertNotRegex(result.stdout, "set-environment|kill-server|`")
+
+    def test_a_token_refusal_names_the_preflight_in_what_the_driver_relays(self) -> None:
+        """wavedrive.py keeps 300 characters of a refused launch and the last 200 of a failed unstick (#588)."""
+        box, sock = "minix-amd-linux", "/private/tmp/tmux-501/wave-20261229-ludics"
+        wave: Any = SimpleNamespace(worker_prefix="wave-20261229-ludics", wave="wave-20261229-ludics", transport="cli", kind="claude",
+                                    model="", effort="", agent_host=box, checkout="/r", directory="/w")
+        worker = Prep(wave, "t588", "588", "o/r#588", "", "", "", [], set(), "/s").worker
+        self.assertEqual(worker, "wave-20261229-ludics-588")
+        env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN", "BASH_ENV")}
+        unset = f"`tmux -S {sock} set-environment -gu GH_TOKEN"
+        for held, exported, repairs in (("GH_TOKEN GITHUB_TOKEN", {}, [unset + " \\; set-environment -gu GITHUB_TOKEN`"]),
+                                        ("GH_TOKEN", {}, [unset + "`", "startup files export GITHUB_TOKEN: "]),
+                                        ("GH_TOKEN", {"GITHUB_TOKEN": "fixture"}, [unset + "`", "this session exports GITHUB_TOKEN: "]),
+                                        ("", {}, ["startup files export GH_TOKEN and GITHUB_TOKEN: "])):
+            with self.subTest(held=held, exported=exported), tempfile.TemporaryDirectory() as home:
+                tokens = Path(home) / ".config/fleet/gh-token.sh"
+                tokens.parent.mkdir(parents=True)
+                tokens.touch()
+                script = f"""{farside.HELPERS}{farside.ghprobe("5")}
+tmux_command() {{ printf %s {shlex.quote("tmux -S " + sock)}; }}
+proc_start() {{ echo 0; }}
+tm() {{ case "$1" in show-environment) for v in {held}; do echo "$v=fixture"; done ;; *) return 1 ;; esac; }}   # its probe session is over at once
+tm_new() {{ return 0; }}
+gh_read() {{ ghst=ok gitst=ok ghlast=me ghenv="GH_TOKEN and GITHUB_TOKEN"; }}
+tmux_gh_check me; printf '%s\\n' "$?" "$tmux_gh_msg" "$tmux_gh_repair"
+"""
+                done = subprocess.run(["bash", "-c", script], text=True, capture_output=True,
+                                      env={**env, **exported, "HOME": home, "STATE": home, "TMUX_SOCKET": "", "BOX": box, "BOX_IS_LOCAL": "0"})
+                rc, said, repair = done.stdout.splitlines()
+                self.assertEqual(rc, "1", done)
+                where = f"`fleet-worker.sh preflight {box}` prints the repair"
+                self.assertIn(where, f"LAUNCH REFUSED {box}/{worker}: PREFLIGHT REFUSED {box}: {said} -- repair"[:300])
+                self.assertIn(where, f"UNSTICK REFUSED {box}/{worker}: {said}"[-200:])
+                for each in repairs:
+                    self.assertIn(each, repair)
+                self.assertEqual("set-environment" in repair, bool(held))
+                self.assertNotIn("fixture", done.stdout + done.stderr)
 
     def linux_refusal(self, environment: str | None) -> str:
         """check 1's refusal on a Linux box whose /etc/environment is the text given (None: absent)."""
