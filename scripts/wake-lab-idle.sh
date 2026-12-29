@@ -99,17 +99,18 @@
 #       the probe's own         logind session scope
 #     So a fleet worker in a detached tmux session counts at no load and with no ssh session, and so
 #     do an ssh login, a console shell (root's too) and the holder of a test slot, which is a flock
-#     that a process of the login user keeps. A process that does not read counts unless its /proc
-#     entry is gone. A service or container that runs as a system user under /system.slice is not
-#     counted, whatever it does; its load is;
+#     that a process of the login user keeps. A process that does not read makes the box busy,
+#     unless its /proc entry is gone. A service or container that runs as a system user under
+#     /system.slice is not counted, whatever it does; its load is;
 #   - the hold's text is the same in every run of the period. A new hold restarts the clock, and so
 #     does a `--hold` that found the holder running, since that renews the text's `since`.
 # A dashboard's short connections come and go, so the ssh count and the guest are looked at again a
 # few times before they count as busy; one look that finds nobody is as good a reading as a first.
+# A reading that failed is not looked at again, nor is what a command printed before it failed used.
 # Once the period is over, all of that is read again, and the box is left alone unless it is quiet
-# under the same hold. Then the run asks `unhold` to end that hold and no other, waits up to WAKE_LAB_IDLE_STOP_WAIT seconds
-# (default 180) for the guest to stop, takes the ordinary reading of a WSL box without a hold, and
-# asks `down` only when that is quiet. What is left:
+# under the same hold. Then the run asks `unhold` to end that hold and no other, waits up to
+# WAKE_LAB_IDLE_STOP_WAIT seconds (default 180) for the guest to stop, takes the ordinary reading of
+# a WSL box without a hold, and asks `down` only when that is quiet. What is left:
 #   - work that starts in the guest in the seconds between the last guest probe and `unhold`, with
 #     no reservation, lane lock or hold of its own, loses the guest, which stops within a minute. A
 #     reservation or lane lock on the box is read once more after that probe. A hold taken or
@@ -382,20 +383,23 @@ PS
 
 # The probe of a held WSL box's guest: who is in it beside the header's closed list. It prints
 # guest=clear once two passes in a row over /proc find nobody (a process can start another and end
-# while one pass is under way), and otherwise the names the last pass counted. It prints nothing
-# when its own session scope is not known, since it cannot leave itself out, or when a pass did not
-# list pid 1: a /proc that hides other users' processes, or a listing that failed.
+# while one pass is under way), and otherwise the names the last pass counted. A process that is
+# there and did not read ends it at once with guest=unread, whatever a later look would find: only
+# somebody who was seen, and has gone, is looked at again. It prints nothing when its own session
+# scope is not known, since it cannot leave itself out, or when a pass did not list pid 1: a /proc
+# that hides other users' processes, or a listing that failed.
 IFS= read -r -d '' GUEST_PROBE <<'SH'
-# Each reader leaves its answer in a variable, empty when it did not read: the shell's own `read`
-# forks nothing, so a pass over a guest's processes is short.
-cgroup_of() { cg=; while IFS= read -r l; do case "$l" in 0::*) cg=${l#0::} ;; esac; done <"/proc/$1/cgroup"; } 2>/dev/null
-comm_of() { comm=; IFS= read -r comm <"/proc/$1/comm"; } 2>/dev/null
-ids_of() { uid= ppid=; while read -r k v _; do case "$k" in Uid:) uid=$v ;; PPid:) ppid=$v ;; esac; done <"/proc/$1/status"; } 2>/dev/null
-args_of() { args=$(tr '\0' ' ' <"/proc/$1/cmdline" | sed 's/ *$//'); } 2>/dev/null
+# Each reader leaves its answer in a variable, and sets unread when there was none. The shell's own
+# `read` forks nothing, so a pass over a guest's processes is short.
+cgroup_of() { cg=; while IFS= read -r l; do case "$l" in 0::*) cg=${l#0::} ;; esac; done <"/proc/$1/cgroup"; [ -n "$cg" ] || unread=1; } 2>/dev/null
+comm_of() { comm=; IFS= read -r comm <"/proc/$1/comm"; [ -n "$comm" ] || unread=1; } 2>/dev/null
+ids_of() { uid= ppid=; while read -r k v _; do case "$k" in Uid:) uid=$v ;; PPid:) ppid=$v ;; esac; done <"/proc/$1/status"; [ -n "$uid" ] && [ -n "$ppid" ] || unread=1; } 2>/dev/null
+args_of() { args=$(tr '\0' ' ' <"/proc/$1/cmdline") || unread=1; while case "$args" in *' ') ;; *) false ;; esac; do args=${args% }; done; } 2>/dev/null
 # known <pid>: 0 when the process is on the closed list.
 known() {
+  unread=0
   cgroup_of "$1"; comm_of "$1"; name=$comm; ids_of "$1"
-  [ -n "$cg" ] && [ -n "$comm" ] && [ -n "$uid" ] || return 1
+  [ "$unread" = 0 ] || return 1
   [ "$cg" != "$own" ] || return 0
   if [ "$uid" -lt 1000 ] || [ "$uid" = 65534 ]; then
     case "$cg" in /init.scope|/system.slice/*|/../..) return 0 ;; esac
@@ -427,6 +431,7 @@ for look in 1 2 3 4 5 6; do
     known "$p" && continue
     [ -e "/proc/$p" ] || continue
     name=$(printf '%s' "$name" | tr -cd 'A-Za-z0-9._:@()-')
+    [ "$unread" = 0 ] || { echo "IDLE_PROBE guest=unread ${name:-?}"; exit; }
     case ",$names," in *",${name:-?},"*) ;; *) names="$names${names:+,}${name:-?}" ;; esac
   done
   [ -n "$listed" ] || exit 1
@@ -436,8 +441,9 @@ if [ "$clear" -ge 2 ]; then echo 'IDLE_PROBE guest=clear'; else echo "IDLE_PROBE
 SH
 
 alias_of() { # alias_of <box> <role> -- the box's ssh alias for that endpoint role, empty if it has none
-  "$WAKE_LAB" endpoint-map --roles 2>/dev/null |
-    awk -v b="$1" -v r="$2=" '$1 == b { for (i = 2; i <= NF; i++) if (index($i, r) == 1) { print substr($i, length(r) + 1); exit } }'
+  local rows
+  rows=$("$WAKE_LAB" endpoint-map --roles 2>/dev/null) || return 1
+  awk -v b="$1" -v r="$2=" '$1 == b { for (i = 2; i <= NF; i++) if (index($i, r) == 1) { print substr($i, length(r) + 1); exit } }' <<<"$rows"
 }
 
 # probe_line <alias> <remote command> -- the IDLE_PROBE line the box prints; stdin is the caller's.
@@ -445,10 +451,13 @@ alias_of() { # alias_of <box> <role> -- the box's ssh alias for that endpoint ro
 # and launchd starts no other while it lasts. The alarm survives the exec into ssh. The probe
 # never shares a multiplexed connection (ControlPath=none): the Windows probe counts the other
 # connections to the box, and a shell riding the one it came in on would not be one of them.
+# A connection that failed at any point has given no reading, whatever line it had printed by then.
 probe_line() {
-  perl -e 'alarm shift; exec @ARGV or exit 127' "$PROBE_CAP" \
+  local out
+  out=$(perl -e 'alarm shift; exec @ARGV or exit 127' "$PROBE_CAP" \
     ssh -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
-    "$1" "$2" 2>/dev/null | tr -d '\r' | grep -m1 '^IDLE_PROBE '
+    "$1" "$2" 2>/dev/null) || return 1
+  printf '%s\n' "$out" | tr -d '\r' | sed -n '/^IDLE_PROBE /{p;q;}'
 }
 
 # off_field <status line> <field=value>... -- puts the first field that is not at that value in
@@ -540,9 +549,8 @@ held_busy() {
     windows_busy "$box" "$line" 1 1 || break
     [ -n "$passing" ] && [ "$look" -lt 3 ] || return 0
   done
-  all=$("$WAKE_LAB" status 2>/dev/null)
-  map=$("$WAKE_LAB" endpoint-map 2>/dev/null | awk '{ print $1 }')
-  [ -n "$map" ] || { printf -v reason 'the endpoint map did not read'; return 0; }
+  all=$("$WAKE_LAB" status 2>/dev/null) || { printf -v reason 'the status of the whole lab did not read'; return 0; }
+  map=$("$WAKE_LAB" endpoint-map 2>/dev/null) && map=$(awk '{ print $1 }' <<<"$map") && [ -n "$map" ] || { printf -v reason 'the endpoint map did not read'; return 0; }
   for b in $map; do
     off_field "$(status_line "$b" "$all")" lane-lock=free && { reason="$reason on $b"; return 0; }
   done
@@ -552,9 +560,10 @@ held_busy() {
   case "$probe" in
     'IDLE_PROBE guest=clear') ;;
     'IDLE_PROBE guest=busy '?*) printf -v reason 'in the guest: %s' "${probe#* guest=busy }"; return 0 ;;
+    'IDLE_PROBE guest=unread '?*) printf -v reason 'a process in the guest did not read: %s' "${probe#* guest=unread }"; return 0 ;;
     *) printf -v reason 'probe over %s unanswered or unreadable' "$b"; return 0 ;;
   esac
-  all=$("$WAKE_LAB" status "$box" 2>/dev/null)
+  all=$("$WAKE_LAB" status "$box" 2>/dev/null) || { printf -v reason 'its status did not read again'; return 0; }
   off_field "$(status_line "$box" "$all")" os=wsl lane-lock=free hold-lock=held reservations=0 && return 0
   text=$(printf '%s\n' "$all" | awk -v b="$box" '/^[^ ]/ { on = ($1 == b) }
     on && sub(/^ +hold lock: held by /, "") && sub(/ \(line written [^()]* ago\)$/, "")')
@@ -574,14 +583,16 @@ status_line() { printf '%s\n' "$2" | awk -v b="$1" '$1 == b { $1 = ""; print; ex
 busy_reason() {
   local box=$1 kind=$2 line alias probe="" load sessions blockers
   hold="" passing=""
-  line=$(status_line "$box" "$("$WAKE_LAB" status "$box" 2>/dev/null)")
+  line=$("$WAKE_LAB" status "$box" 2>/dev/null) || { reason="wake-lab.sh status failed"; return 0; }
+  line=$(status_line "$box" "$line")
   if [ "$kind" = wsl ]; then
     case " $line " in *" os=windows "*|*" os=wsl "*) ;; *) printf -v reason '%s' "${line:-status said nothing about it}"; return 2 ;; esac
     case " $line " in *" os=wsl "*" hold-lock=held "*)
       off_field "$line" lane-lock=free reservations=0 && return 0
       held_busy "$box" "$line"; return ;;
     esac
-    off_field "$line" os=windows lane-lock=free hold-lock=free reservations=0 && {
+    # os last: a guest that is still stopping may be looked at again, and nothing else may hide in it.
+    off_field "$line" lane-lock=free hold-lock=free reservations=0 os=windows && {
       [ "$reason" != 'status: os=wsl' ] || passing=1
       return 0
     }

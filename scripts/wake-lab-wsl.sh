@@ -391,6 +391,19 @@ hold_pid_read() { # hold_pid_read <pidfile> — echo the seven fields, fail if u
   printf '%s %s %s %s %s %s %s\n' "$p" "$d" "$t" "$sc" "$tok" "$gp" "$prot"
 }
 
+# The holder mutex: a flock, held for an instant, under which a holder's line is renewed, its client is
+# killed by an unhold, and its record gives way to a new claim. So a `--hold` that judged a running
+# holder cannot renew a line that by then belongs to nobody, or to another holder (ludics#1727).
+# Its name is no `<box>*.lock`, which readers of the directory take for a lab lock. Descriptor 7 is
+# free wherever this runs (8 and 9 are the lab locks'), and nothing long-lived is spawned under it.
+hold_mutex_take() { # hold_mutex_take <box> — 1 when it cannot be had within 5 s
+  { exec 7>>"$HOLD_STATE_DIR/hold-$1.mutex"; } 2>/dev/null || return 1
+  perl -e 'use Fcntl ":flock"; my $tag = "wake-lab-hold-mutex"; alarm 5; exit(flock(STDIN, LOCK_EX) ? 0 : 1)' <&7 2>/dev/null && return 0
+  exec 7>&-
+  return 1
+}
+hold_mutex_drop() { exec 7>&-; }
+
 hold_pid_live() { # hold_pid_live <pidfile> — is the recorded holder still OUR holder, still running
   local rec p d t sc tok gp prot
   rec=$(hold_pid_read "$1") || return 1
@@ -650,16 +663,20 @@ hold_wsl() { # hold_wsl <box> <windows-alias> — spawn the holder and prove it 
       # stored, where it would be a race.
       # This run relies on the hold from now on, so the lock's line says since when: the idle job
       # releases a hold whose line stayed the same for a whole quiet period (ludics#1727).
-      # Line first, marker second: release_hold's conditional form does the reverse, so of a renewal
-      # and a release that overlap at least one sees the other and stops.
+      # The handshake took its time, and an unhold may have come and gone since: so the line is
+      # renewed under the holder mutex, and only for the holder that is still on record and live.
       if [ "$rprot" = protected ]; then
-        if ! lock_label "$(hold_lock_path "$name")" "--hold" "$rp"; then
-          echo "  wsl holder on $name answers, but its hold lock's line could not be renewed, so the idle"
-          echo "    job may release it as unused: this run does not report $name as held."
+        hold_mutex_take "$name"
+        if [ "$?" != 0 ] || [ -e "${f%.pid}.releasing" ] || [ "$(hold_pid_read "$f")" != "$rec" ] || ! hold_pid_live "$f"; then
+          hold_mutex_drop
+          echo "  wsl holder on $name was released or replaced while this run looked at it. Retry."
           return 1
         fi
-        if [ -e "${f%.pid}.releasing" ]; then
-          echo "  wsl holder on $name is being released right now. Retry once that unhold returns."
+        lock_label "$(hold_lock_path "$name")" "--hold" "$rp"; own=$?
+        hold_mutex_drop
+        if [ "$own" != 0 ]; then
+          echo "  wsl holder on $name answers, but its hold lock's line could not be renewed, so the idle"
+          echo "    job may release it as unused: this run does not report $name as held."
           return 1
         fi
       fi
@@ -744,14 +761,21 @@ hold_wsl() { # hold_wsl <box> <windows-alias> — spawn the holder and prove it 
   # freshly created noclobber claim and let both spawn a holder over one record. The claim exists
   # precisely to make that impossible, so what is removed here is the record this call INSPECTED
   # and nothing else; a record that changed underneath is another run's, and its claim stands.
+  if ! hold_mutex_take "$name"; then
+    echo "  wsl holder NOT started on $name: $HOLD_STATE_DIR/hold-$name.mutex could not be taken"
+    return 1
+  fi
   now_existed=0; [ -e "$f" ] && now_existed=1
   if [ "$now_existed" = "$rec_existed" ] && [ "$(cat "$f" 2>/dev/null)" = "${rec_seen:-}" ]; then
     rm -f "$f" "${f%.pid}.releasing" 2>/dev/null
   else
+    hold_mutex_drop
     echo "  wsl holder for $name is being created by another run ($f changed underneath); nothing was started"
     return 1
   fi
-  if ! ( set -C; : > "$f" ) 2>/dev/null; then
+  ( set -C; : > "$f" ) 2>/dev/null; own=$?
+  hold_mutex_drop
+  if [ "$own" != 0 ]; then
     if [ -e "$f" ]; then
       echo "  wsl holder for $name is already being created by another run ($f is claimed); nothing was started"
     else
@@ -1059,7 +1083,7 @@ release_hold() { # release_hold <box> — end the recorded holder; always rc 0 (
                  # holder is reported by setting HOLD_ANOMALY, which the caller turns into rc 2,
                  # and a holder that outlived its channel by setting HOLD_LEAK, which becomes
                  # rc 3), always says what it did and never claims more than it observed
-  local f=$HOLD_STATE_DIR/hold-$1.pid rec p d t sc tok gp prot rel fifo out sargs i cleanup_locked=0 was_live=0
+  local f=$HOLD_STATE_DIR/hold-$1.pid rec p d t sc tok gp prot rel fifo out sargs i cleanup_locked=0 was_live=0 mutexed=1
   # Per box: `unhold rog minix` releases them in one process, and a verdict carried over from the
   # first box would decide what is kept or removed for the second.
   HOLD_CONFIRM=""
@@ -1077,23 +1101,23 @@ release_hold() { # release_hold <box> — end the recorded holder; always rc 0 (
   # From here the release can hold the box's lock, and every return below goes through the unlock.
   rec=$(hold_pid_read "$f" 2>/dev/null) || rec=""
   read -r p d t sc tok gp prot <<<"${rec:-}"; : "$t"
-  if [ -n "${UNHOLD_IF:-}" ]; then
-    # The marker before the line is read, for the reason hold_wsl's renewal gives. One that is there
-    # already belongs to another unhold, and one that cannot be written would hide this release.
-    if [ -e "$rel" ] || ! : > "$rel" 2>/dev/null; then
-      echo "  wsl holder on $1 NOT released: another unhold is ending it, or its marker cannot be written"
-      HOLD_OTHER=1; return 0
-    fi
-    if [ "$(lock_holder "$(hold_lock_path "$1")")" != "$UNHOLD_IF" ]; then
-      rm -f "$rel"
-      echo "  wsl holder on $1 NOT released: its hold is now $(lock_holder "$(hold_lock_path "$1")")"
-      HOLD_OTHER=1; return 0
-    fi
+  # The look at the hold and the kill are one step against a `--hold` that renews it. A plain unhold
+  # goes on without the mutex: it is how a lane ends, and must work when all else is wedged.
+  hold_mutex_take "$1" || mutexed=0
+  hold_pid_live "$f" && was_live=1
+  if [ -n "${UNHOLD_IF:-}" ] &&
+     { [ "$mutexed" = 0 ] || [ "$(lock_holder "$(hold_lock_path "$1")")" != "$UNHOLD_IF" ] ||
+       { [ "$was_live" = 1 ] && [ -e "$rel" ]; }; }; then
+    hold_mutex_drop
+    echo "  wsl holder on $1 NOT released: its hold is now $(lock_holder "$(hold_lock_path "$1")"), or another unhold is ending it"
+    HOLD_OTHER=1; return 0
   fi
-  if hold_pid_live "$f"; then
-    was_live=1
+  if [ "$was_live" = 1 ]; then
     : > "$rel" 2>/dev/null
     kill "$p" 2>/dev/null
+  fi
+  hold_mutex_drop
+  if [ "$was_live" = 1 ]; then
     # The kill is where this used to stop, on the reasoning that "killing the local client closes
     # the channel and sshd ends the command it was running". It does not on Windows (#192), so the
     # client is first waited out -- a signalled process is not a dead one, and the EOF the holder
