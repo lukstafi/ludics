@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -17,6 +18,7 @@ import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
 from ludics.fleetworker import graces, group, leg, slot
 from ludics.fleetworker.config import load_config
+from ludics.fleetworker.farside import GIT_REPO_VARS
 from ludics.fleetworker.transport import Done, forwarded
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -256,6 +258,9 @@ class BgRunRung(Project):
         self.commit("requires-grammar 8\nstop-grace 40\n")
         self.assertEqual(self.recorded({}), "65")
         self.assertEqual(self.recorded({graces.ENV: "7"}), "32")
+        for name in GIT_REPO_VARS:  # which outrank the directory, where a hook exports them
+            with self.subTest(name=name):
+                self.assertEqual(self.recorded({name: self.tmp}), "65")
 
     def test_a_refused_line_is_refused_by_spawn_with_nothing_allocated(self) -> None:
         self.commit("requires-grammar 8\nstop-grace soon\n")
@@ -273,9 +278,21 @@ class BgRunRung(Project):
             if os.path.exists(os.path.join(run_dir, "up")):
                 break
             time.sleep(0.1)
-        with open(os.path.join(run_dir, "grace"), "w", encoding="utf-8") as f:
-            f.write("1\n")
+        # Written once the TERM is sent: the leg may have taken its figure while the stop read the run.
+        writer = threading.Thread(target=self.write_grace, args=(run_dir,))
+        writer.start()
+        self.addCleanup(writer.join)
         self.assertIn("(TERM, then KILL after 1 s)", self.bg({}, "stop", run_dir).stdout)
+
+    def write_grace(self, run_dir: str) -> None:
+        for _ in range(100):
+            if os.path.exists(os.path.join(run_dir, "stopped")):
+                break
+            time.sleep(0.1)
+        time.sleep(0.5)
+        with open(os.path.join(run_dir, "grace.new"), "w", encoding="utf-8") as f:
+            f.write("1\n")
+        os.rename(os.path.join(run_dir, "grace.new"), os.path.join(run_dir, "grace"))
 
     def test_a_bad_input_is_refused_by_spawn_with_nothing_allocated(self) -> None:
         parent = os.path.join(self.tmp, "bad")

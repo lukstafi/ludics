@@ -333,7 +333,10 @@ project_grace() {
   PG=
   [ -z "${FLEET_RUNNER_GRACE:-}" ] || return 0
   case $(uname -s 2>/dev/null) in MINGW*|MSYS*|CYGWIN*) return 0 ;; esac # no slot or leg runs there
-  env -u GIT_DIR -u GIT_COMMON_DIR git cat-file blob HEAD:.github/fleet-leg 2>/dev/null </dev/null \
+  # The variables farside.py's GIT_REPO_VARS names, which graces.py clears too: they outrank the directory.
+  ( unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+      GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
+    git cat-file blob HEAD:.github/fleet-leg 2>/dev/null </dev/null ) \
     | LC_ALL=C grep -a stop-grace > /dev/null || return 0
   PG=$("$(CDPATH= cd -P "$(dirname "$0")/../.." && pwd -P)/scripts/py" -m ludics.fleetworker.graces </dev/null) \
     || { say "refused: cannot read this project's stop grace: ${PG:-scripts/py failed}; $1"; exit 2; }
@@ -853,13 +856,12 @@ cmd_stop() {
     say "refused: the run in $(printf '%q' "$dir") has no process group of its own (it was started by start, not spawn), so a group kill would reach whoever started it; nothing was signalled -- stop it through the task that runs it"
     exit 2
   fi
-  # THE GRACES: BG_RUN_STOP_GRACE when given; else the grace a leg wrote; else the one the run's start
-  # recorded (the third line of its pid); else, for a run with neither, the one this environment derives.
+  # THE GRACES: BG_RUN_STOP_GRACE when given; else the grace a leg wrote (read below, as the grace runs);
+  # else the one the run's start recorded (the third line of its pid); else, for a run whose start
+  # recorded none, the one this environment derives.
   if [ -z "$grace" ]; then
     rec=
-    if [ -f "$dir/grace" ]; then IFS= read -r rec < "$dir/grace"
-    else { IFS= read -r _; IFS= read -r _; IFS= read -r rec; } < "$dir/pid"
-    fi
+    { IFS= read -r _; IFS= read -r _; IFS= read -r rec; } < "$dir/pid"
     case $rec in
       ''|*[!0-9]*) run_grace || bad_grace "nothing was signalled"; grace=$G ;;
       *) grace=$rec ;;
@@ -906,6 +908,11 @@ cmd_stop() {
     tree_scan "$dir"
     [ -z "$TREE_NEW" ] || record_tree "$dir" || say "cannot record process groups $TREE_NEW in the stopped marker; a wait may read STOPPED while they run"
     [ -n "$TREE_LIVE" ] || break
+    # A leg may have written its grace after the reads above, before the TERM reached it.
+    if [ -z "${BG_RUN_STOP_GRACE:-}" ] && [ -f "$dir/grace" ]; then
+      IFS= read -r rec < "$dir/grace"
+      case $rec in ''|*[!0-9]*) ;; *) grace=$((10#$rec)) ;; esac
+    fi
     if [ $((SECONDS - t0)) -ge "$grace" ]; then
       how="TERM, then KILL after $grace s"
       # KILL to every group of the tree left, and to any the dying tree still forms; a killed

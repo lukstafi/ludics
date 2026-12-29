@@ -2774,8 +2774,9 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
         return far_argv(cfg, box, [far_pid, token, str(graces.seconds(graces.FAR_SHELL, graced))]), prelude(cfg, box) + STOP
 
     def settled(figure: str) -> None:
+        # bg-run.sh's first: a stop that lands between the two leaves the outer grace the longer.
+        publish_run_file(cfg.env, "grace", f"{graces.seconds(graces.BG_RUN, {graces.ENV: figure})}\n", "the run's stop grace")
         graced[graces.ENV] = figure
-        publish_run_file(cfg.env, "grace", f"{graces.seconds(graces.BG_RUN, graced)}\n", "the run's stop grace")
 
     def ended() -> None:
         try:
