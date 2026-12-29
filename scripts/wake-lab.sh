@@ -27,7 +27,10 @@
 #   wake-lab.sh restart-wsl box           shut the WSL VM down and start it again
 #   wake-lab.sh kick-wsl --hold box       ...and leave a Windows-side holder keeping the VM alive
 #   wake-lab.sh unhold box                end that holder (a lane ends by unhold, never by expiry);
-#                                         wake-lab-idle.sh does it for a hold that nothing uses
+#                                         wake-lab-idle.sh does it for a hold that nothing uses.
+#                                         --if-held-by=TEXT: only the hold whose lock line, as
+#                                         status shows it, is TEXT; for any other, exit 4 and
+#                                         nothing is ended
 #   wake-lab.sh lock-path box             where that box's LANE lock lives, for a harness taking one;
 #                                         refused (exit 1, no path) unless this machine, FLEET_LOCAL_BOX,
 #                                         is the lab host, FLEET_LAB_HOST (default mac-studio)
@@ -1825,6 +1828,7 @@ WAIT=0
 WANT_WSL=0
 HOLD=0
 FRESH_WSL=""   # "fresh" makes kick_wsl shut the VM down first; --wsl alone never kills a live VM
+UNHOLD_IF=""   # --if-held-by=TEXT: the one hold that this `unhold` may end
 BOOT_AS=""     # --as=<request_id>: the caller's own measurement reservation, which a boot verb requires
                # and no destroyer refuses (boot_reservations_clear, measured_box_clear)
 FORCE=0        # --force: destroy the VM even while a lab lock is held (see the lab lock lore)
@@ -1879,6 +1883,7 @@ for arg in "$@"; do
     --restart-wsl) WANT_WSL=1; FRESH_WSL=fresh ;;
     --force) FORCE=1 ;;
     --as=?*) BOOT_AS=${arg#--as=} ;;
+    --if-held-by=?*) UNHOLD_IF=${arg#--if-held-by=} ;;
     -h|--help) usage; exit 0 ;;
     all) while IFS= read -r t; do TARGETS+=("$t"); done < <(lab_boxes) ;;
     *) TARGETS+=("$arg") ;;
@@ -1935,6 +1940,10 @@ esac
 # table nor the network, and a site file that went missing or unparseable after a lane started
 # would otherwise strand the holder it is the only way to end. The cost is that a misspelled box
 # reports no holder instead of a typo, which is the right trade for a cleanup command.
+if [ -n "$UNHOLD_IF" ] && [ "$VERB" != unhold ]; then
+  echo "wake-lab.sh: --if-held-by belongs to unhold; nothing was sent." >&2
+  exit 2
+fi
 if [ "$VERB" = unhold ]; then
   # A missing site file must not strand an existing holder. When it is available, Linux is a
   # no-op and need not even read the WSL adapter.
@@ -1964,6 +1973,8 @@ if [ "$VERB" = unhold ]; then
   # the job up where this one left it rather than starting from no identity at all.
   # The anomaly is checked first: of the two, it is the one that says the results cannot be
   # trusted, and a caller reacting to only one status should react to that one.
+  # rc 4 is neither: --if-held-by met another hold than it names, and nothing was ended.
+  [ "${HOLD_OTHER:-0}" = 1 ] && exit 4
   [ "${HOLD_ANOMALY:-0}" = 1 ] && exit 2
   [ "${HOLD_LEAK:-0}" = 1 ] && exit 3
   exit 0

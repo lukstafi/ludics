@@ -259,7 +259,10 @@ guest shell is gone before it claims anything. `unhold` exits 2 when the holder 
 under the lane — its results are suspect — and 3 when it could not leave the box demonstrably
 free: a holder of ours survived both its channel and a kill by pid, or the box never answered. An
 unverified release keeps its record, because the guest pid and token in it are the only things a
-later `unhold` could finish the job with; run it again when the box answers.
+later `unhold` could finish the job with; run it again when the box answers. `unhold
+--if-held-by=<text>` ends only the hold whose lock line reads so, and exits 4 with nothing ended for
+any other: a second `--hold` over a running holder renews the line's `since`, so a caller that judged
+a hold unused cannot end one that somebody has asked for since (ludics#1727).
 
 `restart-wsl` and the power verbs take **both** and refuse the box if either is held, until the
 holder lets go or `--force` takes it anyway. A lock file's line outlives its holder (the kernel

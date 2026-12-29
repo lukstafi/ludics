@@ -1619,6 +1619,41 @@ case "$hold_line" in
   "wake-lab --hold (pid $lane_pid, since "*) ok "...and renews the since of the hold lock's line, the holder's pid kept" ;;
   *) ko "a second --hold wrote another line into the hold lock (holder pid $lane_pid): $hold_line" ;;
 esac
+if_held() { # if_held <text>: that hold's conditional unhold
+  env WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_STATE_DIR="$TMP/state" SSH_UP="rog-lan" "$WL" unhold --if-held-by="$1" rog 2>&1
+}
+out=$(if_held "wake-lab --hold (pid $lane_pid, since 20260919T000000Z)"); rc=$?
+[ "$rc" -eq 4 ] && alive "$lane_pid" && [ -s "$TMP/state/hold-rog.pid" ] && [ ! -e "$TMP/state/hold-rog.releasing" ] \
+  && ok "unhold --if-held-by leaves a hold renewed since alone, with no marker left (rc=$rc)" \
+  || ko "unhold --if-held-by over a renewed hold (rc=$rc) -- $out"
+: > "$TMP/state/hold-rog.releasing"
+out=$(if_held "$hold_line"); rc=$?
+[ "$rc" -eq 4 ] && alive "$lane_pid" && [ -e "$TMP/state/hold-rog.releasing" ] \
+  && ok "...and one that another unhold is ending, its marker kept (rc=$rc)" \
+  || ko "unhold --if-held-by over another unhold's marker (rc=$rc) -- $out"
+rm -f "$TMP/state/hold-rog.releasing"
+# A release that marks the holder between a renewal's look at the marker and its new line: the date
+# that the line is written with stands in for the other process.
+mkdir -p "$TMP/dateshim"
+printf '#!/bin/sh\n[ "$1" != -u ] || : > "%s"\nexec /bin/date "$@"\n' "$TMP/state/hold-rog.releasing" > "$TMP/dateshim/date"
+chmod +x "$TMP/dateshim/date"
+out=$(PATH="$TMP/dateshim:$PATH" held_kick "rog-lan rog-nv-wsl" "$HOLDER_ANSWERS" 2>&1); rc=$?
+[ "$rc" -ne 0 ] && grep -q 'is being released right now' <<<"$out" && ! grep -q 'wsl up' <<<"$out" \
+  && ok "a --hold that renews a holder as an unhold marks it is refused (rc=$rc)" \
+  || ko "a --hold relied on a holder that is being released (rc=$rc) -- $out"
+rm -f "$TMP/state/hold-rog.releasing"
+chmod a-w "$WAKE_LAB_LOCK_DIR/rog.hold.lock"
+out=$(held_kick "rog-lan rog-nv-wsl" "$HOLDER_ANSWERS" 2>&1); rc=$?
+chmod u+w "$WAKE_LAB_LOCK_DIR/rog.hold.lock"
+[ "$rc" -ne 0 ] && grep -q "hold lock's line could not be renewed" <<<"$out" && alive "$lane_pid" \
+  && ok "...and so is one that cannot renew the line, the holder left running (rc=$rc)" \
+  || ko "a --hold that could not renew the line (rc=$rc) -- $out"
+out=$(if_held "$(head -1 "$WAKE_LAB_LOCK_DIR/rog.hold.lock")"); rc=$?
+[ "$rc" -eq 0 ] && ! alive "$lane_pid" && [ ! -e "$TMP/state/hold-rog.pid" ] \
+  && ok "unhold --if-held-by ends the hold it names (rc=$rc)" \
+  || ko "unhold --if-held-by did not end its hold (rc=$rc) -- $out"
+expect "--if-held-by with another verb is refused" 2 "--if-held-by belongs to unhold" -- \
+  env WAKE_LAB_HOSTS="$TMP/hosts.sh" "$WL" down --if-held-by=x rog
 env WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_STATE_DIR="$TMP/state" SSH_UP="rog-lan" "$WL" unhold rog >/dev/null 2>&1
 
 # `wsl --shutdown` is HOST-GLOBAL, so a restart on a held box destroys the VM the holder is keeping

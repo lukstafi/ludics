@@ -157,6 +157,8 @@ HOLD_ANOMALY=0
 # fine, the BOX is not. The two share a status deliberately: what a caller does about them is the
 # same, which is to look at that box.
 HOLD_LEAK=0
+# Set when `unhold --if-held-by` met another hold than the one named: nothing was ended.
+HOLD_OTHER=0
 # What the last confirmation established: gone, pinned, or unverified. It is what decides whether
 # a release may remove the record -- an unverified teardown keeps the guest pid and token, which
 # are the only things a later unhold could finish the job with.
@@ -648,7 +650,19 @@ hold_wsl() { # hold_wsl <box> <windows-alias> — spawn the holder and prove it 
       # stored, where it would be a race.
       # This run relies on the hold from now on, so the lock's line says since when: the idle job
       # releases a hold whose line stayed the same for a whole quiet period (ludics#1727).
-      [ "$rprot" != protected ] || lock_label "$(hold_lock_path "$name")" "--hold" "$rp"
+      # Line first, marker second: release_hold's conditional form does the reverse, so of a renewal
+      # and a release that overlap at least one sees the other and stops.
+      if [ "$rprot" = protected ]; then
+        if ! lock_label "$(hold_lock_path "$name")" "--hold" "$rp"; then
+          echo "  wsl holder on $name answers, but its hold lock's line could not be renewed, so the idle"
+          echo "    job may release it as unused: this run does not report $name as held."
+          return 1
+        fi
+        if [ -e "${f%.pid}.releasing" ]; then
+          echo "  wsl holder on $name is being released right now. Retry once that unhold returns."
+          return 1
+        fi
+      fi
       echo "  wsl holder observed on $name (guest shell $gp answered its token over $rd)"
       return 0
     fi
@@ -1063,6 +1077,19 @@ release_hold() { # release_hold <box> — end the recorded holder; always rc 0 (
   # From here the release can hold the box's lock, and every return below goes through the unlock.
   rec=$(hold_pid_read "$f" 2>/dev/null) || rec=""
   read -r p d t sc tok gp prot <<<"${rec:-}"; : "$t"
+  if [ -n "${UNHOLD_IF:-}" ]; then
+    # The marker before the line is read, for the reason hold_wsl's renewal gives. One that is there
+    # already belongs to another unhold, and one that cannot be written would hide this release.
+    if [ -e "$rel" ] || ! : > "$rel" 2>/dev/null; then
+      echo "  wsl holder on $1 NOT released: another unhold is ending it, or its marker cannot be written"
+      HOLD_OTHER=1; return 0
+    fi
+    if [ "$(lock_holder "$(hold_lock_path "$1")")" != "$UNHOLD_IF" ]; then
+      rm -f "$rel"
+      echo "  wsl holder on $1 NOT released: its hold is now $(lock_holder "$(hold_lock_path "$1")")"
+      HOLD_OTHER=1; return 0
+    fi
+  fi
   if hold_pid_live "$f"; then
     was_live=1
     : > "$rel" 2>/dev/null

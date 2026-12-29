@@ -107,13 +107,16 @@
 # A dashboard's short connections come and go, so the ssh count and the guest are looked at again a
 # few times before they count as busy; one look that finds nobody is as good a reading as a first.
 # Once the period is over, all of that is read again, and the box is left alone unless it is quiet
-# under the same hold. Then the run asks `unhold`, waits up to WAKE_LAB_IDLE_STOP_WAIT seconds
+# under the same hold. Then the run asks `unhold` to end that hold and no other, waits up to WAKE_LAB_IDLE_STOP_WAIT seconds
 # (default 180) for the guest to stop, takes the ordinary reading of a WSL box without a hold, and
 # asks `down` only when that is quiet. What is left:
-#   - work that starts in the guest in the seconds between the last guest probe and `unhold` loses
-#     the guest, which stops within a minute. A reservation, lock, login or new hold that shows up
-#     by the last reading keeps the box up;
-#   - `unhold` ends the holder on record, so a hold replaced in those same seconds is ended too;
+#   - work that starts in the guest in the seconds between the last guest probe and `unhold`, with
+#     no reservation, lane lock or hold of its own, loses the guest, which stops within a minute. A
+#     reservation or lane lock on the box is read once more after that probe. A hold taken or
+#     renewed at any moment is kept: `unhold` refuses it. What shows up later, by the reading before
+#     `down`, keeps the box up;
+#   - a sweep that takes its first lane lock, on another box, in the seconds after the last look at
+#     the whole lab;
 #   - work that starts between the last reading and `down`, as on any box parked here. `down` itself
 #     still refuses a lab lock or a measurement reservation.
 # An `unhold` that fails, or cannot show that its holder left the guest (its exit 3, #192), ends in
@@ -417,14 +420,16 @@ case "$own" in /user.slice/user-*.slice/session-*.scope) ;; *) exit 1 ;; esac
 [ -r /proc/1/status ] || exit 1
 clear=0
 for look in 1 2 3 4 5 6; do
-  names=
+  names= listed=
   for d in /proc/[0-9]*; do
     p=${d##*/}
+    [ "$p" != 1 ] || listed=1
     known "$p" && continue
     [ -e "/proc/$p" ] || continue
     name=$(printf '%s' "$name" | tr -cd 'A-Za-z0-9._:@()-')
     case ",$names," in *",${name:-?},"*) ;; *) names="$names${names:+,}${name:-?}" ;; esac
   done
+  [ -n "$listed" ] || exit 1
   if [ -z "$names" ]; then clear=$((clear + 1)); [ "$clear" -lt 2 ] || break; else clear=0; sleep 2; fi
 done
 if [ "$clear" -ge 2 ]; then echo 'IDLE_PROBE guest=clear'; else echo "IDLE_PROBE guest=busy $names"; fi
@@ -517,16 +522,18 @@ windows_busy() {
   [ -n "$load" ] && [ -n "$users" ] && [ -n "$conns" ] && [ -n "$guests" ] ||
     { printf -v reason 'probe over %s unanswered or unreadable' "$alias"; return 0; }
   [ "$users" -eq 0 ] || { printf -v reason '%s logged-in user(s)' "$users"; return 0; }
+  # Before what may pass, so that a second look at that cannot lose it.
+  over_load "$load" && { printf -v reason 'load %s over %s' "$load" "$LOAD_MAX"; return 0; }
   [ "$conns" -ge "$3" ] || { printf -v reason "the holder's own ssh connection is not there"; return 0; }
   [ "$conns" -eq "$3" ] || { printf -v reason '%s other ssh connection(s)' $((conns - $3)); passing=1; return 0; }
   [ "$guests" -eq "$4" ] || { printf -v reason '%s running WSL guest(s)' "$guests"; passing=1; return 0; }
-  over_load "$load" && { printf -v reason 'load %s over %s' "$load" "$LOAD_MAX"; return 0; }
   return 1
 }
 
 # held_busy <box> <status line>: a held WSL box (the header's list), returning as busy_reason does,
-# with $hold its hold's text when it is quiet. The guest is read last and the locks and the registry
-# just before it, so that little time passes between them and an `unhold`.
+# with $hold its hold's text when it is quiet. The guest is read near the end, and this box's locks,
+# registry and hold after it: the whole lab's status can take a while over boxes that are off, and
+# little time should pass between these readings and an `unhold`.
 held_busy() {
   local box=$1 line=$2 look text all map b probe
   for look in 1 2 3; do
@@ -539,20 +546,22 @@ held_busy() {
   for b in $map; do
     off_field "$(status_line "$b" "$all")" lane-lock=free && { reason="$reason on $b"; return 0; }
   done
+  b=$(alias_of "$box" wsl)
+  [ -n "$b" ] || { printf -v reason 'no wsl alias on its endpoint-map row'; return 0; }
+  probe=$(probe_line "$b" "$GUEST_PROBE" </dev/null)
+  case "$probe" in
+    'IDLE_PROBE guest=clear') ;;
+    'IDLE_PROBE guest=busy '?*) printf -v reason 'in the guest: %s' "${probe#* guest=busy }"; return 0 ;;
+    *) printf -v reason 'probe over %s unanswered or unreadable' "$b"; return 0 ;;
+  esac
+  all=$("$WAKE_LAB" status "$box" 2>/dev/null)
   off_field "$(status_line "$box" "$all")" os=wsl lane-lock=free hold-lock=held reservations=0 && return 0
   text=$(printf '%s\n' "$all" | awk -v b="$box" '/^[^ ]/ { on = ($1 == b) }
     on && sub(/^ +hold lock: held by /, "") && sub(/ \(line written [^()]* ago\)$/, "")')
   printf '%s\n' "$text" | grep -Eqx 'wake-lab --hold \(pid [0-9]+, since [0-9]{8}T[0-9]{6}Z\)' ||
     { printf -v reason 'not a hold of --hold: %s' "${text:-its text did not read}"; return 0; }
-  b=$(alias_of "$box" wsl)
-  [ -n "$b" ] || { printf -v reason 'no wsl alias on its endpoint-map row'; return 0; }
-  probe=$(probe_line "$b" "$GUEST_PROBE" </dev/null)
-  case "$probe" in
-    'IDLE_PROBE guest=clear') hold=$text; return 1 ;;
-    'IDLE_PROBE guest=busy '?*) printf -v reason 'in the guest: %s' "${probe#* guest=busy }" ;;
-    *) printf -v reason 'probe over %s unanswered or unreadable' "$b" ;;
-  esac
-  return 0
+  hold=$text
+  return 1
 }
 
 # status_line <box> <wake-lab.sh status output>: that box's fields, single-spaced.
@@ -605,7 +614,13 @@ release_hold() {
     say "$1: quiet for ${age}s, but busy on the reading before the release ($reason); quiet clock cleared"
     return 1
   fi
-  out=$("$WAKE_LAB" unhold "$1" 2>&1); rc=$?
+  out=$("$WAKE_LAB" unhold --if-held-by="$was" "$1" 2>&1); rc=$?
+  if [ "$rc" -eq 4 ]; then
+    reason="its hold was renewed or replaced just before the release"
+    publish busy "$reason"
+    say "$1: quiet for ${age}s, but $reason; quiet clock cleared"
+    return 1
+  fi
   if [ "$rc" -ne 0 ]; then
     case "$rc" in
       2) out="the holder had already exited" ;;
