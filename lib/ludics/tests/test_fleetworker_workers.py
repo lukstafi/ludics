@@ -2034,17 +2034,35 @@ class Nap(unittest.TestCase):
             done = subprocess.run(["bash", "-s"], input=farside.HELPERS + stand_in + script, capture_output=True, text=True,
                                   env={**os.environ, "TMPDIR": d, "STATE": d, "BOX": "box", "TMUX_SOCKET": ""}, timeout=60)
             self.assertEqual((done.returncode, done.stderr), (0, ""))
+            if not os.path.exists(log):
+                return done.stdout, []
             with open(log) as f:
                 return done.stdout, [round(float(line) * 1000) for line in f]
 
-    def test_a_wait_that_runs_out_sleeps_its_whole_bound_in_at_most_four_looks_more(self) -> None:
-        for interval, bound in ((100, 1000), (100, 20000), (500, 10000), (1000, 1000), (1000, 20000), (1000, 60000)):
+    def test_a_wait_that_runs_out_sleeps_and_looks_as_one_with_a_fixed_interval(self) -> None:
+        for interval, bound in ((100, 1000), (100, 20000), (500, 10000), (1000, 1000), (1000, 3000), (1000, 20000), (1000, 60000)):
             with self.subTest(interval=interval, bound=bound):
-                _, slept = self.naps(f'waited=0; step=0; while [ "$waited" -lt {bound} ]; do nap {interval} {bound}; done\n')
-                self.assertEqual(sum(slept), bound)
-                self.assertLessEqual(len(slept), bound // interval + 4)
-                self.assertEqual(slept[0], interval // 20)
-                self.assertLessEqual(max(slept), interval)
+                _, slept = self.naps(f'waited=0; looks=0; while [ "$waited" -lt {bound} ]; do nap {interval} {bound}; done\n')
+                self.assertEqual((sum(slept), len(slept)), (bound, bound // interval))
+                self.assertEqual(slept[0], interval // 20 if bound > 3 * interval else interval)
+                self.assertLessEqual(max(slept), interval * 5 // 4)
+
+    def test_an_event_past_the_deadline_is_unseen_whatever_a_look_costs(self) -> None:
+        """The last look starts when a fixed interval's would: an event is seen up to that moment and not a
+        ms later. The clock is the stand-in's sleeps and 100 ms for each look."""
+        out, _ = self.naps("""
+sleep() { at=$((at + ${1%.*} * 1000 + 10#${1#*.})); }
+look() { [ "$at" -ge "$event" ]; local seen=$?; at=$((at + 100)); return "$seen"; }
+fixed() { at=0; waited=0; while ! look; do [ "$waited" -lt 20000 ] || return 1; sleep 1.000; waited=$((waited + 1000)); done; }
+grown() { at=0; waited=0; looks=0; while ! look; do [ "$waited" -lt 20000 ] || return 1; nap 1000 20000; done; }
+for event in 21999 22000 22001 22300; do
+  for form in fixed grown; do "$form" && printf 'seen ' || printf 'unseen '; done
+  echo "$event"
+done
+event=300; fixed; printf '%s ' "$at"; grown; echo "$at"
+""")
+        self.assertEqual(out.splitlines(), ["seen seen 21999", "seen seen 22000", "unseen unseen 22001", "unseen unseen 22300",
+                                            "1200 450"])
 
     def test_bounded_expires_at_its_bound_and_not_before(self) -> None:
         out, slept = self.naps('said=$(bounded 3 command sleep 30); echo "$? $said"\n')

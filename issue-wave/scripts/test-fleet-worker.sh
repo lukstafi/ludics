@@ -2304,6 +2304,19 @@ SH
 chmod +x "$TMP/bin-reach/ssh"
 expect "siblings are probed at once and noted in the roster's order" 0 "PREFLIGHT OK.*cross-box unreachable, asleep or off the network: first second)" -- \
   env PATH="$TMP/bin-reach:$PATH" REACHED="$TMP/reached" FLEET_BOXES="testbox first second" FLEET_CROSS_TIMEOUT=10 "$FW" preflight testbox --no-probe
+# A result that could not be kept is asked for again: a refused credential never passes as no answer.
+rm "$TMP/bin-reach/ssh"
+cat > "$TMP/bin-reach/mktemp" <<'SH'
+#!/usr/bin/env bash
+case "$*" in *fw-reach*) [ -n "$REACH_DIR" ] && echo "$REACH_DIR"; exit "$?" ;; esac
+exec "$REAL_MKTEMP" "$@"
+SH
+chmod +x "$TMP/bin-reach/mktemp"
+for reach_case in "no scratch directory|" "a scratch directory nothing can be written in|$TMP/reach-ro"; do
+  [ -z "${reach_case#*|}" ] || { mkdir "${reach_case#*|}" && chmod 500 "${reach_case#*|}"; }
+  expect "a refused credential still refuses with ${reach_case%%|*}" 1 "no non-interactive ssh to otherbox from testbox" -- \
+    env PATH="$TMP/bin-reach:$PATH" REAL_MKTEMP="$(command -v mktemp)" REACH_DIR="${reach_case#*|}" FLEET_BOXES="testbox otherbox" SHIM_SSH_DENY=otherbox "$FW" preflight testbox --no-probe
+done
 # The same through the DEFAULT roster (ludics-lite#320): tuf-amd-linux has no Wake-on-LAN and is woken by
 # hand, so from mac-studio it is often the one sibling asleep. Its silence is a note naming it
 # alone, never a refusal, and rog and minix answering add nothing (the `$` anchor says so).
@@ -3444,7 +3457,7 @@ wait "$orphan" 2>/dev/null
 printf 'BG 120 or until %s\n' "$TMP/bg-go" > "$TMP/bg4.md"   # held until attach polls, THE RELEASE
 "$FW" launch testbox wq --target-repo example/project --kind claude --brief "$TMP/bg4.md" --cwd "$proj" >/dev/null
 streamed wq '"background_tasks_changed","tasks":[{'
-expect "a message the CLI has not read is reported queued, not delivered" 0 "APPENDED testbox/wq .* queued: not echoed within 1s" -- napping env FLEET_DELIVERY_WAIT=1 "$FW" unstick testbox wq --message "$TMP/msg.md"
+expect "a message the CLI has not read is reported queued, not delivered" 0 "APPENDED testbox/wq .* queued: not echoed within 5s" -- napping env FLEET_DELIVERY_WAIT=5 "$FW" unstick testbox wq --message "$TMP/msg.md"
 expect_naps "...after looking for the echo soon"
 expect "...status counts it unread" 0 "turn=.* unread=1 " -- "$FW" status testbox wq
 expect "...and attach returns the reply to it, not the turn that ended before it was read" 0 "IDLE testbox/wq .*did: Stop and answer now" -- within wq releasing "$TMP/bg-go" "$FW" attach testbox wq --interval 7
@@ -3587,8 +3600,8 @@ wud="$ISSUE_WAVE_STATE/workers/wu"
 streamed wu '"background_tasks_changed","tasks":[{'
 FLEET_DELIVERY_WAIT=0 "$FW" unstick testbox wu --message "$TMP/msg.md" >/dev/null
 expect "an interrupt the CLI never answers is UNCONFIRMED, and the message is not sent" 1 \
-  "^INTERRUPT UNCONFIRMED testbox/wu request=[0-9a-f-]\{36\}: on the input channel, but the CLI sent no receipt within 1s .*the message was NOT sent .*unstick --kill" -- \
-  napping env FLEET_DELIVERY_WAIT=1 "$FW" unstick testbox wu --interrupt --message "$TMP/msg2.md"
+  "^INTERRUPT UNCONFIRMED testbox/wu request=[0-9a-f-]\{36\}: on the input channel, but the CLI sent no receipt within 5s .*the message was NOT sent .*unstick --kill" -- \
+  napping env FLEET_DELIVERY_WAIT=5 "$FW" unstick testbox wu --interrupt --message "$TMP/msg2.md"
 expect_naps "...after looking for the receipt soon"
 [ "$(grep -c '' "$wud/input.jsonl")" -eq 3 ] && grep -q '^{"type":"control_request"' <<<"$(sed -n 3p "$wud/input.jsonl")" && ok "...the request is the input's last line" || ko "input: $(cat "$wud/input.jsonl")"
 expect "a kill-and-resume behind a queued message and an unanswered interrupt" 0 "RESUMED testbox/wu " -- "$FW" unstick testbox wu --message "$TMP/msg2.md" --kill
