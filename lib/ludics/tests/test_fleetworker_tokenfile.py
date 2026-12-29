@@ -28,7 +28,9 @@ class TokenFile(unittest.TestCase):
             uid = os.getuid() if owned else os.getuid() + 1
             listing = f"{mode} 1 {uid} 0 0 Jan 1 00:00 {token}"
             script = f"""set -eu
-BOX=testbox BOX_IS_LOCAL=1
+BOX=testbox BOX_IS_LOCAL=1 gh_timeout=5 tok_grep=grep
+bounded() {{ shift; "$@"; }}
+gh() {{ printf '%s\\n' fixture; }}
 note() {{ printf '%s\\n' "$*"; }}
 ls() {{
   [ "$1" != -lnde ] || [ {shlex.quote(acl)} != unreadable ] || return 1

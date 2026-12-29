@@ -26,6 +26,10 @@ or a payload on a pipe is read once. BOUNDARY:
     refuse, and the next launch reads the new text.
   - ``--planner`` sends no preflight text and refreshes nothing.
 
+A GITHUB TOKEN IN THE ENVIRONMENT (ludics#588) refuses, in the session or in the tmux server a CLI
+worker would start in. ``farside.PREFLIGHT``'s THE TOKEN IN THE ENVIRONMENT states the boundary, a
+token set for one call and a CI runner's included.
+
 COORDINATOR CHECK. ``preflight <box> --planner <wave.json> [--mode none|paired|paired+critique]
 [--model <m>] [--effort <e>] [--critic-model <m>] [--critic-effort <e>]`` runs in the coordinator's own session on the wave's agent host.
 It probes the wave's reviewers and, for paired modes, requires a planner for each worker kind.

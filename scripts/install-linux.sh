@@ -1161,7 +1161,7 @@ main() {
       gh auth setup-git
       # Until ludics-lite#567 env.sh sourced the token file, exporting the PAT into every session.
       # Only once gh holds it (set -e stops a failed store above) does the line go, so a run that
-      # skips or fails this step leaves the export, a state the preflight still passes.
+      # skips or fails this step leaves the export, which the preflight refuses with this repair (ludics#588).
       drop_line "$envfile" '[ ! -r "$HOME/.config/fleet/gh-token.sh" ] || . "$HOME/.config/fleet/gh-token.sh"'
     else
       printf 'No ~/.config/fleet/gh-token.sh. From the anchor: ssh %q '\''mkdir -p ~/.config/fleet; f=~/.config/fleet/gh-token.sh; umask 077; cat > "$f.new" && chmod 600 "$f.new" && mv "$f.new" "$f"'\'' < ~/.config/fleet/gh-token.sh\n' "$box"
