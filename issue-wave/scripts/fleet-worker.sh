@@ -151,7 +151,9 @@
 #                          # replace them for later resumes too (the RESUMED line's args=); --expect-*
 #                          # checks the worker's basis under its lock before placing the message;
 #                          # after --kill, refused, naming it, while a tool of the stopped turn still
-#                          # runs (a claude worker's own bg-run.sh runs aside)
+#                          # runs (a claude worker's own bg-run.sh runs aside); without --kill, the
+#                          # same for a claude or codex CLI that died before its turn ended (both
+#                          # kinds' own runs and an orphaned `bg-run.sh wait` aside)
 #   fleet-worker.sh unstick <box> <name> --interrupt [--message <file>]
 #                          # a live claude worker: stop its turn and tool call (INTERRUPTED), then
 #                          # append the message, if any, as its next turn; no restart. A live gemini

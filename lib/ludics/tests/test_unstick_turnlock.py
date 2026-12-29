@@ -1,5 +1,6 @@
 """ludics.fleetworker.farside's TURN_LOCK (ludics#1789): the lock every process of a gemini turn
-inherits, THE CODEX and THE CLAUDE SIGNS (ludics#1927, #2119), and THE RULE a resume after --interrupt or --kill asks of them. Real processes; the CLI stop is
+inherits, THE CODEX and THE CLAUDE SIGNS (ludics#1927, #2119), THE RULE a resume after --interrupt or --kill asks of them, and
+THE CRASH (ludics#2185), which asks it of a plain resume. Real processes; the CLI stop is
 test-fleet-worker.sh's *gemini workers*. The module's name puts it in the last python-unit shard, not
 in test_fleetworker_workers's, which is near its watchdog."""
 
@@ -37,7 +38,7 @@ class TurnLock(unittest.TestCase):
         self.lock, self.marker = os.path.join(self.dir, "turn.lock"), os.path.join(self.dir, "interrupted")
 
     def far(self, script: str) -> subprocess.CompletedProcess[str]:
-        facts = f"STATE=/none\nBOX=far\nname=w\nkind=gemini\nTMUX_SOCKET=x\nFEEDER_WAIT=1\nd={shlex.quote(self.dir)}\n"
+        facts = f"STATE=/none\nBOX=far\nname=w\nkind=gemini\nkill=0\nTMUX_SOCKET=x\nFEEDER_WAIT=1\nd={shlex.quote(self.dir)}\n"
         return subprocess.run(["/bin/bash", "-s"], input=facts + farside.HELPERS + farside.TURN_LOCK + script, text=True,
                               capture_output=True, check=False, timeout=60)
 
@@ -96,6 +97,17 @@ class TurnLock(unittest.TestCase):
         proc = subprocess.Popen(argv, env={**os.environ, **env})
         self.addCleanup(proc.wait)
         self.addCleanup(proc.kill)
+        return proc
+
+    def group(self, *argv: str, cwd: str | None = None, **env: str) -> subprocess.Popen[bytes]:
+        """A ``sleeper`` that leads a process group, for one whose children must end with it."""
+        def end() -> None:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+
+        proc = subprocess.Popen(argv, env={**os.environ, **env}, cwd=cwd, start_new_session=True)
+        self.addCleanup(end)
         return proc
 
     def test_a_codex_tool_listed_before_the_stop_refuses_until_it_ends(self) -> None:
@@ -253,6 +265,148 @@ class TurnLock(unittest.TestCase):
             self.assertEqual((rc, f"still runs: pid {command} (" in said), (1, True), said)
             os.kill(command, signal.SIGKILL)
         self.assertEqual(self.stopped("claude", "unset -f sleep\nturn_clear\n"), (0, ""))
+
+    SESSION = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_SESSION_ID"}
+    STARTED, ENDED = '{"type":"turn.started"}', '{"type":"turn.completed"}'
+    INIT, RESULT = '{"type":"system","subtype":"init"}', '{"type":"result","is_error":false}'
+    TASKS = '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1"}]}'
+    OPEN = {"claude": (RESULT, INIT, '{"type":"assistant"}'), "codex": (ENDED, STARTED, '{"type":"item.started"}')}
+
+    def record(self, *events: str, **meta: str) -> None:
+        with open(os.path.join(self.dir, "stream.jsonl"), "w") as f:
+            f.write("".join(e + "\n" for e in events))
+        with open(os.path.join(self.dir, "meta"), "w") as f:
+            f.write("".join(f"{k}={v}\n" for k, v in ({"resumes": "3", "turn_offset": "0", "proc_offset": "0"} | meta).items() if v))
+
+    def resumed(self, kind: str, before: str = "", kill: int = 0) -> tuple[int, str]:
+        """What a plain resume asks of a ``kind`` worker whose CLI is gone, off its ``record``."""
+        return self.stopped(kind, f"{before}\nWORKERS={shlex.quote(os.path.dirname(self.dir))} name=state kill={kill}\nturn_mark\nturn_crash\nturn_clear\n")
+
+    def test_a_crashed_workers_plain_resume_waits_for_its_tool(self) -> None:
+        for kind, sign in self.SESSION.items():
+            with self.subTest(kind=kind):
+                self.record(*self.OPEN[kind])
+                tool = self.sleeper(*self.NAP, **{sign: self.sid})
+                for _ in range(2):
+                    rc, said = self.resumed(kind)
+                    self.assertRegex(said, rf"^UNSTICK REFUSED far/state: its CLI ended without finishing its turn, and something that turn started still runs: pid {tool.pid} \(.*"
+                                           rf"\(still running: pids {tool.pid}\); .*: rm {re.escape(self.marker)}\n$")
+                    self.assertEqual((rc, said.count("\n")), (1, 1))
+                tool.kill()
+                tool.wait()
+                self.assertEqual(self.resumed(kind), (0, ""))
+                self.assertFalse(os.path.exists(self.marker))
+
+    def test_a_turn_not_shown_open_asks_nothing(self) -> None:
+        for kind, sign in self.SESSION.items():
+            self.sleeper(*self.NAP, **{sign: self.sid})  # what the worker left running on purpose
+        no_scan = "turn_procs() { echo SCANNED; }"
+        failed = '{"type":"turn.failed"}'
+        for kind, what, events, meta in (
+            ("codex", "completed", (self.STARTED, self.ENDED), {}),
+            ("codex", "failed", (self.STARTED, '{"type":"error"}', failed), {}),
+            ("codex", "no turn event", ('{"type":"thread.started"}',), {}),
+            ("codex", "open before the offset alone", (self.STARTED, '{"type":"thread.started"}'), {"turn_offset": "1"}),
+            ("codex", "no offset", (self.STARTED,), {"turn_offset": ""}),
+            ("claude", "ended", (self.INIT, self.RESULT), {}),
+            ("claude", "ended in an error", (self.INIT, '{"type":"result","is_error":true}'), {}),
+            ("claude", "ended with tasks listed", (self.INIT, self.TASKS, self.RESULT), {}),
+            ("claude", "no turn event", (), {}),
+            ("claude", "no offset", (self.INIT,), {"proc_offset": ""}),
+            ("gemini", "ended", ('{"event":"init"}', '{"event":"result"}'), {}),
+            ("gemini", "open", ('{"event":"init"}',), {}),
+        ):
+            with self.subTest(kind=kind, what=what):
+                self.record(*events, **meta)
+                self.assertEqual(self.resumed(kind, no_scan), (0, ""))
+                self.assertFalse(os.path.lexists(self.marker))
+        for kind, finished in (("codex", (self.STARTED, self.ENDED)), ("claude", (self.INIT, self.RESULT))):
+            with self.subTest(kind=kind, what="a read that failed before the turn's end"):
+                self.record(*finished)
+                self.assertEqual(self.resumed(kind, no_scan + "\ntail() { command tail \"$@\" | head -n 1; return 1; }"), (0, ""))
+                self.assertFalse(os.path.lexists(self.marker))
+        for kind in self.SESSION:
+            with self.subTest(kind=kind, what="an unreadable stream"):
+                self.record(*self.OPEN[kind])
+                os.chmod(os.path.join(self.dir, "stream.jsonl"), 0)
+                self.assertEqual(self.resumed(kind, no_scan), (0, ""))
+                os.chmod(os.path.join(self.dir, "stream.jsonl"), 0o644)
+                self.assertIn("SCANNED", self.resumed(kind, no_scan)[1], "the same record, read")
+                os.unlink(self.marker)
+
+    def test_the_way_past_a_refusal_holds_for_that_cli_alone(self) -> None:
+        for kind, sign in self.SESSION.items():
+            for kill in (0, 1):
+                with self.subTest(kind=kind, kill=kill):
+                    self.record(*self.OPEN[kind])
+                    tool = self.sleeper(*self.NAP, **{sign: self.sid})
+                    self.assertEqual(self.resumed(kind, kill=kill)[0], 1)
+                    os.unlink(self.marker)  # what the refusal prints
+                    self.assertEqual(self.resumed(kind), (0, ""))
+                    self.record(*self.OPEN[kind], resumes="4", asked="3")
+                    self.assertEqual(self.resumed(kind)[0], 1, "the next CLI's crash")
+                    os.unlink(self.marker)
+                    tool.kill()
+                    tool.wait()
+
+    def test_a_question_that_came_back_clear_is_asked_again(self) -> None:
+        for kind, sign in self.SESSION.items():
+            for kill in (0, 1):
+                with self.subTest(kind=kind, kill=kill):  # the resume then failed, and the record stands as it was
+                    self.record(*self.OPEN[kind])
+                    self.assertEqual(self.resumed(kind, kill=kill), (0, ""))
+                    tool = self.sleeper(*self.NAP, **{sign: self.sid})
+                    self.assertEqual(self.resumed(kind)[0], 1)
+                    os.unlink(self.marker)
+                    tool.kill()
+                    tool.wait()
+
+    def test_a_stop_after_a_crash_asks_the_stops_question(self) -> None:
+        run = self.bg_run(*self.NAP)
+        self.record(*self.OPEN["codex"])
+        tool = self.sleeper(*self.NAP, CODEX_SESSION_ID=self.sid)
+        self.assertEqual(self.resumed("codex")[0], 1)
+        tool.kill()
+        tool.wait()
+        for kill in (1, 0):  # the plain retry after the refused stop too
+            rc, said = self.resumed("codex", kill=kill)
+            self.assertEqual((rc, "its turn was interrupted" in said, f"pid {self.pid_of(run, 'cpid')} (" in said), (1, True, True), said)
+
+    def test_a_crashed_workers_run_and_wait_hold_nothing(self) -> None:
+        run = self.bg_run(*self.NAP)
+        command = self.pid_of(run, "cpid")
+        wait = ("bash", self.BG_RUN, "wait", run, "--within", "300")
+        scripts = os.path.dirname(os.path.realpath(self.BG_RUN))
+        os.symlink(scripts, os.path.join(self.dir, "my scripts"))
+        for kind, sign in self.SESSION.items():
+            with self.subTest(kind=kind):
+                self.record(*self.OPEN[kind])
+                waiters = [self.group("bash", script, *wait[2:], cwd=scripts, **{sign: self.sid})
+                           for script in (self.BG_RUN, os.path.join(self.dir, "my scripts/bg-run.sh"), "bg-run.sh")]
+                time.sleep(1)  # past its start, into its own sleep
+                self.assertEqual(self.resumed(kind), (0, ""))
+                rc, said = self.stopped("codex", "turn_mark\nturn_clear\n")
+                self.assertEqual((rc, f"pid {command} (" in said), (1, True), f"a codex turn that was stopped, as before: {said}")
+                os.unlink(self.marker)
+                for waiter in waiters:
+                    self.assertIsNone(waiter.poll(), "a wait that had ended shows nothing")
+                    os.killpg(waiter.pid, signal.SIGKILL)  # its own sleep with it
+                    waiter.wait()
+                # What called a wait goes on to its next command, so it counts, and so does a tool beside the run.
+                caller = self.group(sys.executable, "-c", "import subprocess, sys; subprocess.call(sys.argv[1:])", *wait, **{sign: self.sid})
+                self.record(*self.OPEN[kind])
+                rc, said = self.resumed(kind)
+                self.assertEqual((rc, f"(still running: pids {caller.pid})" in said), (1, True), said)
+                os.unlink(self.marker)
+                os.killpg(caller.pid, signal.SIGKILL)
+                caller.wait()
+
+    def test_a_crash_marker_that_cannot_be_written_resumes_nothing(self) -> None:
+        self.record(*self.OPEN["codex"])
+        os.chmod(self.dir, 0o555)
+        self.addCleanup(os.chmod, self.dir, 0o755)
+        rc, said = self.resumed("codex")
+        self.assertEqual((rc, "nothing was resumed" in said), (1, True), said)
 
     # A perl module that gets between turn_procs and one read about one process, $BREAK_PID: `open` of its
     # file $BREAK under /proc, or macOS's sysctl. $BREAK_AS says what the read meets.

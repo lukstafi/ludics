@@ -1737,6 +1737,14 @@ end_worker() {
   p=$(cat "$TMP/cli-pids/${sid:-none}") && case "$(ps -ww -o command= -p "$p")" in *"$sid"*) kill -KILL "$p" ;; esac
   signal_feeder "$1" KILL
 }
+# crash_cli <worker> <pid file>: SIGKILL the CLI that the file names, only while its command line holds this
+# worker's session id or record path, literally. The caller has removed what an earlier case left there.
+crash_cli() {
+  local d="$ISSUE_WAVE_STATE/workers/$1" sid p cmd
+  sid=$(sed -n 's/^session=//p' "$d/meta"); p=$(cat "$2" 2>/dev/null); cmd=""
+  case "$p" in ''|*[!0-9]*) ;; *) cmd=$(ps -ww -o command= -p "$p") ;; esac
+  case "$cmd" in *"${sid:-no session}"*|*"$d/"*) kill -KILL "$p" ;; *) ko "no CLI of $1 to crash: pid ${p:-none} (${cmd:-not running})"; return 1 ;; esac
+}
 # within <worker> <attach command...>: an attach with a bound. attach waits for as long as its worker
 # runs, so a message the CLI lost held a section to its watchdog (ludics#1788). Past REPLY_WAIT the
 # worker is ended, which ends the attach, and named in $TMP/overdue, which fails the section even
@@ -3544,6 +3552,25 @@ kill "$wk_tool"
 expect "...and resumes once the tool stops, the run still going" 0 "^RESUMED testbox/wk kind=claude " -- "$FW" unstick testbox wk --message "$TMP/msg.md"
 proc_alive "$wk_cmd" || ko "the run $wk_cmd ended before the resume"
 "$HERE/bg-run.sh" stop "$wk_run" >/dev/null; settle wk
+# ludics#2185, THE CRASH: the same with no --kill, the CLI having died in its turn. An orphaned CLI is refused
+# first, as ever, and nothing is marked for it.
+rm -f "$TMP/wk-tool.pid" "$TMP/wk-run"
+"$FW" launch testbox wx --target-repo example/project --kind claude --brief "$TMP/wk-brief.md" --cwd "$proj" >/dev/null
+for _ in $(seq 1 150); do [ -s "$TMP/wk-tool.pid" ] && break; sleep 0.2; done
+wx=$ISSUE_WAVE_STATE/workers/wx; wk_tool=$(cat "$TMP/wk-tool.pid"); wk_run=$(cat "$TMP/wk-run"); wk_cmd=$(head -n 1 "$wk_run/cpid")
+crash_cli wx "$TMP/cli-pids/$(sed -n 's/^session=//p' "$wx/meta")"
+for _ in $(seq 1 150); do [ -f "$wx/exit" ] && break; sleep 0.2; done
+orphan_cli wx 30 & orphan=$!; disown; sleep 0.5
+expect "a plain unstick of a turn left open refuses beside an orphaned CLI" 1 "tmux is gone but a CLI still runs" -- "$FW" unstick testbox wx --message "$TMP/msg.md"
+[ ! -e "$wx/interrupted" ] && ok "...and marks nothing" || ko "an orphan's refusal marked the record"
+kill "$orphan"; for _ in $(seq 1 50); do kill -0 "$orphan" 2>/dev/null || break; sleep 0.1; done
+expect "a plain unstick of a claude worker whose CLI was killed refuses beside its tool" 1 \
+  "^UNSTICK REFUSED testbox/wx: its CLI ended without finishing its turn, .* still runs: pid $wk_tool (.* (still running: pids $wk_tool); .*: rm .*interrupted$" -- "$FW" unstick testbox wx --message "$TMP/msg.md"
+proc_alive "$wk_tool" && proc_alive "$wk_cmd" && [ -f "$wx/exit" ] && grep -q '^resumes=0$' "$wx/meta" && ok "...signalling nothing, the record as it was" || ko "the refusal changed something: $(cat "$wx/meta")"
+kill "$wk_tool"
+expect "...and resumes once the tool stops, the run still going" 0 "^RESUMED testbox/wx kind=claude " -- "$FW" unstick testbox wx --message "$TMP/msg.md"
+proc_alive "$wk_cmd" || ko "the run $wk_cmd ended before the resume"
+"$HERE/bg-run.sh" stop "$wk_run" >/dev/null; settle wx
 mv "$ISSUE_WAVE_STATE/workers/wo/run.sh" "$TMP/run.saved"; mkdir "$ISSUE_WAVE_STATE/workers/wo/run.sh"
 expect "unstick refuses when the resume script cannot be written" 1 "UNSTICK REFUSED testbox/wo: cannot write .*run.sh" -- "$FW" unstick testbox wo --message "$TMP/msg.md"
 [ -f "$ISSUE_WAVE_STATE/workers/wo/exit" ] && ok "a refused unstick keeps the previous exit record" || ko "refused unstick destroyed the exit record"
@@ -3842,6 +3869,7 @@ within c4 "$FW" attach testbox c4 --interval 1 >/dev/null
 cat > "$TMP/bin/codex-tool.sh" <<EOF
 perl -MPOSIX -e 'fork and exit; POSIX::setsid(); exec @ARGV' $(printf '%q' "$(command -v python3)") -c 'import os, sys, time
 open(sys.argv[1] + ".new", "w").write(str(os.getpid())); os.rename(sys.argv[1] + ".new", sys.argv[1]); time.sleep(120)' $(printf '%q' "$TMP/cx-detached.pid")
+echo "\$PPID" > $(printf '%q' "$TMP/cx-cli.pid")
 echo "\$\$" > $(printf '%q' "$TMP/cx-tool.new") && mv $(printf '%q' "$TMP/cx-tool.new") $(printf '%q' "$TMP/cx-tool.pid")
 exec sleep 120
 EOF
@@ -3858,6 +3886,21 @@ kill "$cx_tool"
 expect "...a plain retry still refuses beside the detached one alone" 1 "^UNSTICK REFUSED testbox/c4: .* still runs: pid $cx_left (" -- \
   "$FW" unstick testbox c4 --message "$TMP/msg.md"
 ! grep -q "pid $cx_tool " <<<"$out" || ko "the stopped tool $cx_tool is still named: $out"
+kill "$cx_left"
+expect "...and resumes once it stops" 0 "^RESUMED testbox/c4 kind=codex " -- "$FW" unstick testbox c4 --message "$TMP/msg.md"
+within c4 "$FW" attach testbox c4 --interval 1 >/dev/null
+# ludics#2185, THE CRASH: the CLI dies in its turn, and a plain unstick waits for the tool all the same. The
+# turn before, which finished, was answered beside a process of its session.
+CODEX_SESSION_ID=$(sed -n 's/^session=//p' "$ISSUE_WAVE_STATE/workers/c4/meta") python3 -c 'import time; time.sleep(120)' & cx_kept=$!; disown
+rm -f "$TMP/cx-cli.pid" "$TMP/cx-tool.pid" "$TMP/cx-detached.pid"
+expect "a codex turn that finished is answered beside what it left running" 0 "^RESUMED testbox/c4 kind=codex " -- "$FW" unstick testbox c4 --message "$TMP/cx-brief.md"
+kill "$cx_kept"
+for _ in $(seq 1 150); do [ -s "$TMP/cx-tool.pid" ] && [ -s "$TMP/cx-detached.pid" ] && break; sleep 0.2; done
+crash_cli c4 "$TMP/cx-cli.pid"
+for _ in $(seq 1 150); do [ -f "$ISSUE_WAVE_STATE/workers/c4/exit" ] && break; sleep 0.2; done
+kill "$(cat "$TMP/cx-tool.pid")"; cx_left=$(cat "$TMP/cx-detached.pid")
+expect "a plain unstick of a codex worker whose CLI was killed refuses beside its tool" 1 \
+  "^UNSTICK REFUSED testbox/c4: its CLI ended without finishing its turn, .* (still running: pids $cx_left); .*: rm .*interrupted$" -- "$FW" unstick testbox c4 --message "$TMP/msg.md"
 kill "$cx_left"
 expect "...and resumes once it stops" 0 "^RESUMED testbox/c4 kind=codex " -- "$FW" unstick testbox c4 --message "$TMP/msg.md"
 within c4 "$FW" attach testbox c4 --interval 1 >/dev/null
