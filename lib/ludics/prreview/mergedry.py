@@ -92,6 +92,9 @@ a ``guard-input``. It needs no ``recheck`` line, and with none it takes no slot:
 recheck``, then the guard's verdict is the exit. A guard that is not due is not run, since the head's
 own CI judged that side. It reads the base as it is now: a base that moves later is merge's to judge.
 
+It may run while the worker's own measurement is assigned on this box, until that measurement's hold opens
+(ludics#875; fleetworker/slot.py's THE CHECK BEFORE THE HOLD). The full dry run is refused there, as merge is.
+
 Its last line (ludics#2275) states the check for a PR: the head, the base, the exit status and the run
 directory, or that there is none (runevidence.py's THE CLOSING LINE). It follows every other line, a
 refusal's on stderr included, once both revisions are resolved; an argument, a clone or a revision

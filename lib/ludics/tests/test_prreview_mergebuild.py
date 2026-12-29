@@ -1594,6 +1594,34 @@ class Build(Repo):
                         ["bash", "-c", "x", "merge-build", "cmd", "log", "status", "owner/repo#7"]):
             self.assertIsNone(mergebuild.build_of(command), command)
 
+    def test_the_slot_knows_the_recheck_by_its_whole_command(self) -> None:
+        """THE CHECK BEFORE THE HOLD (#875): what ``_run`` gives the slot for ``--recheck-only``, and nothing near it."""
+        head, _ = self.sides("keep", "seam() { :; }")
+        git(self.clone, "fetch", "-q", "origin", "refs/pull/7/head", "main")  # a dry run fetches nothing
+        given: list[list[str]] = []
+        real = mergebuild._supervised  # pyright: ignore[reportPrivateUsage]
+
+        def supervised(argv: list[str], *args: Any, **options: Any) -> proc.Completed:
+            if argv[:2] != ["bash", "slot"]:
+                return real(argv, *args, **options)  # git's calls
+            given.append(argv[argv.index("--") + 1:])
+            return proc.Completed(1, "", "")
+
+        config = BuildConfig("true", ("*.sh",))
+        with (mock.patch.object(mergebuild, "_slot_runner", return_value="slot"),
+              mock.patch.object(mergebuild, "_supervised", supervised),
+              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+            for recheck in (True, False):
+                with self.assertRaises(cli.Exit):
+                    mergebuild.dry_build("owner/repo", head, "main", self.tip, config, "test", self.clone, recheck_only=recheck)
+            with self.assertRaises(cli.Exit):
+                mergebuild._build(  # pyright: ignore[reportPrivateUsage]
+                    "owner/repo", "7", head, "main", self.tip, config, "test", checkout=self.clone)
+        self.assertEqual([mergebuild.recheck_run(command) for command in given], [True, False, False], given)
+        check = given[0]
+        for near in (check[:-1], [*check, "owner/repo#7"], ["bash", *check[1:]], [*check[:2], "x", *check[3:]], ["make"]):
+            self.assertFalse(mergebuild.recheck_run(near), near)
+
     @unittest.skipIf(os.name == "nt", "POSIX signals")
     def test_an_interrupted_merge_stops_its_build(self) -> None:
         """A SIGTERM or Ctrl-C to merge mid-build ends the build's process group before the
@@ -2060,7 +2088,28 @@ class OwnMeasurement(Repo):
         self.assertEqual(given(), ("7200", "--wait-window=7200"), "no turn: what is left of --wait, as before")
 
 
-class ShortLane(Repo):
+class RealSlot(Repo):
+    """The real ``execution slot`` on a fixture box, testbox, that is its own anchor (no cases)."""
+
+    def fleet_env(self) -> dict[str, str]:
+        return {"FLEET_LOCAL_BOX": "testbox", "FLEET_ANCHOR": "testbox", "FLEET_BOXES": "testbox",
+                "FLEET_ANCHOR_STATE": os.path.join(self.dir, "anchor"), "FLEET_STATE": os.path.join(self.dir, "state"),
+                "FLEET_BOX_CORRECTNESS_SLOTS": "testbox=3", "FLEET_BOX_GPU_TOKENS": "",
+                "FLEET_BOX_CPU_ON_TOKENS": "", "FLEET_SLOT_STATE": os.path.join(self.dir, "slots"),
+                "FLEET_SYSTEMD_INHIBIT": "fleet-test-no-systemd-inhibit", "FLEET_CAFFEINATE": "fleet-test-no-caffeinate"}
+
+    def await_release(self) -> None:
+        """The real slot leaves a detached child behind that tells the registry its waiter is done
+        (slot.release_waiter), and that call makes the registry's directories: after tearDown it
+        would make this fixture's again. Removing the waiter's file is the last thing it writes."""
+        deadline = time.monotonic() + 30
+        while left := list(Path(self.dir, "anchor", "waiters").glob("*.json")):
+            if time.monotonic() > deadline:
+                self.fail(f"the slot's waiter is still registered: {left}")
+            time.sleep(0.02)
+
+
+class ShortLane(RealSlot):
     """THE SHORT LANE (#1749, fleetworker/slot.py's): a build whose ``timeout`` fits the short class
     declares ``--short``, its deadline its own ``timeout``; a longer one runs as an ordinary batch."""
 
@@ -2087,16 +2136,6 @@ class ShortLane(Repo):
                               env={**base, "PYTHONPATH": lib, **env}, timeout=120)
         self.await_release()
         return done.returncode, done.stdout + done.stderr
-
-    def await_release(self) -> None:
-        """The real slot leaves a detached child behind that tells the registry its waiter is done
-        (slot.release_waiter), and that call makes the registry's directories: after tearDown it
-        would make this fixture's again. Removing the waiter's file is the last thing it writes."""
-        deadline = time.monotonic() + 30
-        while left := list(Path(self.dir, "anchor", "waiters").glob("*.json")):
-            if time.monotonic() > deadline:
-                self.fail(f"the slot's waiter is still registered: {left}")
-            time.sleep(0.02)
 
     def test_the_declaration_follows_the_timeout(self) -> None:
         head, _ = self.sides("keep", "seam() { :; }")
@@ -2126,11 +2165,7 @@ class ShortLane(Repo):
             descriptor = os.open(os.path.join(slots, "testbox", f"slot.{index}"), os.O_CREAT | os.O_RDWR, 0o644)
             self.addCleanup(os.close, descriptor)
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        env = {"FLEET_LOCAL_BOX": "testbox", "FLEET_ANCHOR": "testbox", "FLEET_BOXES": "testbox",
-               "FLEET_ANCHOR_STATE": os.path.join(self.dir, "anchor"), "FLEET_STATE": os.path.join(self.dir, "state"),
-               "FLEET_BOX_CORRECTNESS_SLOTS": "testbox=3", "FLEET_BOX_GPU_TOKENS": "",
-               "FLEET_BOX_CPU_ON_TOKENS": "", "FLEET_SLOT_STATE": slots,
-               "FLEET_SYSTEMD_INHIBIT": "fleet-test-no-systemd-inhibit", "FLEET_CAFFEINATE": "fleet-test-no-caffeinate"}
+        env = self.fleet_env()
         runner = str(fleetpath.fleet_worker_path())
         rc, out = self.run_build(head, 1200, runner, env, "mergebuild.SlotOverride(2, '--slot-wait')")
         self.assertEqual(rc, 0, out)
@@ -2141,6 +2176,65 @@ class ShortLane(Repo):
         rc, out = self.run_build(head, SHORT_BOUND + 1, runner, env, "mergebuild.SlotOverride(2, '--slot-wait')")
         self.assertEqual(rc, 3, out)
         self.assertIn("all 2 run-time correctness slots an ordinary batch may take (1, 3 of 3) busy after 2s", out)
+
+
+class RecheckBeforeOwnHold(RealSlot):
+    """THE CHECK BEFORE THE HOLD (#875, fleetworker/slot.py's), end to end: the real verb, slot and registry, and a
+    measurement window assigned to the worker whose standing reservation is the clone."""
+
+    def fleet(self, *args: str) -> tuple[int, str]:
+        return self.ran(str(fleetpath.fleet_worker_path()), *args)
+
+    def ran(self, *argv: str) -> tuple[int, str]:
+        inherited = {k: v for k, v in os.environ.items() if not k.startswith(("FLEET_", "SHIP_PR_"))}
+        env = {**inherited, **self.fleet_env(), "FLEET_COORDINATOR": "fixture", "HOME": self.dir,
+               "ISSUE_WAVE_STATE": os.path.join(self.dir, "waves"),
+               "WAKE_LAB_LOCK_DIR": os.path.join(self.dir, "lab"), "WAKE_LAB_HOSTS": os.path.join(self.dir, "no-lab"),
+               "SHIP_PR_STATE_DIR": os.path.join(self.dir, "state"), "REPO": ""}
+        done = subprocess.run(argv, cwd=self.clone, env=env, capture_output=True, text=True, timeout=120, check=False)
+        self.await_release()
+        return done.returncode, done.stdout + done.stderr
+
+    def request(self, identity: str, kind: str, **fields: object) -> str:
+        path = Path(self.dir, f"{identity}.json")
+        path.write_text(json.dumps({
+            "request_id": identity, "wave": "w", "worker": "t1", "transport": "subagent", "issue": "o/r#1", "purpose": "fixture",
+            "agent_host": "testbox", "execution_host": "testbox", "repository": "o/r", "requested_revision": "origin/main",
+            "kind": kind, **fields}))
+        return str(path)
+
+    def test_a_worker_checks_a_rebased_head_until_its_own_hold_opens(self) -> None:
+        head, _ = self.sides("keep", "seam() { :; }")
+        git(self.clone, "fetch", "-q", "origin", "refs/pull/7/head", "main:refs/remotes/origin/main")
+        for args in (("claim", "--repos", "o/r"),
+                     ("execution", "run", self.request("iterate", "correctness", standing=True, checkout=self.clone)),
+                     ("execution", "window", "--no-gap", "--deadline", "600", "testbox", self.request("measure", "measurement"))):
+            rc, out = self.fleet(*args)
+            self.assertEqual(rc, 0, out)
+        full, checked, batch = (Path(self.dir, name) for name in ("full", "checked", "batch"))
+        config = Path(self.dir, "merge-build.cfg")
+        config.write_text(f"requires-grammar 4\ncommand touch {shlex.quote(str(full))}\ninput *.sh\ntrigger always\n"
+                          f"recheck touch {shlex.quote(str(checked))}\n")
+        verb = str(fleetpath.fleet_worker_path().parents[2] / "ship-pr" / "scripts" / "pr-review.sh")
+        pair = ("--base", "origin/main", "--head", head, "--config", str(config))
+
+        def refused(rc: int, out: str, expected: int, ran: Path) -> None:
+            self.assertEqual(rc, expected, out)
+            self.assertIn("EXECUTION SLOT REFUSED testbox: OWN MEASUREMENT measure is owed by t1 of w", out)
+            self.assertFalse(ran.exists(), "nothing ran")
+
+        rc, out = self.ran(verb, "merge-build", "--recheck-only", *pair)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(checked.exists(), "the recheck ran")
+        self.assertIn("your own measurement's hold has not opened, so this merged-tree check may run before it", out)
+        # Every other batch of that worker is refused as before: the full merge build, and an ordinary one.
+        refused(*self.ran(verb, "merge-build", *pair), 4, full)
+        refused(*self.fleet("execution", "slot", "--own-checkout", self.clone, "--", "touch", str(batch)), 5, batch)
+        # The hold opens (and its command ends, the measurement not concluded): so is the check.
+        rc, out = self.fleet("execution", "hold", "--request", "measure", "--deadline", "60", "--", "true")
+        self.assertEqual(rc, 0, out)
+        checked.unlink()
+        refused(*self.ran(verb, "merge-build", "--recheck-only", *pair), 4, checked)
 
 
 class Forwarded(Repo):

@@ -307,7 +307,10 @@ The slot also takes ``--own-checkout <the clone>`` (#875; fleetworker/slot.py's 
 MEASUREMENT): a measurement on this box that the registry binds to the worker whose standing
 reservation is this clone concludes only once that worker reports its EXECUTION_RESULT, so the slot
 refuses the build (exit 5, nothing run) rather than wait for itself, and merge ends with exit 4,
-saying to conclude it first. Any other measurement is waited for as before.
+saying to conclude it first. Any other measurement is waited for as before. ``merge-build --recheck-only``
+runs its command under a wrapper name of its own (``recheck_run``), which the slot reads: the check a
+worker owes before its measurement starts is let past that measurement until its hold opens (slot.py's THE
+CHECK BEFORE THE HOLD). A real merge build, and the full dry run, are refused as above.
 
 THE CONFIG NOTE (ludics-lite#730). The config is the DEFAULT BRANCH's copy, so a PR that adds or
 changes it is never judged by its own copy (#738 added the file and printed no merge-build line at
@@ -689,6 +692,8 @@ _WRAPPER = (
     'if [ "$rc" -eq 124 ]; then exit 1; fi; exit "$rc"'
 )
 _WRAPPER_NAME = "merge-build"
+_RECHECK_NAME = "merge-recheck"  # its name for merge-build --recheck-only's command (`recheck_run`)
+_RECHECK_LOGS = "recheck-only"  # that run's `_Subject.dry_logs`
 # THE PLAN's run: the command, its output to the log, its status to a file (no status file: it
 # never ended on its own -- its bound, or the wrapper's own failure).
 _PLAN_WRAPPER = 'sh -c "$1" >"$2" 2>&1 </dev/null; rc=$?; printf "%s\\n" "$rc" >"$3"; exit "$rc"'
@@ -753,6 +758,17 @@ def build_of(command: Sequence[str]) -> str | None:
     if len(command) != 8 or command[0] != "sh" or command[3] != _WRAPPER_NAME:
         return None
     return command[7] if _BUILD_OF.fullmatch(command[7]) else None
+
+
+def recheck_run(command: Sequence[str]) -> bool:
+    """Whether ``command`` is the one ``_run`` gives the slot for ``merge-build --recheck-only``: its exact
+    shape and its whole wrapper, and nothing else (slot.py's THE CHECK BEFORE THE HOLD)."""
+    return len(command) == 7 and list(command) == _wrapped(_RECHECK_NAME, *command[4:])
+
+
+def _wrapped(name: str, command: str, log: str, status: str) -> list[str]:
+    """``command`` under ``_WRAPPER``, which goes by ``name``."""
+    return ["sh", "-c", _WRAPPER, name, command, log, status]
 
 
 def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
@@ -2513,7 +2529,8 @@ def _run(
     receipt (THE PASSED CANDIDATE)."""
     log = os.path.join(scratch, f"{name}.log")
     status = os.path.join(scratch, f"{name}.status")
-    wrapped = ["sh", "-c", _WRAPPER, _WRAPPER_NAME, config.command, log, status]
+    wrapper_name = _RECHECK_NAME if subject.dry_logs == _RECHECK_LOGS else _WRAPPER_NAME
+    wrapped = _wrapped(wrapper_name, config.command, log, status)
     if subject.pr:
         wrapped.append(f"{subject.repo}#{subject.pr}")
     bound = float(config.timeout)
@@ -3287,7 +3304,7 @@ def dry_build(
     _build(
         repo, "", head, base_ref, base, config, why, checkout=checkout, dry=True, candidates=candidates,
         plan_only=plan_only, slot_wait=slot_wait, steps=steps, unnamed=unnamed,
-        dry_logs="plan-only" if plan_only else "recheck-only" if recheck_only else "dry-run",
+        dry_logs="plan-only" if plan_only else _RECHECK_LOGS if recheck_only else "dry-run",
     )
 
 

@@ -45,6 +45,7 @@ from ludics.fleetworker.slot import (
     unreachable_lines,
 )
 from ludics.fleetworker.transport import UNREACHABLE, Done
+from ludics.prreview import mergebuild
 from ludics.tests import fake
 from ludics.tests.test_fleetworker_leg import running_pid, stopped_caller_ends_its_reader
 
@@ -1880,9 +1881,8 @@ def owed(identity: str, worker: str = "w1", wave: str = "wv", **fields: Any) -> 
     return record
 
 
-class OwnMeasurement(unittest.TestCase):
-    """THE OWN MEASUREMENT (#875): ``--own-checkout <dir>`` refuses, exit 5, a batch whose worker -- the
-    one the registry binds to ``<dir>`` by its standing record -- owes a measurement on the box."""
+class OwnMeasurementCase(unittest.TestCase):
+    """testbox and a run of ``cmd_slot`` on it, for the two classes below (no cases)."""
 
     def setUp(self) -> None:
         self.dir = tempfile.mkdtemp(prefix="ludics-own-measurement.")
@@ -1890,6 +1890,22 @@ class OwnMeasurement(unittest.TestCase):
         self.cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
                                {"FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox", "FLEET_SLOT_STATE": self.dir,
                                 "FLEET_SLOT_WINDOW_POLL": "0.01"}, host="testbox")
+
+    def run_slot(self, args: list[str], read: Any, **patches: Any) -> tuple[int, str]:
+        out = io.StringIO()
+        take = patches.pop("take_slot", mock.Mock(side_effect=AssertionError("a slot was taken")))
+        with mock.patch.object(slot, "read_registry", read), mock.patch.object(slot, "registry_source"), \
+                mock.patch.object(slot, "take_slot", take), mock.patch.object(slot, "release_waiter"), \
+                contextlib.ExitStack() as stack, contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            for name, value in patches.items():
+                stack.enter_context(mock.patch.object(slot, name, value))
+            rc = slot.cmd_slot(self.cfg, args)
+        return rc, out.getvalue()
+
+
+class OwnMeasurement(OwnMeasurementCase):
+    """THE OWN MEASUREMENT (#875): ``--own-checkout <dir>`` refuses, exit 5, a batch whose worker -- the
+    one the registry binds to ``<dir>`` by its standing record -- owes a measurement on the box."""
 
     def test_ownership_is_the_registrys_wave_and_worker_binding(self) -> None:
         mine = standing("s1", "/wt/a")
@@ -1930,17 +1946,6 @@ class OwnMeasurement(unittest.TestCase):
             self.assertEqual(slot.cmd_slot(self.cfg, ["--bg", "/p", "--own-checkout", "/wt/a", "--", "make"]), 126)
         argv: list[str] = execv.call_args.args[1]
         self.assertEqual(argv[argv.index("--own-checkout") + 1], "/wt/a")
-
-    def run_slot(self, args: list[str], read: Any, **patches: Any) -> tuple[int, str]:
-        out = io.StringIO()
-        take = patches.pop("take_slot", mock.Mock(side_effect=AssertionError("a slot was taken")))
-        with mock.patch.object(slot, "read_registry", read), mock.patch.object(slot, "registry_source"), \
-                mock.patch.object(slot, "take_slot", take), mock.patch.object(slot, "release_waiter"), \
-                contextlib.ExitStack() as stack, contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            for name, value in patches.items():
-                stack.enter_context(mock.patch.object(slot, name, value))
-            rc = slot.cmd_slot(self.cfg, args)
-        return rc, out.getvalue()
 
     def test_refused_at_admission_with_or_without_a_window_wait(self) -> None:
         records = [standing("s1", "/wt/a"), owed("m-1")]
@@ -2063,6 +2068,119 @@ class OwnMeasurement(unittest.TestCase):
             with self.subTest(flags=flags), self.assertRaises(cli.Exit):
                 self.run_slot([*flags, "--", "make"], mock.Mock(return_value=[standing("s1", "/wt/a")]), take_slot=take)
             self.assertEqual(take.call_args.kwargs.get("owed") is not None, given)
+
+
+class CheckBeforeOwnHold(OwnMeasurementCase):
+    """THE CHECK BEFORE THE HOLD (#875): ``merge-build --recheck-only``'s command, and no other, is let past
+    the worker's own window while the window's hold has not opened."""
+
+    CHECK = ["sh", "-c", mergebuild._WRAPPER, "merge-recheck", "make check", "log", "status"]  # pyright: ignore[reportPrivateUsage]
+    BUILD = [*CHECK[:3], "merge-build", *CHECK[4:]]
+    MINE = standing("s1", "/wt/a", state="suspended")
+    OPENED = "2026-10-12T00:01:00+00:00"
+
+    def window(self, opened: str | None, identity: str = "m-1", **fields: Any) -> dict[str, Any]:
+        return owed(identity, due_in=600, **fields) | {"hold_opened_at": opened}
+
+    def admitted(self, *reads: Any, command: list[str] = CHECK) -> mock.Mock:
+        """The take_slot call of a batch the admission let through; ``reads``: the registry's answers up to it."""
+        take = mock.Mock(side_effect=cli.Exit(0))
+        with self.assertRaises(cli.Exit) as caught:
+            self.run_slot(["--wait-window=60", "--own-checkout", "/wt/a", "--", *command], mock.Mock(side_effect=reads), take_slot=take)
+        self.assertEqual(caught.exception.rc, 0)
+        return take
+
+    def test_only_the_check_and_only_before_the_hold(self) -> None:
+        pending = self.window(None)
+        self.admitted([self.MINE, pending])
+        for command, record, why in (
+                (["make"], pending, "an ordinary batch"),
+                (self.BUILD, pending, "a full dry run's build"),
+                ([*self.BUILD, "o/r#7"], pending, "a merge's build"),
+                (self.CHECK, self.window(self.OPENED), "the check, once the hold is open"),
+                (self.CHECK, owed("m-1", due_in=600), "a window that does not record its hold's opening"),
+                (self.CHECK, owed("m-1", window=False), "a measurement that is no window")):
+            with self.subTest(why=why):
+                rc, out = self.run_slot(["--wait-window=60", "--own-checkout", "/wt/a", "--", *command],
+                                        mock.Mock(return_value=[self.MINE, record]))
+                self.assertEqual(rc, slot.OWN_STATUS)
+                self.assertIn("EXECUTION SLOT REFUSED testbox: OWN MEASUREMENT m-1", out)
+
+    def test_another_workers_measurement_holds_the_check_as_before(self) -> None:
+        other = self.window(None, "m-0", worker="w2")
+        rc, out = self.run_slot(["--own-checkout", "/wt/a", "--", *self.CHECK], mock.Mock(return_value=[self.MINE, other]))
+        self.assertEqual(rc, 1)
+        self.assertIn("measurement window m-0 is open on testbox", out)
+        # It waits for the other's alone: past it, its own window, assigned meanwhile, does not hold it.
+        done = self.window(self.OPENED, "m-0", worker="w2", state="concluded")
+        self.admitted([self.MINE, other], [self.MINE, other, self.window(None)], [self.MINE, done, self.window(None)])
+        # ...unless that window's hold opened during the wait.
+        rc, out = self.run_slot(["--wait-window=60", "--own-checkout", "/wt/a", "--", *self.CHECK],
+                                mock.Mock(side_effect=[[self.MINE, other], [self.MINE, done, self.window(self.OPENED)]]))
+        self.assertEqual(rc, slot.OWN_STATUS)
+        self.assertIn("OWN MEASUREMENT m-1", out)
+
+    def asked(self, first: list[dict[str, Any]], later: Any) -> tuple[str | None, tuple[int, Any] | None]:
+        """What a check admitted on ``first`` is told of the read ``later``: by an ask in the wait for a free
+        slot, and by the read with the slot in hand."""
+        told: list[Any] = []
+        for ask, args in (("owed", (5.0,)), ("confirm", ())):  # each from its own admission: no ask teaches the other
+            asks = self.admitted(first).call_args.kwargs
+            with mock.patch.object(slot, "read_registry", return_value=later):
+                told.append(asks[ask](*args))
+        return told[0], told[1]
+
+    def test_a_hold_that_opened_while_the_check_waited_for_a_slot_refuses_it(self) -> None:
+        """Every order in which the worker's own hold can open and end between two reads."""
+        pending, opened = self.window(None), self.window(self.OPENED)
+        gone = self.window(None, state="concluded")
+        for first, later, why in (
+                ([self.MINE, pending], [self.MINE, opened], "the window it was let past"),
+                ([self.MINE], [self.MINE, opened], "one assigned after it queued"),
+                ([self.MINE, pending], [self.MINE, gone, self.window(self.OPENED, "m-2")], "one that replaced it"),
+                ([self.MINE, pending], [self.MINE | {"state": "concluded"}, opened], "its own, the standing record concluded"),
+                ([self.MINE], [self.MINE, owed("m-1", window=False)], "one whose record does not say")):
+            with self.subTest(why=why):
+                line, stop = self.asked(first, later)
+                assert line is not None and stop is not None
+                self.assertIn("OWN MEASUREMENT m-", line)
+                self.assertEqual(stop, (slot.OWN_STATUS, (line,)))
+        for first, later, why in (
+                ([self.MINE, pending], [self.MINE, pending], "still unopened"),
+                ([self.MINE], [self.MINE, pending], "assigned after it queued, unopened"),
+                ([self.MINE], [self.MINE], "no measurement"),
+                ([self.MINE], [self.MINE, self.window(self.OPENED, "m-0", worker="w2")], "another's: its drain waits, as for any batch")):
+            with self.subTest(why=why):
+                self.assertEqual(self.asked(first, later), (None, None))
+
+    def test_a_check_whose_last_read_fails_does_not_start_and_no_other_batch_makes_it(self) -> None:
+        self.assertEqual(self.asked([self.MINE], Unread(4, ("unread",), "fixture")), (None, (4, ("unread",))))
+        self.assertIsNone(self.admitted([self.MINE], command=["make"]).call_args.kwargs["confirm"])
+
+    def test_the_last_read_is_made_with_the_slot_in_hand_and_gives_it_back(self) -> None:
+        path = os.path.join(self.dir, "slot.1")
+
+        def held() -> bool | None:
+            return slot._is_held(path)  # pyright: ignore[reportPrivateUsage]
+
+        for answer, status in (((slot.OWN_STATUS, ("the hold is open",)), slot.OWN_STATUS), (None, 0)):
+            with self.subTest(answer=answer):
+                seen: list[bool | None] = []
+
+                def confirm() -> tuple[int, tuple[str, ...]] | None:
+                    seen.append(held())
+                    return answer
+
+                ran, out = mock.Mock(side_effect=cli.Exit(0)), io.StringIO()
+                with mock.patch.object(slot, "run_command", ran), contextlib.redirect_stdout(out), \
+                        contextlib.redirect_stderr(io.StringIO()), self.assertRaises(cli.Exit) as caught:
+                    slot.take_slot("testbox", self.dir, 1, 0, True, 5, None, ["make"], None, confirm=confirm)
+                self.assertEqual(caught.exception.rc, status)
+                self.assertEqual(seen, [True], "no hold can have every slot while it is read")
+                if answer is not None:
+                    ran.assert_not_called()
+                    self.assertIn("the hold is open", out.getvalue())
+                    self.assertFalse(held(), "the slot is given back")
 
 
 class RegistryUnread(unittest.TestCase):
