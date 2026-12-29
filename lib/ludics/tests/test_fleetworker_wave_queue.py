@@ -1419,6 +1419,45 @@ class Queue(DriveCase):
         self.assertIn(f"its un-prepare refused: {why} WAVE UNPREP t51: nothing removed; it is yours", told["why"])
         self.assertEqual(ledger["note"], told["why"])
 
+    def test_a_queue_failure_said_on_stderr_alone_is_told_by_every_caller(self) -> None:
+        """A WHOLE REFUSAL (ludics#2334): a verb that never ran says why on stderr, its stdout empty."""
+        why = "fleet-worker.sh: No such file or directory"
+        for verb, rc, told in (("wave prep", 127, f"the queued task was not prepared: {why}; launch it by hand (the refresh of mac's"
+                                         f" skills checkout before it: {why})"),
+                           ("wave prep", waveprep.CONFIG_CHANGED, why),
+                           ("wave unprep", 127, f"its un-prepare refused: {why}; it is yours"),
+                           ("wave launch", 127, f"wave launch exit 127: {why}; the task is yours from here")):
+            with self.subTest(verb, rc=rc), self.world():
+                self.queue({"task": "t50", "profile": "sol", "host": "far"})
+                self.rows = []
+                if verb == "wave unprep":
+                    self.manifest("t50", "far", A)
+                    self.rows = [row("t50", state="pending")]
+                self.rc = {verb: rc, "refresh": 127}
+                self.out = {f"{key} stderr": f"{why}\n" for key in self.rc}
+                self.once()
+                [said] = self.attention()
+                self.assertIn(told, said)
+            for log in ("drive.jsonl", "attention.jsonl"):
+                if os.path.exists(path := os.path.join(self.wavedir, "logs", log)):  # a non-final line is on no ledger
+                    os.unlink(path)
+
+    def test_a_refresh_is_told_from_stdout_and_from_stderr_when_that_is_blank(self) -> None:
+        unresolved = "REFRESH UNRESOLVED far: ssh does not know the name"
+        wake, check = "wake or repair the box", "no wake mends a name: check it"
+        for rc, out, err, told, act in (
+                (127, "", "fleet-worker.sh: No such file or directory", "fleet-worker.sh: No such file or directory", wake),
+                (4, "REFRESH UNREACHABLE far: no answer", "LEASE UNKNOWN x: an aside", "REFRESH UNREACHABLE far: no answer", wake),
+                (4, unresolved, "LEASE UNKNOWN x: an aside", unresolved, check),
+                (4, "", unresolved, unresolved, wake), (4, "", "", "refresh exit 4", wake)):
+            with self.subTest(rc=rc, out=out, err=err), self.world():
+                self.queue({"task": "t50", "profile": "sol"}, capacity={"far": 1})
+                self.rc["refresh"], self.out["refresh"], self.out["refresh stderr"] = rc, out + "\n" * bool(out), err + "\n" * bool(err)
+                self.once()
+                said = self.attention()[0]
+                self.assertIn(f"no task is placed on far (asked again every 300 s): {told}; {act}, or drain it", said)
+            os.unlink(os.path.join(self.wavedir, "logs", "attention.jsonl"))
+
     def test_a_runaway_text_is_cut_where_it_says_and_kept_whole_in_a_file(self) -> None:
         said = "WAVE PREP REFUSED t50: " + "".join(f"{n} " for n in range(2 * wavedrive.TEXT_BOUND)) + "end"
         self.queue({"task": "t50", "profile": "sol", "host": "far"})

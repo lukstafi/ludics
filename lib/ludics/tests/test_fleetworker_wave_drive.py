@@ -1319,7 +1319,9 @@ class Drive(DriveCase):
         self.assertNotIn("report that record's directory as run", out)
 
     def test_a_refusal_is_one_whole_line_of_the_readers_own(self) -> None:
-        of = wavedrive.refusal_of
+        def of(out: str, err: str) -> str:
+            return wavedrive.refusal_of(wavedrive.Answer(1, out, err))
+
         self.assertEqual(of("FROM-RUN REFUSED: /r/head holds 'a\nb', no\n\n", "noise\n"), "FROM-RUN REFUSED: /r/head holds 'a b', no")
         self.assertEqual(of("", f"warned\nEXECUTION REFUSED: assignment already concluded\n{execution.NO_RECORD}\n"),
                          "EXECUTION REFUSED: assignment already concluded")
@@ -2034,6 +2036,35 @@ class DriveClaude(DriveCase):
         with open(f"{self.wavedir}/msgs/t42.w1-42.0199-a.3.{suffix}") as f:
             return f.read()
 
+    def test_a_failure_said_on_stderr_alone_is_told_by_every_caller(self) -> None:
+        """A WHOLE REFUSAL (ludics#2334): a verb that never ran says why on stderr, its stdout empty."""
+        why = "fleet-worker.sh: No such file or directory"
+        result = 'EXECUTION_RESULT {"request_id":"wv-t42-rog-1","run":"/runs/7","exit":%s}\n'
+        ran, unreached = result % f'0,"observed_sha":"{A}"', result % '4,"observed_sha":null'
+        cases: tuple[tuple[str, tuple[str, ...], int | None, str, str], ...] = (
+            ("unstick", ("unstick",), None, ran, f"(unstick exit 127: {why})"),
+            ("conclude", ("execution conclude --from-run", "execution conclude --from-bg-run"), None, ran,
+             f"(--from-run exit 127: {why}; --from-bg-run exit 127: {why})"),
+            ("conclude an unreached leg", ("execution conclude --unreached-leg",), None, unreached, f"(exit 127: {why})"),
+            ("board close", ("board close",), None, "HANDBACK t42\nRUN /absolute/run\n", f"board close refused: {why}"),
+            ("attach", ("attach",), None, "", f"the turn did not complete: {why}"),
+            ("log", ("log --last-result",), None, "", f"the turn ended with no final message ({why})"),
+            ("log, its turn read again after it", ("log --last-result",), 1, "", f"the turn ended with no final message ({why})"),
+            ("log of the turns since", ("log --results-since-message",), 3, self.LATE, f"message sent were not read ({why})"))
+        for what, verbs, results, message, told in cases:
+            with self.subTest(what), self.world():
+                self.results, self.message = results, message
+                self.rows = [row("t42", **({} if results is None else {"kind": "claude"}))]
+                self.rc = dict.fromkeys(verbs, 127)
+                self.out = {verb: "" for verb in verbs} | {f"{verb} stderr": f"{why}\n" for verb in verbs}
+                if "conclude" not in what:
+                    self.out["execution conclude --from-run"] = '{"verdict": "pass"}'
+                self.once()
+                [said] = self.attention()
+                self.assertIn(told, said)
+            for log in ("drive.jsonl", "attention.jsonl"):
+                os.unlink(os.path.join(self.wavedir, "logs", log))
+
     def test_t2311_a_marker_a_late_notice_buried_is_answered_in_the_returned_turn(self) -> None:
         cases = ((self.REQUEST, "request answered"), (f"REVIEW_REQUEST 7 {A}\n", "review reviewing"),
                  (f"CONFIRM_REQUEST 7 {A}\n", "confirm reviewing"), ("HANDBACK t42\nDone: https://github.com/o/staging/pull/7\n", "handback answered"))
@@ -2073,7 +2104,7 @@ class DriveClaude(DriveCase):
             ("a marker from before the last message: the stream's list starts after it", [self.SAID], plain),
             ("two", [self.REQUEST, f"REVIEW_REQUEST 7 {A}", self.SAID], plain + "; turn 1, turn 2 each had one, with no message sent between"),
             ("the stream does not say", None, plain + unread + "NO RESULT far/w1-42: the CLI has not echoed the latest message sent)"),
-            ("no turn at all", [], plain + unread + "[])"),
+            ("no turn at all", [], plain + unread + "the 0 listed do not end with this turn's message)"),
             ("a result written again last: the message read is not the last turn's", [self.REQUEST, "NEEDS_DESIGN 7 the reader"], plain + unread),
             ("a last turn with no text", [self.REQUEST, None], plain + unread),
             ("more turns than the count", [self.REQUEST, None, None, self.SAID], plain + unread))
@@ -2137,6 +2168,15 @@ class DriveClaude(DriveCase):
             self.results, self.since = 4, [f"REVIEW_REQUEST 7 {A}", self.SAID, self.SAID]
             self.assertIn("turn 4 ended while the review turn 3 asked for still runs", self.once()[1])
             self.assertEqual([c[0] for c in self.calls], ["log", "bg-run.sh"], "one review, collected")
+
+    def test_an_outrun_turns_unread_log_is_told_from_stderr(self) -> None:
+        self.bury(f"REVIEW_REQUEST 7 {A}\n")
+        with self.world():
+            self.once()
+            self.results, self.rc["log --last-result"] = 4, 127
+            self.rc["bg-run.sh wait"], self.out["bg-run.sh wait"] = 3, "RUNNING after 1 s of --within 1\n"
+            self.out["log --last-result stderr"] = "fleet-worker.sh: No such file or directory\n"
+            self.assertIn("turn 4 has no final message (fleet-worker.sh: No such file or directory)", self.once()[1])
 
     def test_t2311_a_retried_request_is_read_again_and_said_once(self) -> None:
         self.bury(self.REQUEST)
