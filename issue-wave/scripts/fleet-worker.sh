@@ -219,7 +219,7 @@
 #                          # its worker's on another box that no run under <runs parent> appears to
 #                          # hold, as advice for a batch queued here; takes nothing
 #                          # (lib/ludics/fleetworker/idleleg.py)
-#   fleet-worker.sh execution hold [--why <text>] [--request <id>] [--deadline <seconds>] [--record <dir>] -- <command...>
+#   fleet-worker.sh execution hold [--why <text>] [--request <id>] [--deadline <seconds>] [--record <dir>] [--exclusive] -- <command...>
 #                          # run under THIS box's OS-level sleep guard alone (a systemd-inhibit
 #                          # block lock; bare where none): the wrapper for an exclusive
 #                          # measurement, and what `slot` runs inside; with --request <id> (the
@@ -230,7 +230,9 @@
 #                          # evidence; --deadline as for `slot`, raising its window's; --record <dir> (an
 #                          # absolute, new or empty directory) takes the command's output into <dir>/log and leaves
 #                          # the record `conclude --from-run <dir>` reads, its exit the command's
-#                          # (lib/ludics/fleetworker/holdrecord.py)
+#                          # (lib/ludics/fleetworker/holdrecord.py); --exclusive, with --request, starts nothing
+#                          # where the hold would warn and go on: it needs <id>'s measurement window open here and
+#                          # every slot locked (slot.py's THE EXCLUSIVE HOLD)
 #   fleet-worker.sh execution leg --request <id> [--box <box>] --rev <sha|branch> --checkout <dir>
 #                          --worktree <dir> [--remote <name>] [--base <branch>] [--control <patch>] [--file <local file>]
 #                          [--reads-no-config] [--cpu|--gpu] [--wait <s>] [--wait-window[=<s>]] [--deadline <s>]

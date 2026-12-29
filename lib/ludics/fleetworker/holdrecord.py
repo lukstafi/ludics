@@ -128,6 +128,7 @@ class RunRecord:
 
     def __init__(self, directory: str, label: str, box: str = "") -> None:
         self.directory, self.label, self.box = directory, label, box
+        self.launching = False
 
     def path(self, name: str) -> str:
         return os.path.join(self.directory, name)
@@ -176,9 +177,19 @@ class RunRecord:
             raise refuse(f"cannot write its record: {exc}")
         return record
 
+    def withdraw(self) -> None:
+        """Take the claim back, for a hold refused before ``launch``: the directory is empty again. Nothing
+        once ``launch`` has begun: what it wrote stays."""
+        if self.launching:
+            return
+        for name in ("request", "pid", "held"):
+            with contextlib.suppress(OSError):
+                os.unlink(self.path(name))
+
     def launch(self, command: Sequence[str]) -> int:
         """Write the launch-time facts and open the command's transcript: its descriptor, to be the
         command's stdout and stderr. A failure refuses the hold before its command starts."""
+        self.launching = True
         cwd = os.getcwd()
         env = _git_env()
         top = _top(cwd, env)

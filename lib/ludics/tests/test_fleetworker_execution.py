@@ -2136,6 +2136,35 @@ class CheckoutBinding(unittest.TestCase):
         self.assertIn("HEAD of /wt/r2 on testbox, --observed-from unchecked: r records no checkout", json.loads(text)["evidence"])
 
 
+class ConcludeOrder(unittest.TestCase):
+    """``conclude``'s form may follow its other flags (ludics#2337)."""
+
+    def test_every_form_is_read_wherever_its_flag_stands(self) -> None:
+        cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", {}, host="testbox")
+        for form, reader in ((["--from-run", "/r"], "from_run_payload"), (["--from-bg-run", "/r"], "from_bg_run_payload"),
+                             (["--unreached-leg", "/r"], "unreached_leg_payload"),
+                             (["--standing-handback"], "standing_handback_payload")):
+            # A value that spells a form is that flag's value.
+            flags = ["--request", "q", "--evidence", "--from-run"]
+            for before in (0, 2, 4):
+                args = ["conclude", *flags[:before], *form, *flags[before:]]
+                with self.subTest(args=args), mock.patch.object(execution, reader, side_effect=cli.Exit(9)) as read, \
+                        self.assertRaises(cli.Exit) as raised:
+                    execution.cmd_execution(cfg, args)
+                self.assertEqual(raised.exception.rc, 9)
+                self.assertEqual(read.call_args.args[1], ["conclude", *form, *flags])
+        # A hand-back's own --from-run is its option, wherever it stands.
+        self.assertEqual(execution.form_first(["conclude", "--request", "q", "--from-run", "/r", "--standing-handback", "--verdict", "pass"]),
+                         ["conclude", "--standing-handback", "--request", "q", "--from-run", "/r", "--verdict", "pass"])
+
+    def test_the_other_forms_are_left_as_they_came(self) -> None:
+        for args in (["conclude"], ["conclude", "/p.json"], ["conclude", "/p.json", "--observed-from", "/c"],
+                     ["conclude", "q", "--never-started"], ["conclude", "--request", "q", "/p.json"], ["conclude", "--request"],
+                     ["conclude", "--standing-handback", "--request", "q", "--from-run", "/r"]):
+            with self.subTest(args=args):
+                self.assertEqual(execution.form_first(args), args)
+
+
 class UnusedLeg(unittest.TestCase):
     """#1109: THE UNUSED LEG -- a standing GPU-home-box leg no batch ran under concludes
     ``not-launched`` at the hand-back; every other record is read as before."""
