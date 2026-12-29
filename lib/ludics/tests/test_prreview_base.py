@@ -3661,6 +3661,32 @@ class LongRangePathFilterCache(unittest.TestCase):
                 else:
                     self.assertIn("outside the paths filter of Lean\\ proofs", out)
 
+    def test_the_run_list_of_a_changed_workflow_is_read_whole_afresh_and_kept(self) -> None:
+        ran = runs({"workflow_id": 3, "name": "claude", "conclusion": "success", "head_sha": A})
+        with self.subTest("a run this round read, under an advisory name, outlives a later empty page"):
+            commits, answers = self._weekly(changed=True)
+            answers[self.WEEKLY_RUNS] = [ran, runs()]
+            rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+            self.assertEqual(rc, 4, out + err)
+            self.assertIn(self._unjudged(self.WEEKLY, commits[2]), out)
+        with self.subTest("a run that appears after a round that did not settle"), tempfile.TemporaryDirectory() as state:
+            commits, answers = self._weekly(name="claude", changed=True)
+            answers[self.WEEKLY_RUNS] = [runs(), ran]
+            tip = json.dumps({"sha": commits[-1]})
+            answers["repos/o/r/commits/main"] = [tip, json.dumps({"sha": B}), tip]
+            rc, out, err, gh = base_run(answers, ["main", "--wait=60"], clock=FakeClock(), state=state)
+            self.assertEqual((rc, gh.asked.count(self.WEEKLY_RUNS)), (4, 2), out + err)
+            self.assertIn(self._unjudged(self.WEEKLY, commits[2]), out)
+        with self.subTest("the empty page is kept"), tempfile.TemporaryDirectory() as state:
+            _, answers = self._weekly(name="claude", changed=True)
+            rc, out, err, _ = base_run(answers, ["main", "--snapshot"], state=state)
+            self.assertEqual(rc, 0, out + err)
+            pages = os.path.join(state, "base-pages")
+            kept = [n for n in os.listdir(pages) if n.endswith(".txt")]
+            self.assertEqual(len(kept), 1, err)
+            with open(os.path.join(pages, kept[0]), encoding="utf-8") as f:
+                self.assertIn(f"## {self.WEEKLY_RUNS}\n", f.read())
+
     def test_the_first_run_window_holds_a_workflow_that_never_runs_on_a_push(self) -> None:
         # The run list says nothing before a first run has had its time, and FakeClock starts at 08:00:00Z.
         ci = "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10"

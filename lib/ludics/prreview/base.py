@@ -93,7 +93,8 @@ A settled report names each such workflow on a ``pushless`` line, and a snapshot
 workflow it waits for on its own line; a run in flight is named by the verdict line and its own.
 
 READING A PROOF AGAIN (ludics#2107). A wait keeps a proof, and a refusal that rests on what GitHub
-answered about commits, for its whole length: neither can change. A stop at the read cap, a read that
+answered about commits, for its whole length: neither can change. A proof that excused a changed file by
+its workflow's empty run list (NEVER RUNS ON A PUSH), a stop at the read cap, a read that
 failed, and an answer that gives no proof and no reason are asked again the next round. A read that
 failed is named where the wait or the snapshot ends without the proof, beside what stopped a manual run
 from starting it.
@@ -841,14 +842,18 @@ class Filtered(NamedTuple):
     waits: str = ""
 
 
-class Known(NamedTuple):
+@dataclass(frozen=True)
+class Known:
     """What a round knows that can excuse another workflow's changed file (CHANGED WORKFLOW FILES):
-    the workflows it judged, the branch as a query spells it, and whether the tip is dated past the
-    window a first push run may still appear in."""
+    the workflows it judged, those it read a push run of (one under an advisory name is not judged), the
+    branch as a query spells it, whether the tip is dated past the window a first push run may still
+    appear in, and the round's pages, where a runs page read for the answer is kept."""
 
     judged: frozenset[str]
+    ran: frozenset[str]
     ebranch: str
     aged: bool
+    pages: list[tuple[str, str]] = field(compare=False)
 
 
 class Base:
@@ -1184,29 +1189,33 @@ class Base:
         elif ignore_pats and paths_ignore_covers(ignore_pats, files):
             reason = "within the paths-ignore of"
         if reason is not None:
-            other, unread = self.uncovered_workflow(self.reads.range_edits, tip, known)
+            other, unread, final = self.uncovered_workflow(self.reads.range_edits, tip, known)
             if other:
                 return FilterResult(
                     None, f"{unproven}{shell_quote(other)} changed at {self.reads.range_edits[other][:8]},"
-                          f" and its push runs are not judged here; {CLEARED_BY}{unread}", final=not unread)
-        return FilterResult(reason)
+                          f" and its push runs are not judged here; {CLEARED_BY}{unread}", final=final)
+            return FilterResult(reason, final=final)
+        return FilterResult(None)
 
-    def uncovered_workflow(self, edited: Iterable[str], tip: str, known: Known) -> tuple[str, str]:
+    def uncovered_workflow(self, edited: Iterable[str], tip: str, known: Known) -> tuple[str, str, bool]:
         """The first of the ``edited`` workflow files that may owe the tip a push run no line of
         this command would report, or "": every one but those the module header's CHANGED WORKFLOW
-        FILES excuses. Then, where a read that could have excused it failed, a clause saying so, else ""."""
+        FILES excuses. Then, where a read that could have excused it failed, a clause saying so, else "".
+        Then whether the answer is final (READING A PROOF AGAIN): not one that rests on a failed read, nor
+        on a runs page with no run, since a later one can have it."""
         covered = {path for wid, path, disabled in self._listed if disabled or wid in known.judged}
         changed = [f for f in edited if f not in covered]
         if not changed:
-            return "", ""
+            return "", "", True
         at_tip = self.reads.workflow_files_at(tip)
         if at_tip is None:
             return changed[0], ("; whether the tip still has that file could not be read"
-                                f" ({self.err_line() or 'the listing was not one this reads'})")
-        for f in changed:
-            if f in at_tip and (unread := self.may_run_on_push(f, tip, known)) is not None:
-                return f, unread
-        return "", ""
+                                f" ({self.err_line() or 'the listing was not one this reads'})"), False
+        standing = [f for f in changed if f in at_tip]
+        for f in standing:
+            if (unread := self.may_run_on_push(f, tip, known)) is not None:
+                return f, unread, not unread
+        return "", "", not standing
 
     def may_run_on_push(self, path: str, tip: str, known: Known) -> str | None:
         """None where the workflow at ``path`` NEVER RUNS ON A PUSH (the module header), else "", or the
@@ -1218,9 +1227,9 @@ class Base:
             trigger = self.push_trigger(wid, tip)
             if trigger is None:
                 return f"; whether it runs on a push could not be read ({self.err_line()})"
-            if trigger.kind != "pushless" or trigger.path != path:
+            if trigger.kind != "pushless" or trigger.path != path or wid in known.ran:
                 return ""
-            rows = self.runs_page(wid, known.ebranch, 10)
+            rows = self.runs_page(wid, known.ebranch, 10, known.pages)
             if rows is None:
                 return f"; whether it has run on a push could not be read ({self.err_line() or 'the answer was no runs page'})"
             if rows:
@@ -2239,8 +2248,9 @@ class Wait:
                   and not rnd.src_pending):
                 settle_why = ""
                 window = self.first_run_window(tip, snap_at)
+                ran = frozenset(wid for wid, rows in rnd.by_wid.items() if rows)
                 proof = self.newcomer(rnd, tip, window) or b.tip_filtered(
-                    rnd.unrun, branch, tip, Known(frozenset(rnd.judged), self.ebranch, not window))
+                    rnd.unrun, branch, tip, Known(frozenset(rnd.judged), ran, self.ebranch, not window, rnd.pages))
                 refusal, waits = proof.refusal, proof.waits
                 if proof.proven:
                     settle_why = (
