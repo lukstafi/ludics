@@ -1682,7 +1682,7 @@ class AdvisoryStopped(unittest.TestCase):
                     rest = both[1].replace(lines, "").replace(wait, "").replace(said[1], said[0])
                     if flags:
                         self.assertIn("no replacement appeared within the grace", alone[1].splitlines()[0])
-                        self.assertEqual(rest.splitlines()[0], "(snapshot: no admission proof for the tip; not polling)")
+                        self.assertEqual(rest.splitlines()[0], "(snapshot: no admission proof for the tip; waiting for ci; not polling)")
                         rest, alone = rest.partition("\n")[2], (alone[0], alone[1].partition("\n")[2], *alone[2:])
                     self.assertEqual(rest, alone[1])
         with self.subTest("the older run is of another commit"):
@@ -1895,6 +1895,7 @@ class ActivityLine(unittest.TestCase):
                 rc, out = undated_tip_report(answers)
                 self.assertEqual(rc, 4, out)
                 self.assertIn(why, out)
+                self.assertTrue(fleet_gate.verdict_line(out, "o/r").endswith("— waiting for other"), out)
                 self.assertIs(base.read_activity(out, C), base.Activity.NONE, out)
 
     def test_a_tip_no_run_dates_names_the_way_out(self) -> None:
@@ -3610,6 +3611,12 @@ class LongRangePathFilterCache(unittest.TestCase):
         self.assertEqual(rc, 0, out + err)
         self.assertIn(self.PUSHLESS_LINE, out)
 
+    def _shown(self, out: str, waits: str) -> None:
+        """The launch gate shows a line that names ``waits``, and an older driver still finds its own."""
+        tip = self._chain(5)[-1][:8]
+        self.assertEqual(fleet_gate.verdict_line(out, "o/r"), f"o/r main: NO VERDICT for the tip {tip} — waiting for {waits}")
+        self.assertIn(f"\no/r main: NO VERDICT for the tip {tip} — not green, not red (see above)\n", out)
+
     def test_a_workflow_that_may_run_on_a_push_holds_the_snapshot_by_name(self) -> None:
         unread: Answer = (1, "gh: Server Error (HTTP 502)\n")
         for case, body, why in (
@@ -3627,6 +3634,7 @@ class LongRangePathFilterCache(unittest.TestCase):
                 self.assertIn("(snapshot: no admission proof for the tip; waiting for weekly; path-filter proof not"
                               f" attempted: weekly has no push run on main, and {why}", out.splitlines()[0])
                 self.assertNotIn("never runs on a push", out)
+                self._shown(out, "weekly")
         # Not at the tip, confirmed: no file was read there, so nothing says what it runs on.
         commits, answers = self._weekly((1, "gh: Not Found (HTTP 404)\n"))
         answers[f"repos/o/r/contents/.github/workflows?ref={commits[-1]}"] = json.dumps([{"type": "file", "path": self.LEAN}])
@@ -3677,6 +3685,29 @@ class LongRangePathFilterCache(unittest.TestCase):
             rc, out, err, gh = base_run(answers, ["main", "--wait=60"], clock=FakeClock(), state=state)
             self.assertEqual((rc, gh.asked.count(self.WEEKLY_RUNS)), (4, 2), out + err)
             self.assertIn(self._unjudged(self.WEEKLY, commits[2]), out)
+        # A manual Lean run from before weekly's edit starts a second proof, whose range has that edit too.
+        started = self._manual(1)[1]
+        ci = "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10"
+        for case, pages, flag in (("the manual run's proof", [started[self.MANUAL_PAGE]], "--snapshot"),
+                                  ("a later round's", [runs(), started[self.MANUAL_PAGE]], "--wait=60")):
+            with self.subTest("a run read for the first proof stands", against=case), tempfile.TemporaryDirectory() as state:
+                _, answers = self._weekly(name="claude", changed=True)
+                answers.update({k: v for k, v in started.items() if k not in answers or k == self.MANUAL_PAGE})
+                answers[self.MANUAL_PAGE] = [str(page) for page in pages]
+                answers[self.WEEKLY_RUNS] = [ran, runs()]
+                rc, out, err, gh = base_run(answers, ["main", flag], clock=FakeClock(), state=state)
+                self.assertEqual(rc, 4, out + err)
+                self.assertGreaterEqual(gh.asked.count(self.MANUAL_PAGE), len(pages))
+        with self.subTest("two trailing workflows ask once a round"):
+            commits, answers = self._weekly(name="claude", changed=True)
+            listed = json.loads(str(answers["repos/o/r/actions/workflows?per_page=100"]))
+            listed["workflows"].append({"id": 4, "name": "env", "path": ".github/workflows/env.yml"})
+            answers["repos/o/r/actions/workflows?per_page=100"] = json.dumps(listed)
+            answers["repos/o/r/actions/workflows/4/runs?branch=main&event=push&per_page=10"] = runs(
+                {"workflow_id": 4, "name": "env", "conclusion": "success", "head_sha": commits[-1]})
+            answers[ci] = runs({"workflow_id": 2, "name": "ci", "conclusion": "success", "head_sha": A})
+            rc, out, err, gh = base_run(answers, ["main", "--snapshot"])
+            self.assertEqual((rc, gh.asked.count(self.WEEKLY_RUNS)), (0, 1), out + err)
         with self.subTest("the empty page is kept"), tempfile.TemporaryDirectory() as state:
             _, answers = self._weekly(name="claude", changed=True)
             rc, out, err, _ = base_run(answers, ["main", "--snapshot"], state=state)
@@ -3716,16 +3747,17 @@ class LongRangePathFilterCache(unittest.TestCase):
         trailing = "repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=10"
         ci = "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10"
         for case, page, expected, said in (
-            ("a run in flight at the tip", {"status": "in_progress", "conclusion": None}, 4, "its own run of ci is still in flight"),
-            ("a red at the tip", {"conclusion": "failure"}, 1, "  RED      ci — failure"),
-            ("a stopped run at the tip", {"conclusion": "cancelled"}, 4, "NO VERDICT"),
+            ("a run in flight at the tip", {"status": "in_progress", "conclusion": None}, 4, "pending: its own run of ci is still in flight"),
+            ("a red at the tip", {"conclusion": "failure"}, 1, "ci — failure"),
+            ("a stopped run at the tip", {"conclusion": "cancelled"}, 4, "waiting for ci"),
+            ("a run in flight at an older commit", {"status": "in_progress", "conclusion": None, "head_sha": A}, 4, "waiting for ci"),
         ):
             with self.subTest(case):
                 commits, answers = self._weekly()
                 answers[ci] = runs({"workflow_id": 2, "name": "ci", "head_sha": commits[-1], **page})
                 rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
                 self.assertEqual(rc, expected, out + err)
-                self.assertIn(said, out)
+                self.assertIn(said, fleet_gate.verdict_line(out, "o/r") if expected == 4 else out)
         with self.subTest("a path the filter matches"):
             commits, answers = self._weekly()
             answers[f"repos/o/r/commits/{commits[3]}?per_page=100"] = json.dumps(
@@ -3733,11 +3765,46 @@ class LongRangePathFilterCache(unittest.TestCase):
             rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
             self.assertEqual(rc, 4, out + err)
             self.assertEqual(out.splitlines()[0], "(snapshot: no admission proof for the tip; waiting for Lean\\ proofs; not polling)")
-        with self.subTest("no other workflow has run at all"):
-            _, answers = self._weekly()
-            answers[trailing] = answers[ci] = runs()
+            self._shown(out, "Lean\\ proofs")
+        # The lines about a workflow with no run judge nothing, however the wait ends.
+        for flag in ("--snapshot", "--wait=900"):
+            for body in (self.SCHEDULED, "on: push\n"):
+                with self.subTest("no workflow has run at all", flag=flag, body=body), tempfile.TemporaryDirectory() as state:
+                    _, answers = self._weekly(body)
+                    answers[trailing] = answers[ci] = runs()
+                    rc, out, err, _ = base_run(answers, ["main", flag], clock=FakeClock(), state=state)
+                    self.assertEqual(rc, 4, out + err)
+        with self.subTest("only runs under an old advisory name"):
+            commits, answers = self._weekly()
+            answers["repos/o/r/actions/workflows?per_page=100"] = json.dumps({"workflows": [
+                {"id": 2, "name": "ci", "path": self.CI}, {"id": 3, "name": "weekly", "path": self.WEEKLY}]})
+            answers[ci] = runs({"workflow_id": 2, "name": "claude", "conclusion": "success", "head_sha": commits[-1]})
             rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
             self.assertEqual(rc, 4, out + err)
+            self.assertIn("no build workflow has run on it", out)
+
+    def test_a_snapshots_own_reads_spend_no_grace(self) -> None:
+        # Each look at this clock is 200 s after the one before, so the reads outlast the 300 s grace.
+        class Slow(FakeClock):
+            def __init__(self) -> None:
+                super().__init__()
+                FuncClock.__init__(self, time=self._look, sleep=self._sleep)
+
+            def _look(self) -> float:
+                self.t += 200
+                return self.t
+
+        ci = "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10"
+        unread: Answer = (1, "gh: Server Error (HTTP 502)\n")
+        for case, body, dated in (("undated", self.SCHEDULED, False), ("a push trigger", "on: push\n", True),
+                                  ("a file that did not read", unread, True), ("a file the reader refuses", self.HIDDEN, True)):
+            with self.subTest(case):
+                _, answers = self._weekly(body)
+                if not dated:
+                    answers[ci] = runs({"workflow_id": 2, "name": "ci", "conclusion": "success", "head_sha": A})
+                rc, out, err, _ = base_run(answers, ["main", "--snapshot"], clock=Slow())
+                self.assertEqual(rc, 4, out + err)
+                self._shown(out, "weekly")
 
     def test_a_covered_tip_inside_the_window_names_the_workflow_it_waits_for(self) -> None:
         answers = world(C, runs({"conclusion": "success", "head_sha": C, "created_at": "2027-01-15T07:59:40Z"}), **newcomer())
