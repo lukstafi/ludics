@@ -971,6 +971,7 @@ tok_grep="grep -Hnos -e GH_TOKEN -e GITHUB_TOKEN -e gh-token.sh"
 # server's global environment holds <names>. Those are unset there, which costs no live session (a
 # box in a wave always has workers, so kill-server is no repair, #588). Any other comes from this
 # session where it exports one, else from the default shell's startup files: unsetting reaches neither.
+# The command comes first, since a wave's driver relays 300 characters of a refused launch.
 tmux_tok_advice() {
   local v tmx fix="" files
   files="on $BOX, remove the line ($tok_grep ~/.zshenv ~/.bashrc ~/.config/fleet/env.sh lists the lines without their values) and try again"
@@ -982,7 +983,7 @@ tmux_tok_advice() {
     printf '%s\n' "this session exports one itself: drop that first (\`fleet-worker.sh preflight $BOX\` names the repair)"
   elif [ -z "$fix" ]; then printf '%s\n' "its default shell's startup files export it: $files"
   elif [ -z "$tmx" ]; then printf '%s\n' "$tmux_no_command"
-  else printf '%s\n' "the server's global environment holds it: on $BOX, run \`${fix# && }\` and try again (new sessions lose it; running workers keep theirs); if a new session still gets one, its default shell's startup files export it too: $files"
+  else printf '%s\n' "on $BOX, run \`${fix# && }\` and try again (the server's global environment holds it: new sessions lose it, running workers keep theirs); if a new session still gets one, its default shell's startup files export it too: $files"
   fi
 }
 tmux_gh_session=""
@@ -1050,7 +1051,7 @@ tmux_gh_check() {
   tmux_gh_release
   if [ -n "$tok" ]; then
     what="a tmux server started from this session on $BOX"; [ "$had" = 0 ] || what="the running tmux server on $BOX"
-    tmux_gh_msg="$what gives a new session $ghenv${srv:+, and a GitHub credential that does not work ($srv)}: a CLI worker started now would hand that token to every process it starts (ludics#588); $(tmux_tok_advice "$held")"
+    tmux_gh_msg="$what gives a new session $ghenv${srv:+, and a GitHub credential that does not work ($srv)}, which every process of a CLI worker would see (ludics#588) -- repair: $(tmux_tok_advice "$held")"
   elif [ "$had" = 1 ]; then
     tmux_gh_msg="the running tmux server on $BOX gives a new session a GitHub credential that does not work ($srv): a CLI worker started now would inherit it; $(tmux_restart_advice "$(tm list-sessions -F '#{session_name}' 2>/dev/null)")"
   else
