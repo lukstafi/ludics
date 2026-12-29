@@ -18,7 +18,8 @@ history; read them there before changing a rule here):
                                   ``gh_client_refusal``, ``transient_failure``, ``gh_err_line``,
                                   ``gh_refused_own`` (an exception here, not a USR2 trap and a
                                   marker file: #471's stop is one ``GhRefusedOwn`` reaching main)
-  gh_api_only_command             ``gh_api_only_command`` (the allowlist for a CALLER's args)
+  gh_api_only_command             ``gh_api_only_command`` (the allowlist for a CALLER's args), and
+                                  ``gh_meets_minimum``, the oldest gh it holds for (ludics#505)
   parse_ref / pr_arg / resolve_repo / checkout_pr / repo_from_cwd
                                   the repository rules (ludics-lite#92: a PR's repo is never
                                   GUESSED from the cwd; #863: a bare number resolves to the
@@ -451,15 +452,21 @@ def bodiless_quota(status: int) -> bool:
     return status in (403, 429)
 
 
-_API_ONLY_WHOLE = frozenset(
-    "api status search org project label cache ruleset secret variable ssh-key gpg-key".split()
-)
-_API_ONLY_SUB = frozenset(
+# The oldest gh ``retry`` runs on. A command the installed gh lacks is a name an alias or an extension
+# can take there, under a group of gh's own too (`gh alias set 'project mine' '!...'`), and its stderr
+# is then not gh's. So the list below names each subcommand, none a group itself (`repo deploy-key` is
+# one), every one is built into this version, and an older gh is refused (ludics#505).
+GH_MINIMUM = (2, 46, 0)
+# `gh --version`'s first line: a release's, a distribution's, or a build some commits past a tag
+# (`2.46.0-12-gabcdef0`), which has the tag's commands.
+_GH_VERSION = re.compile(r"gh version v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:[ -].*)?")
+
+API_ONLY_WHOLE = frozenset({"api", "status"})  # they take no subcommand
+API_ONLY_SUB = frozenset(
     {
         *(
             f"pr {s}"
-            for s in "list status checks comment edit lock ready reopen review unlock"
-            " update-branch view".split()
+            for s in "list status checks comment edit lock ready reopen review unlock view".split()
         ),
         *(
             f"issue {s}"
@@ -470,24 +477,37 @@ _API_ONLY_SUB = frozenset(
         *(f"workflow {s}" for s in "disable enable list run view".split()),
         *(
             f"repo {s}"
-            for s in "list archive autolink delete deploy-key edit gitignore license read-dir"
-            " read-file unarchive view".split()
+            for s in "list archive delete edit unarchive view".split()
         ),
         *(
             f"release {s}"
-            for s in "list delete delete-asset edit upload verify verify-asset view".split()
+            for s in "list delete delete-asset edit upload view".split()
         ),
         *(f"gist {s}" for s in "create delete list view".split()),
+        *(f"search {s}" for s in "code commits issues prs repos".split()),
+        "org list",
+        *(
+            f"project {s}"
+            for s in "close copy create delete edit field-create field-delete field-list item-add"
+            " item-archive item-create item-delete item-edit item-list link list mark-template unlink"
+            " view".split()
+        ),
+        *(f"label {s}" for s in "clone create delete edit list".split()),
+        *(f"cache {s}" for s in "delete list".split()),
+        *(f"ruleset {s}" for s in "check list view".split()),
+        *(f"{group} {s}" for group in ("secret", "variable") for s in "delete list set".split()),
+        *(f"{group} {s}" for group in ("ssh-key", "gpg-key") for s in "add delete list".split()),
     }
 )
 
 
 def gh_api_only_command(args: Sequence[str]) -> bool:
     """``gh_api_only_command``: is the whole run of this gh command gh's own parse and API calls,
-    so its stderr is gh's? A fail-closed allowlist read off gh 2.101.0 (see the shell comment)."""
+    so its stderr is gh's? A fail-closed allowlist, each entry built into ``GH_MINIMUM``: it holds
+    only for a gh ``gh_meets_minimum`` passed."""
     first = args[0] if args else ""
     second = args[1] if len(args) > 1 else ""
-    return first in _API_ONLY_WHOLE or f"{first} {second}" in _API_ONLY_SUB
+    return first in API_ONLY_WHOLE or f"{first} {second}" in API_ONLY_SUB
 
 
 def transient_failure(text: str) -> bool:
@@ -817,6 +837,26 @@ class GhSession:
             if delay < 20:
                 delay *= 2
             attempt += 1
+
+
+def gh_meets_minimum(session: GhSession) -> bool:
+    """Is the installed gh known to be ``GH_MINIMUM`` or newer? An older one ends the command with
+    exit 2. A version that cannot be read (a development build's ``DEV``, a gh that fails) stops
+    nothing and proves nothing: False, so the caller's command is sent and treated as unlisted,
+    which costs a mistyped flag its early exit 2 and never claims that a write was not sent. Local:
+    gh asks GitHub nothing for its version."""
+    done = session.tool("gh", ["--version"])
+    m = _GH_VERSION.fullmatch(_first_line(done.stdout).removesuffix("\r"))
+    if done.rc != 0 or m is None:
+        return False
+    version = (int(m[1]), int(m[2]), int(m[3]))
+    if version < GH_MINIMUM:
+        installed, needed = (".".join(map(str, v)) for v in (version, GH_MINIMUM))
+        die(
+            f"retry: the installed gh is {installed}, and this needs gh {needed} or newer: in an older one, a",
+            "command name trusted as built in may be an alias's or an extension's. Nothing was sent; update gh.",
+        )
+    return True
 
 
 # --- repository and PR arguments ------------------------------------------------------------------
