@@ -94,12 +94,13 @@ class Stream(unittest.TestCase):
         self.assertEqual(settled.mock_calls, [mock.call("20")])
 
     def test_every_grace_the_input_may_hold_is_read_and_so_is_one_after_output_with_no_newline(self) -> None:
-        # One that is not read leaves the leg and its far side each waiting for the other: bounded here by the read.
+        # One that is not read leaves the leg and its far side each waiting for the other: bounded here by the read,
+        # on one line with what follows it, since bash reads this script from the same input.
         for figure, before in (("0", ""), ("00010", ""), ("10000", ""), ("20", "partial")):
             with self.subTest(figure=figure, before=before):
                 settled = mock.Mock(return_value="printf 'execution-leg t0k: exit: 0\\n'\n")
                 rc, out, _ = self.run_far(f"printf '{before}execution-leg t0k: grace: {figure}\\n'\n"
-                                          "IFS= read -r -t 10 rest || exit 9\neval \"$rest\"\n", local=False, settled=settled)
+                                          "IFS= read -r -t 5 rest || exit 9; eval \"$rest\"\n", local=False, settled=settled)
                 self.assertEqual((rc, out), (0, before + "\n" * bool(before) + "execution-leg: exit: 0\n"))
                 settled.assert_called_once_with(figure)
 
