@@ -23,7 +23,11 @@ background group) and stays as its parent:
   way, and the wrapper then dies of that signal, so its caller reads the status it read when the
   command itself was the pid it signalled. A signal the caller left IGNORED is left ignored, and
   so inherited by the command, as across the exec before. One signal arriving while the wrapper
-  ends the group for another reason makes the wrapper die of it once the group is gone.
+  ends the group for another reason makes the wrapper die of it once the group is gone. The
+  handler only notes the signal and never raises (#2333): an exception out of ``Popen.poll`` or
+  ``wait`` can leave ``Popen``'s wait lock held, and the wait that reaps the ended leader then never
+  returns. What ends the wait is the wakeup descriptor (``signal.set_wakeup_fd``), which also holds a
+  signal that comes just before the wait blocks.
 - THE GUARDIAN: a wrapper killed outright (SIGKILL, which nothing catches) cannot end anything,
   so a helper in a session of its own holds the read end of a pipe only the wrapper can write.
   It is started, and has said it is up, before the command is: a guardian that cannot start
@@ -91,12 +95,6 @@ class Interrupted:
 
 
 type Outcome = Exited | Killed | Expired | Interrupted
-
-
-class _Stop(Exception):
-    def __init__(self, signum: int) -> None:
-        super().__init__(signum)
-        self.signum = signum
 
 
 def group_alive(pgid: int) -> bool:
@@ -167,6 +165,7 @@ def start_guardian(label: str) -> int:
         raise
     if middle == 0:
         try:
+            os.close(from_wrapper)  # whatever its number: the guardian reads EOF only once no one can write
             for signum in FORWARDED:
                 signal.signal(signum, signal.SIG_DFL)
             os.setsid()
@@ -213,32 +212,48 @@ def _tell(guardian: int, data: bytes) -> None:
         pass
 
 
-def _await_exit(pid: int, timeout: float) -> None:
-    """Block until the child ``pid`` ends or ``timeout`` seconds pass, reaping nothing. No timer and
-    no signal: the deadline is this wait's own bound, so a SIGALRM stays the caller's."""
+def _await_readable(descriptors: Sequence[int], timeout: float | None) -> None:
+    """``poll``, not ``select``: a wrapper may inherit so many descriptors that its own pass 1024. A day
+    at most, since ``poll`` takes milliseconds in a C int."""
+    poller = select.poll()
+    for descriptor in descriptors:
+        poller.register(descriptor, select.POLLIN)
+    poller.poll(None if timeout is None else min(timeout, 86400) * 1000)
+
+
+def _await_exit(pid: int, timeout: float | None, wake: int) -> None:
+    """Block until the child ``pid`` ends, ``wake`` (the wakeup descriptor, which this empties) turns
+    readable or ``timeout`` seconds pass, reaping nothing. It may return early. No timer and no
+    signal: the deadline is this wait's own bound, so a SIGALRM stays the caller's."""
+    brief = 0.1 if timeout is None else min(timeout, 0.1)  # where the system cannot say that a child ended
     if sys.platform == "linux":
         try:
             descriptor = os.pidfd_open(pid)
-        except OSError:  # a kernel before 5.3
-            time.sleep(min(timeout, 0.1))
-            return
-        try:
-            select.select([descriptor], [], [], timeout)
-        finally:
-            os.close(descriptor)
+        except (OSError, AttributeError):  # a kernel before 5.3, a Python built without it
+            _await_readable([wake], brief)
+        else:
+            try:
+                _await_readable([descriptor, wake], timeout)
+            finally:
+                os.close(descriptor)
     elif sys.platform == "darwin":
         queue = select.kqueue()
         try:
+            signalled = select.kevent(wake, filter=select.KQ_FILTER_READ, flags=select.KQ_EV_ADD)
             event = select.kevent(pid, filter=select.KQ_FILTER_PROC,
                                   flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT, fflags=select.KQ_NOTE_EXIT)
             try:
-                queue.control([event], 1, timeout)
+                queue.control([signalled, event], 1, timeout)
             except ProcessLookupError:  # ended before the registration
                 pass
         finally:
             queue.close()
     else:
-        time.sleep(min(timeout, 0.1))
+        _await_readable([wake], brief)
+    try:
+        os.read(wake, 4096)
+    except BlockingIOError:
+        pass
 
 
 def run(command: Sequence[str], deadline: float | None, label: str,
@@ -256,14 +271,13 @@ def run(command: Sequence[str], deadline: float | None, label: str,
     those lines call the deadline: a caller whose user gave no ``--deadline`` names its own limit.
     Raises OSError when the command cannot be started (nothing is left running then)."""
     received: list[int] = []  # every forwarded signal taken, in order
-    armed = [False]  # whether the handler raises (only while the leader is waited for)
 
     def handler(signum: int, frame: FrameType | None) -> None:
         received.append(signum)
-        if armed[0]:
-            armed[0] = False
-            raise _Stop(signum)
 
+    wake, wake_end = os.pipe()  # close-on-exec, both
+    for descriptor in (wake, wake_end):
+        os.set_blocking(descriptor, False)
     # Installed before the fork, so no signal in between is lost. A signal the caller ignores is
     # left ignored, so the command inherits that, as across the exec before.
     previous: dict[int, Callable[[int, FrameType | None], object] | int | None] = {}
@@ -271,11 +285,19 @@ def run(command: Sequence[str], deadline: float | None, label: str,
         if signal.getsignal(signum) != signal.SIG_IGN:
             previous[signum] = signal.signal(signum, handler)
     previous[signal.SIGCHLD] = default_sigchld()
+    previous_wakeup = signal.set_wakeup_fd(wake_end, warn_on_full_buffer=False)
+
+    def restore() -> None:
+        for signum, old in previous.items():
+            signal.signal(signum, old)
+        signal.set_wakeup_fd(previous_wakeup)
+        os.close(wake)
+        os.close(wake_end)
+
     try:
         guardian = start_guardian(label)
     except BaseException:
-        for signum, old in previous.items():
-            signal.signal(signum, old)
+        restore()
         raise
     try:
         try:
@@ -292,29 +314,21 @@ def run(command: Sequence[str], deadline: float | None, label: str,
             started(pgid)
         until = time.monotonic() + deadline if deadline is not None else None
         outcome: Outcome | None = None
-        try:
-            armed[0] = True
-            if received:
-                armed[0] = False
-                raise _Stop(received[0])
-            while leader.poll() is None:
-                if until is None:
-                    leader.wait()
-                elif time.monotonic() >= until:
-                    armed[0] = False
-                    say(f"{label}: {bound} {deadline}s reached: ending the command's process group {pgid}"
-                        f" (SIGTERM, then SIGKILL after {grace:g}s)")
-                    outcome = Expired()
-                    end_group(pgid, grace, leader)
-                    break
-                else:
-                    _await_exit(pgid, until - time.monotonic())
-            armed[0] = False
-        except _Stop as stop:
-            armed[0] = False
-            say(f"{label}: {signal.Signals(stop.signum).name} received: ending the command's process group {pgid}"
+        while not received and leader.poll() is None:
+            left = None if until is None else until - time.monotonic()
+            if received:  # one that came since the look above goes before a deadline that has passed too
+                break
+            if left is not None and left <= 0:
+                say(f"{label}: {bound} {deadline}s reached: ending the command's process group {pgid}"
+                    f" (SIGTERM, then SIGKILL after {grace:g}s)")
+                outcome = Expired()
+                end_group(pgid, grace, leader)
+                break
+            _await_exit(pgid, left, wake)
+        if received and outcome is None:
+            say(f"{label}: {signal.Signals(received[0]).name} received: ending the command's process group {pgid}"
                 f" (SIGTERM, then SIGKILL after {grace:g}s)")
-            outcome = Interrupted(stop.signum)
+            outcome = Interrupted(received[0])
             end_group(pgid, grace, leader)
         if outcome is None:
             code = leader.wait()  # reaped already: its status
@@ -323,17 +337,15 @@ def run(command: Sequence[str], deadline: float | None, label: str,
                 say(f"{label}: the command ended, and its process group {pgid} still runs: ending it"
                     f" ({reap or bound})")
                 end_group(pgid, grace, None)
-        # Every signal the handler took while armed ended the wait above, so one recorded beyond
-        # that came while the group was being ended. The wrapper was signalled all the same, and
-        # dies of it.
+        # A signal taken before the group was being ended is the outcome already, so one beyond that
+        # came while it was. The wrapper was signalled all the same, and dies of it.
         if received and not isinstance(outcome, Interrupted):
             outcome = Interrupted(received[0])
         _tell(guardian, b"D")
         return outcome
     finally:
         os.close(guardian)
-        for signum, old in previous.items():
-            signal.signal(signum, old)
+        restore()
 
 
 def die_of(signum: int) -> NoReturn:
