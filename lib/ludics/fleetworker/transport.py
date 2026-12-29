@@ -3,7 +3,8 @@
 
 fleet-worker.sh's FAR SIDE stays bash (``ludics.fleetworker.farside``), composed by the near side
 and read by ``bash -s`` on the box -- a local child for this box (``is_local``), ``ssh <box> bash -s``
-for any other -- with its arguments as positional parameters. Only the near side moved to Python
+for any other -- with its arguments as its words (by name for farside.py's, leg.py's
+and tiprun.py's: farargs.py). Only the near side moved to Python
 (ludics-lite#403), so every line a box runs is exactly what it ran, and the anchor's lease lock
 (``take_lock``, a mkdir lock recording its holder's pid and start time) is still one implementation.
 
@@ -367,7 +368,7 @@ def run(
 def run_on(
     cfg: Config, box: str, script: str, args: Sequence[str], *, capture: bool = False, stdout_to_stderr: bool = False
 ) -> Done:
-    """Run ``script`` (on stdin) on the box, ``args`` as its $1..: a local ``bash -s`` here, ``bash -s``
+    """Run ``script`` (on stdin) on the box, ``args`` as its words: a local ``bash -s`` here, ``bash -s``
     over ssh for any other box, its arguments quoted for the remote login shell (bash on every box).
     A box word the transport will not reach raises BoxRefused (exit 2) before anything starts."""
     argv = far_argv(cfg, box, args)

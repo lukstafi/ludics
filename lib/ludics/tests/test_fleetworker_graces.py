@@ -5,6 +5,7 @@ the transport, and bg-run.sh's shell spelling of its rung, run here and pinned t
 import contextlib
 import io
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -22,6 +23,7 @@ from ludics.fleetworker import graces, group, leg, slot
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.farside import GIT_REPO_VARS, HELPERS
 from ludics.fleetworker.transport import Done, forwarded
+from ludics.tests.farwords import sent
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 BG_RUN = os.path.join(ROOT, "issue-wave", "scripts", "bg-run.sh")
@@ -356,7 +358,8 @@ class LegGrace(Project):
                 leg.run_leg(cfg, "it", record, [], ["t"], "far", "/h/co", "/h/wt", "origin", "main", "", "300")
                 self.assertIn(f"grace_settled={settled}\n", streamed.call_args.args[1])
                 told = streamed.call_args.kwargs
-                self.assertIn(f" {rungs[0]}", " ".join(told["stop"]("123")[0]))
+                command = shlex.split(told["stop"]("123")[0][-1])  # ssh's last word: bash -s -- <words>
+                self.assertEqual(sent(command[command.index("--") + 1:])[0]["bound"], str(rungs[0]))
                 self.assertEqual(told["stop_wait"], rungs[1])
 
 

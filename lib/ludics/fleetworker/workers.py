@@ -429,7 +429,7 @@ def repo_is_a_path(cfg: Config, spec: Spec) -> int | None:
     not answer, None to go on."""
     if spec.cwd or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+", spec.repo):
         return None
-    done = run_on(cfg, spec.box, prelude(cfg, spec.box) + farside.LAUNCH_EXISTS, [spec.repo])
+    done = run_on(cfg, spec.box, prelude(cfg, spec.box) + farside.LAUNCH_EXISTS, farside.LAUNCH_EXISTS_ARGS.words(repo=spec.repo))
     if done.unreachable:
         return _unreachable(done, "LAUNCH", spec.box)
     if done.rc != 0:
@@ -477,7 +477,8 @@ def launch_preflight(cfg: Config, spec: Spec, label: str) -> int | None:
 def fetch_base(cfg: Config, spec: Spec) -> tuple[int | None, str]:
     """Fetch before reading CI, and carry an immutable object into worktree add: ``(None, <sha>)``,
     or the exit to refuse with."""
-    done = run_on(cfg, spec.box, prelude(cfg, spec.box) + farside.LAUNCH_FETCH, [spec.repo, spec.base, spec.fetch_timeout],
+    done = run_on(cfg, spec.box, prelude(cfg, spec.box) + farside.LAUNCH_FETCH,
+                  farside.LAUNCH_FETCH_ARGS.words(repo=spec.repo, base=spec.base, fetch_timeout=spec.fetch_timeout),
                   capture=True)
     if done.unreachable:
         return _unreachable(done, "LAUNCH", spec.box), ""
@@ -563,9 +564,11 @@ def start(cfg: Config, spec: Spec, strict: bool) -> int:
     when = stamp()
     prefix = prelude(cfg, box) + farside.ghprobe(knob(cfg, "FLEET_GH_TIMEOUT", "30"))
     far_args = [
-        name, kind, cwd, repo, branch, base, sid, short_hostname(), "1" if replace else "0", when,
-        fetch_timeout, bid, host, target.lower() if REPOSITORY.fullmatch(target) else "",
-        "1" if spec.plan_only else "0", *extra,
+        *farside.LAUNCH_ARGS.words(
+            name=name, kind=kind, cwd=cwd, repo=repo, branch=branch, base=base, sid=sid, coord=short_hostname(),
+            replace="1" if replace else "0", stamp=when, fetch_timeout=fetch_timeout, bid=bid, fbox=host,
+            target=target.lower() if REPOSITORY.fullmatch(target) else "", plan_only="1" if spec.plan_only else "0"),
+        *extra,
     ]  # fmt: skip
     script = prefix + farside.LAUNCH
     request_id = ""
@@ -609,7 +612,8 @@ def start(cfg: Config, spec: Spec, strict: bool) -> int:
         request_id = str(request.get("request_id", ""))
         rc = tiprun.fleet_worker(cfg, ["execution", "run"], request, verb="LAUNCH")
         if rc != 0:
-            run_on(cfg, box, prelude(cfg, box) + farside.LAUNCH_DROP_BRIEF, [f"{name}-{when}.md"])
+            run_on(cfg, box, prelude(cfg, box) + farside.LAUNCH_DROP_BRIEF,
+                   farside.LAUNCH_DROP_ARGS.words(brief=f"{name}-{when}.md"))
             if rc == 4:
                 cli.say(f"LAUNCH UNKNOWN {label}: reservation {request_id} outcome unknown; reconcile it; worktree kept")
                 return finish(4, "uncertain")
@@ -621,7 +625,8 @@ def start(cfg: Config, spec: Spec, strict: bool) -> int:
         # so conclude not-launched; a failed conclusion must be reported as unknown.
         rc = anchor_gate(cfg, "LAUNCH", label, halt_force, repo=target, triage_halt=triage_halt, strict=strict, cotenancy=True)
         if rc != 0:
-            run_on(cfg, box, prelude(cfg, box) + farside.LAUNCH_DROP_BRIEF, [f"{name}-{when}.md"])
+            run_on(cfg, box, prelude(cfg, box) + farside.LAUNCH_DROP_BRIEF,
+                   farside.LAUNCH_DROP_ARGS.words(brief=f"{name}-{when}.md"))
             if rc == LEASE_LOST_STATUS:
                 cli.say(f"LAUNCH REFUSED {label}: reconcile reservation {request_id}; worker startup was not attempted")
                 return finish(rc, "reserved")
@@ -805,7 +810,7 @@ def cmd_attach(cfg: Config, args: list[str]) -> int:
     tries = 0
     past_name = False
     while True:
-        done = run_on(cfg, box, script, [name, interval])
+        done = run_on(cfg, box, script, farside.ATTACH_ARGS.words(name=name, interval=interval))
         if not done.unreachable:
             return done.rc
         tries += 1
@@ -835,7 +840,7 @@ def cmd_status(cfg: Config, args: list[str]) -> int:
         if flag not in STATUS_FLAGS or flags.count(flag) > 1:
             die(f"status: takes --tree and --slots, each at most once, after <box> <name>; not {flag!r}")
     extra = "".join(STATUS_FLAGS[flag] for flag in STATUS_FLAGS if flag in flags)
-    done = run_on(cfg, box, prelude(cfg, box) + extra + farside.STATUS, [name])
+    done = run_on(cfg, box, prelude(cfg, box) + extra + farside.STATUS, farside.STATUS_ARGS.words(name=name))
     if done.unreachable:
         return _unreachable(done, "STATUS", f"{box}/{name}")
     return done.rc
@@ -870,11 +875,11 @@ def cmd_log(cfg: Config, args: list[str]) -> int:
     if since_message and (last_result or n_given):
         die("log: --results-since-message takes no other option")
     if since_message:
-        done = run_on(cfg, box, prelude(cfg, box) + farside.LOG_SINCE_MESSAGE, [name])
+        done = run_on(cfg, box, prelude(cfg, box) + farside.LOG_SINCE_MESSAGE, farside.LOG_TURNS_ARGS.words(name=name))
     elif last_result:
-        done = run_on(cfg, box, prelude(cfg, box) + farside.LOG_LAST_RESULT, [name])
+        done = run_on(cfg, box, prelude(cfg, box) + farside.LOG_LAST_RESULT, farside.LOG_TURNS_ARGS.words(name=name))
     else:
-        done = run_on(cfg, box, prelude(cfg, box) + farside.LOG, [name, lines])
+        done = run_on(cfg, box, prelude(cfg, box) + farside.LOG, farside.LOG_ARGS.words(name=name, n=lines))
     if done.unreachable:
         return _unreachable(done, "LOG", f"{box}/{name}")
     return done.rc
@@ -891,7 +896,7 @@ def worker_repo(cfg: Config, verb: str, box: str, name: str, lost: int | None = 
     which any lease would admit (ludics#1459). Before either, a caller with no lease at all gets the
     gate's own refusal and status (THE LOST LEASE STATUS), as it did before the record was read."""
     label = f"{box}/{name}"
-    done = run_on(cfg, box, prelude(cfg, box) + farside.RECORD_TARGET, [name], capture=True)
+    done = run_on(cfg, box, prelude(cfg, box) + farside.RECORD_TARGET, farside.RECORD_ARGS.words(name=name), capture=True)
     line = "" if done.unreachable else substitution(done.out)
     repo = line.removeprefix("target_repo=")
     if done.rc == 0 and (not line or (repo != line and REPOSITORY.fullmatch(repo))):
@@ -1032,8 +1037,11 @@ def cmd_unstick(cfg: Config, args: list[str]) -> int:
     script = prelude(cfg, box) + farside.ghprobe(knob(cfg, "FLEET_GH_TIMEOUT", "30")) + farside.UNSTICK
     # given: the unstick named its CLI args (`--`, even with none after it), which replace the
     # recorded ones; without it a resume reuses the launch's (ludics#539).
-    done = run_on(cfg, box, script, [name, "1" if kill else "0", when, mid, dwait, rid, "1" if given else "0",
-                                     exp_session, exp_resumes, exp_results, line, held, *extra])
+    done = run_on(cfg, box, script, [
+        *farside.UNSTICK_ARGS.words(
+            name=name, kill="1" if kill else "0", stamp=when, mid=mid, dwait=dwait, rid=rid, given="1" if given else "0",
+            exp_sid=exp_session, exp_res=exp_resumes, exp_cnt=exp_results, exp_target=line, held=held),
+        *extra])
     if done.unreachable:
         return _unreachable(done, "UNSTICK", f"{box}/{name}")
     if done.rc == 0:
@@ -1058,7 +1066,8 @@ def cmd_close(cfg: Config, args: list[str]) -> int:
     rc = anchor_gate(cfg, "CLOSE", f"{box}/{name}", True, repo=target)
     if rc != 0:
         return rc
-    done = run_on(cfg, box, prelude(cfg, box) + farside.VERDICT + farside.CLOSE, [name, cwait, line])
+    done = run_on(cfg, box, prelude(cfg, box) + farside.VERDICT + farside.CLOSE,
+                  farside.CLOSE_ARGS.words(name=name, cwait=cwait, exp_target=line))
     if done.unreachable:
         return _unreachable(done, "CLOSE", f"{box}/{name}")
     return done.rc

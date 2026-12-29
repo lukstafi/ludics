@@ -3,6 +3,7 @@
 The shell suite's "wave kit" section drives the verbs end to end through fleet-worker.sh."""
 
 import glob
+import itertools
 import json
 import os
 import shutil
@@ -22,6 +23,7 @@ from ludics.fleetworker.config import SHORT_BOUND
 from ludics.fleetworker.wavebrief import Part, cmd_render, render
 from ludics.peerplan import transcript
 from ludics.prreview.state import PR_FEED_FILTER
+from ludics.tests.farwords import words
 from ludics.tests.wave_harness import A, ARMS, SPLIT, agy_step, agy_stream, captured, row, wave_data
 from ludics.tests.wave_harness import setUpModule as setUpModule
 
@@ -343,9 +345,12 @@ def last_results_jq(streams: Sequence[str]) -> list[str]:
                 f.write("kind=gemini\n")
             with open(os.path.join(record, "stream.jsonl"), "w") as f:
                 f.write(stream)
+        reads = [words(farside.LOG_TURNS_ARGS, name=name) for name in names]
+        width = len(reads[0])
         script = (f"STATE={shlex.quote(state)}\nBOX=box\nTMUX_SOCKET=\n" + farside.HELPERS
-                  + 'for w in "$@"; do (set -- "$w"\n' + farside.LOG_LAST_RESULT + "\n); printf '\\0%s\\0' \"$?\"; done\n")
-        done = subprocess.run(["bash", "-c", script, "last-result", *names], capture_output=True, check=False)
+                  + f'while [ "$#" -gt 0 ]; do (set -- "${{@:1:{width}}}"\n' + farside.LOG_LAST_RESULT
+                  + f"\n); printf '\\0%s\\0' \"$?\"; shift {width}; done\n")
+        done = subprocess.run(["bash", "-c", script, "last-result", *itertools.chain(*reads)], capture_output=True, check=False)
     parts = done.stdout.decode("utf-8", "surrogateescape").split("\0")
     err = done.stderr.decode("utf-8", "replace")
     if done.returncode != 0 or len(parts) != 2 * len(streams) + 1:

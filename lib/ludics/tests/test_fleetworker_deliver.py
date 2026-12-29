@@ -11,6 +11,8 @@ from typing import Any
 from unittest import mock
 
 from ludics.fleetworker import farside, wave, wavedeliver, wavedrive
+from ludics.fleetworker.farargs import NAMED_ARGS
+from ludics.tests.farwords import words
 from ludics.tests.wave_harness import DriveCase, captured, row
 
 SHA_A = "1" * 40
@@ -907,8 +909,9 @@ turn_state() {{
 }}
 """
         done = subprocess.run(
-            ["/bin/bash", "-s", "--", "wk-cl", "0", "1234", "mid-1", "5", "", "0", "sid-cl", "0", "1", "", ""],
-            input=stub_prelude + farside.UNSTICK,
+            ["/bin/bash", "-s", "--", *words(farside.UNSTICK_ARGS, name="wk-cl", kill="0", stamp="1234", mid="mid-1", dwait="5", given="0",
+                                              exp_sid="sid-cl", exp_res="0", exp_cnt="1")],
+            input=stub_prelude + NAMED_ARGS + farside.UNSTICK,
             text=True,
             capture_output=True,
             check=False,

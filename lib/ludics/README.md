@@ -78,7 +78,8 @@ lib/ludics/<script>/             the next script's package (e.g. checkprompts/, 
                                  with its own __main__.py
 lib/ludics/tests/test_*.py       unittest suites (fake.py: a fake tool first on PATH, answering by
                                  call order or by argv routes; stategrid.py: which states a change
-                                 to prreview/state.py moves, base against head, #2193)
+                                 to prreview/state.py moves, base against head, #2193; farwords.py:
+                                 a far-side script's words by name, #940)
 ```
 
 The helpers more than one `pr-review.sh` subcommand reads are ported once, in a module of their own:
@@ -134,6 +135,8 @@ prreview/workflow_yaml.py  the narrow workflow-YAML readers and the glob transla
 `execution slot`'s holder record is a module of its own, so both of its readers import it:
 
 ```
+fleetworker/farargs.py     THE NAMED ARGUMENTS: how a far-side bash script takes its arguments, by name
+                           (farside.py, leg.py and tiprun.py declare theirs with it; ludics#940)
 fleetworker/slotrecord.py  THE HOLDER RECORD: Holder, record_holder, read_holder and its boundary
                            (slot.py's drain names a holder from it; holders.py's listing confirms it)
 fleetworker/stalltree.py   A STALL's tree and slot readings (`status --tree`, `--slots`; ludics#1745):
@@ -1180,7 +1183,7 @@ fleetworker/config.py:box_cpu_on_tokens
     lib/ludics/tests/test_fleetworker_schedule.py
     lib/ludics/tests/test_fleetworker_wavetimes.py
 
-fleetworker/farside.py
+fleetworker/farside.py fleetworker/farargs.py
     ship-pr/scripts/test-pr-review-merge.sh
     issue-wave/scripts/test-fleet-worker.sh
     issue-wave/scripts/test-fleet-execution.py
@@ -1200,14 +1203,20 @@ fleetworker/farside.py
     lib/ludics/tests/test_fleetworker_transport.py
     lib/ludics/tests/test_fleetworker_wave_review.py
     lib/ludics/tests/test_fleetworker_workers.py
+    lib/ludics/tests/test_fleetworker_deliver.py
+    lib/ludics/tests/test_fleetworker_farargs.py
 
-fleetworker/farside.py:REFRESH
+fleetworker/farside.py:REFRESH fleetworker/farside.py:REFRESH_ARGS
     issue-wave/scripts/test-fleet-execution.py
     issue-wave/scripts/test-fleet-worker.sh refresh "execution run and conclude --from-run" "execution tip-run"
     issue-wave/scripts/test-cache-misses.py
     lib/ludics/tests/test_fleetworker_leg.py
+    lib/ludics/tests/test_fleetworker_farargs.py
 
 fleetworker/farside.py:GHPROBE fleetworker/farside.py:PREFLIGHT
+fleetworker/farside.py:PROBE_ARGS fleetworker/farside.py:PREFLIGHT_ARGS fleetworker/farside.py:LAUNCH_EXISTS_ARGS
+fleetworker/farside.py:LAUNCH_FETCH_ARGS fleetworker/farside.py:LAUNCH_ARGS fleetworker/farside.py:LAUNCH_DROP_ARGS
+fleetworker/farside.py:ATTACH_ARGS fleetworker/farside.py:CLOSE_ARGS
 fleetworker/farside.py:LAUNCH_EXISTS fleetworker/farside.py:LAUNCH_FETCH fleetworker/farside.py:LAUNCH_WORKTREE
 fleetworker/farside.py:LAUNCH_DROP_BRIEF fleetworker/farside.py:LAUNCH_PREPARE fleetworker/farside.py:LAUNCH_START
 fleetworker/farside.py:LAUNCH fleetworker/farside.py:LAUNCH_NOT_STARTED fleetworker/farside.py:_REFUSE_EXIT
@@ -1218,6 +1227,7 @@ fleetworker/farside.py:CLOSE
     issue-wave/scripts/test-fleet-worker.sh preflight "the real checkout" "base gate" "coordinator lease" halt "launch /" "failure verdicts" unstick "codex workers" "gemini workers" usage
     issue-wave/scripts/test-cache-misses.py
     lib/ludics/tests/test_bash_fragments.py
+    lib/ludics/tests/test_fleetworker_farargs.py
 
 fleetworker/farside.py:ghprobe
 fleetworker/farside.py:_proven_refusals
@@ -1234,15 +1244,17 @@ fleetworker/farside.py:_CLAUDE_STREAM_READERS
     issue-wave/scripts/test-cache-misses.py
     lib/ludics/tests/test_bash_fragments.py
 
-fleetworker/farside.py:STATUS
+fleetworker/farside.py:STATUS fleetworker/farside.py:STATUS_ARGS
     issue-wave/scripts/test-fleet-worker.sh "launch /" "failure verdicts" unstick "codex workers" "gemini workers" usage
     issue-wave/scripts/test-cache-misses.py
     lib/ludics/tests/test_bash_fragments.py
+    lib/ludics/tests/test_fleetworker_farargs.py
 
 fleetworker/farside.py:STATUS_TREE fleetworker/farside.py:STATUS_SLOTS
     issue-wave/scripts/test-fleet-worker.sh "failure verdicts" "execution slot"
     issue-wave/scripts/test-cache-misses.py
     lib/ludics/tests/test_fleetworker_stalltree.py
+    lib/ludics/tests/test_fleetworker_farargs.py
 
 fleetworker/farside.py:HOLDERS_READ
     issue-wave/scripts/test-fleet-worker.sh "failure verdicts" "execution slot" unstick "gemini workers"
@@ -1252,18 +1264,21 @@ fleetworker/farside.py:HOLDERS_READ
     lib/ludics/tests/test_fleetworker_workers.py
 
 fleetworker/farside.py:LOG fleetworker/farside.py:LOG_LAST_RESULT fleetworker/farside.py:LOG_SINCE_MESSAGE
+fleetworker/farside.py:LOG_ARGS fleetworker/farside.py:LOG_TURNS_ARGS
     issue-wave/scripts/test-fleet-worker.sh "launch /" "codex workers" "gemini workers" "log --last-result"
     issue-wave/scripts/test-cache-misses.py
     lib/ludics/tests/test_bash_fragments.py
     lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_farargs.py
 
 fleetworker/farside.py:UNSTICK fleetworker/farside.py:RECORD_TARGET fleetworker/farside.py:TARGET_READER
-fleetworker/farside.py:OWN_HOLDS fleetworker/farside.py:TURN_LOCK
+fleetworker/farside.py:OWN_HOLDS fleetworker/farside.py:TURN_LOCK fleetworker/farside.py:UNSTICK_ARGS fleetworker/farside.py:RECORD_ARGS
     issue-wave/scripts/test-fleet-worker.sh unstick "failure verdicts" "codex workers" "gemini workers" usage
     issue-wave/scripts/test-cache-misses.py
     lib/ludics/tests/test_bash_fragments.py
     lib/ludics/tests/test_fleetworker_workers.py
     lib/ludics/tests/test_unstick_turnlock.py
+    lib/ludics/tests/test_fleetworker_farargs.py
 
 fleetworker/farside.py:LS
     issue-wave/scripts/test-fleet-worker.sh "launch /" "failure verdicts"
@@ -1622,6 +1637,7 @@ fleetworker/leg.py
     lib/ludics/tests/test_fleetworker_tiprun.py
     lib/ludics/tests/test_fleetworker_wave_queue.py
     lib/ludics/tests/test_prreview_runevidence.py
+    lib/ludics/tests/test_fleetworker_farargs.py
 
 fleetworker/slot.py
     issue-wave/scripts/test-fleet-worker.sh "execution slot" "execution leg" tip-run preflight board "prs (" "launch /" "gemini workers" "execution assign" "the real checkout" "execution conclude --from-bg-run" "execution run and conclude --from-run" "execution conclude --standing-handback"
@@ -1719,6 +1735,7 @@ fleetworker/tiprun.py
     lib/ludics/tests/test_fleetworker_loopstatement.py
     lib/ludics/tests/test_fleetworker_wave_loop.py
     lib/ludics/tests/test_fleetworker_workers.py
+    lib/ludics/tests/test_fleetworker_farargs.py
 
 fleetworker/loopcredit.py
     issue-wave/scripts/test-fleet-worker.sh "launch /" tip-run

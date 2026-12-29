@@ -618,6 +618,7 @@ from typing import IO, Any, Literal, NoReturn, assert_never, cast
 from ludics import cli, grammar, proc
 from ludics.fleetworker import execution, graces, revision, runfacts, slot
 from ludics.fleetworker.config import SHORT_BOUND, Config, fetch_timeout_s
+from ludics.fleetworker.farargs import NAMED_ARGS, NamedArgs
 from ludics.fleetworker.farside import clear_git_repo_vars
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.preflight import knob
@@ -1522,12 +1523,11 @@ sys.exit(0 if word == "go" else 3)
 # run's `observed_sha=` line, said only once the gate let the run go) on stderr, and the command
 # after its `--`, exec'd (so the slot or hold still holds it, and the worktree's lock with it). Files
 # beside the leg's scratch files, so the slot's "held for" line names them rather than quoting them
-# (a quoted `observed_sha=` there would be read as the leg's own). Args: scripts/py, the judge's file,
-# the judge's eight args, the lines' file (or empty), `--`, the command.
-GATE_SH = r"""py="$1" prog="$2"; shift 2
-( exec 9>&- 7<&- 6<&-; exec "$py" "$prog" "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" ) </dev/null || exit 3
-[ -z "$9" ] || cat "$9" >&2
-shift 10
+# (a quoted `observed_sha=` there would be read as the leg's own). Args (farargs.py): scripts/py, the judge's
+# file, the judge's eight args under the leg's own names for them, the lines' file (or empty), then the command.
+GATE_ARGS = NamedArgs("leg-gate", "py prog gated fw request want host rkind wgiven fetch_timeout observed", rest=True)
+GATE_SH = NAMED_ARGS + GATE_ARGS.take + r"""( exec 9>&- 7<&- 6<&-; exec "$py" "$prog" "$gated" "$fw" "$request" "$want" "$host" "$rkind" "$wgiven" "$fetch_timeout" ) </dev/null || exit 3
+[ -z "$observed" ] || cat "$observed" >&2
 exec "$@"
 """
 GATE = f"GATE_PY={shlex.quote(GATE_PY)}\nGATE_SH={shlex.quote(GATE_SH)}\n"
@@ -1561,26 +1561,30 @@ while True:
         break
 """
 
-# The far side, after the prelude. Args: checkout, worktree, remote, rev, want (the assigned commit or
-# empty), patch name (in $STATE/leg-control, or empty), request id, the fetch's bound in seconds
-# (FLEET_FETCH_TIMEOUT), the status token (see the header), the shipped --file's name (in
-# $STATE/leg-files, or empty), the --reads-no-config declaration (0|1), the free-space floor in GiB
-# (FLEET_LEG_MIN_FREE_GIB, 0 for none), the --base branch (or empty), THE WORKTREE WAIT's bound in
-# seconds (0: refuse a held worktree at once), THE GATE's inputs (the record's kind; its host's fleet
-# name; the --worktree as the caller gave it), the queue poll, retry eligibility, the wrapper's word count and words
-# (fleet-worker.sh's own verb and flags, ending before its `--`), each run's nested-slot flags'
-# count and words, then the runner's argv.
-LEG = execution.WHOLE_STATUS + NOT_HOME + PIN + SWEEP + WORKTREE_ADD + WORKTREE + FLOOR + BASE + GATE + f"short_bound={SHORT_BOUND} grace_default={graces.DEFAULT}\n" + r"""co=$(expand_tilde "$1") wt=$(expand_tilde "$2") remote="$3" rev="$4" want="$5" pname="$6" request="$7" fetch_timeout="$8" token="$9" fname="${10}" no_config="${11}" min_free="${12}" base="${13}" lock_wait="${14}" rkind="${15}" host="${16}" wgiven="${17}" poll="${18}" can_yield="${19}" nwrap="${20}"
+# The runs script's arguments: the leg's own values under its own names, but for its words' counted list
+# (``nnest`` nested-slot flags, then the runner's argv).
+RUNS_ARGS = NamedArgs("leg-runs", "py co wt patch results box fw head report fail owed request run_record receipt_link nnest", rest=True)
+# The far side, after the prelude. Args (farargs.py): checkout, worktree, remote, rev, want (the assigned commit or
+# empty), pname the patch's name (in $STATE/leg-control, or empty), request id, the fetch's bound in seconds
+# (FLEET_FETCH_TIMEOUT), the status token (see the header), fname the shipped --file's name (in
+# $STATE/leg-files, or empty), no_config the --reads-no-config declaration (0|1), the free-space floor in GiB
+# (FLEET_LEG_MIN_FREE_GIB, 0 for none), the --base branch (or empty), lock_wait THE WORKTREE WAIT's bound in
+# seconds (0: refuse a held worktree at once), THE GATE's inputs (rkind the record's kind; its host's fleet
+# name; wgiven the --worktree as the caller gave it), the queue poll, retry eligibility, and the counts of the two
+# lists that lead the other words: nwrap words of the wrapper (fleet-worker.sh's own verb and flags, ending before its
+# `--`), then nnest of each run's nested-slot flags, then the runner's argv.
+LEG_ARGS = NamedArgs("leg", "co wt remote rev want pname request fetch_timeout token fname no_config min_free base lock_wait"
+                            " rkind host wgiven poll can_yield nwrap nnest", rest=True)
+LEG = execution.WHOLE_STATUS + NOT_HOME + PIN + SWEEP + WORKTREE_ADD + WORKTREE + FLOOR + BASE + GATE + f"short_bound={SHORT_BOUND} grace_default={graces.DEFAULT}\n" + LEG_ARGS.take + r"""co=$(expand_tilde "$co") wt=$(expand_tilde "$wt")
 # THE STOP's pid line came first, in the stub (``ack_stub``): this body is sent only once it was read.
 # No trailing `/`: `[ -L "$wt/" ]` follows the link and reads the directory behind it.
 wt=${wt%"${wt##*[!/]}"}; wt=${wt:-/}
 # A nested leg must never tag a runner with its enclosing leg's identity.
 unset FLEET_LEG_RUN_RECORD FLEET_LEG_RECEIPT_LINK FLEET_LEG_RECEIPT_DIR
-shift 20
 fw="$SKILLS_REPO/issue-wave/scripts/fleet-worker.sh"
 wrap=("$fw")
 while [ "$nwrap" -gt 0 ]; do wrap+=("$1"); shift; nwrap=$((nwrap - 1)); done
-nnest="$1"; shift; nest=()
+nest=()
 while [ "$nnest" -gt 0 ]; do nest+=("$1"); shift; nnest=$((nnest - 1)); done
 patch=""; [ -z "$pname" ] || patch="$STATE/leg-control/$pname"
 lfile=""; [ -z "$fname" ] || lfile="$STATE/leg-files/$fname"
@@ -1829,7 +1833,8 @@ fi
 gated=$(mktemp "${TMPDIR:-/tmp}/fleet-leg-gate.XXXXXX") || refuse "cannot create a scratch file on $BOX"
 { printf '%s' "$GATE_PY" >"$gated.py" && printf '%s' "$GATE_SH" >"$gated.sh"; } ||
   refuse "cannot write a scratch file on $BOX"
-gate=(bash "$gated.sh" "$SKILLS_REPO/scripts/py" "$gated.py" "$gated" "$fw" "$request" "$want" "$host" "$rkind" "$wgiven" "$fetch_timeout")
+gate=(bash "$gated.sh" py="$SKILLS_REPO/scripts/py" prog="$gated.py" gated="$gated" fw="$fw" request="$request" want="$want"
+  host="$host" rkind="$rkind" wgiven="$wgiven" fetch_timeout="$fetch_timeout")
 entry=()
 if [ "${wrap[2]}" = slot ]; then
   entry=("$SKILLS_REPO/scripts/py" "$gated.py" "$gated" "$fw" "$request" "$want" "$host" "$rkind" "$wgiven" "$fetch_timeout" "$poll")
@@ -1869,7 +1874,7 @@ if [ -n "$pin_plan" ] && [ "${wrap[2]}" = slot ] && case " ${nest[*]} " in *" --
     cd "$wt" || refuse "cannot enter $wt for the slot plan"
     # No runner starts in this slot, so its batch line has no mark to find (batchlog.py, LEG_ENV and NO_MARKS).
     FLEET_SLOT_LEG="$request"$'\n'"$#"$'\n'/dev/null$'\n'"$wt" \
-      fleet_worker ${entry[@]+"${entry[@]}"} "${wrap[@]}" --cpu --short --deadline "$plan_bound" -- "${gate[@]}" "" -- "./$pin_plan" "$@" </dev/null >"$planned"; plrc=$?
+      fleet_worker ${entry[@]+"${entry[@]}"} "${wrap[@]}" --cpu --short --deadline "$plan_bound" -- "${gate[@]}" observed= -- "./$pin_plan" "$@" </dev/null >"$planned"; plrc=$?
     cd "$here" || cd / || refuse "cannot leave $wt after the slot plan"
     # Only the plan's gate's go lets the leg go on: a plan's slot that refused before its gate (a
     # window at its admission, say) or a gate that left no verdict refuses the leg, whatever the
@@ -1920,10 +1925,7 @@ fi
 # takes anything it left running in that group with it (group.py, ludics-lite#566), so a runner's
 # leftover background child cannot overlap the control run, nor outlive the leg.
 cat > "$results.sh" <<'FLEET_LEG_RUNS' || refuse "cannot write a scratch file on $BOX"
-py="$1" co="$2"; shift 2
-wt="$1" patch="$2" results="$3" box="$4" fw="$5" head="$6" report="$7" fail="$8" owed="$9"
-request="${10}" run_record="${11}" receipt_link="${12}" n="${13}"; shift 13
-nest=(); while [ "$n" -gt 0 ]; do nest+=("$1"); shift; n=$((n - 1)); done
+""" + NAMED_ARGS + RUNS_ARGS.take + r"""nest=(); while [ "$nnest" -gt 0 ]; do nest+=("$1"); shift; nnest=$((nnest - 1)); done
 cd "$wt" || exit 1
 # THE RUN REPORT (see the header): after a run that started, the project's report, in its own nested
 # slot (300 s), stdout and stderr together, its last 200 lines on stderr
@@ -2077,7 +2079,9 @@ trap 'stop_asked=1' TERM INT HUP
 # THE BATCH LOG (batchlog.py, LEG_ENV): whose slot this is, that its command ends in the runner's words,
 # and where the runner's start is marked: a leg refused at its gate leaves no line.
 FLEET_SLOT_LEG="$request"$'\n'"$#"$'\n'"$results"$'\n'"$wt" \
-  fleet_worker ${entry[@]+"${entry[@]}"} "${wrap[@]}" -- "${gate[@]}" "$gated.say" -- bash "$results.sh" "$SKILLS_REPO/scripts/py" "$co" "$wt" "$patch" "$results" "$BOX" "$fw" "$head" "$pin_report" "$pin_fail" "$pin_owed" "$request" "$run_record" "$receipt_link" "${#nest[@]}" "${nest[@]}" "$@" </dev/null; wrc=$?
+  fleet_worker ${entry[@]+"${entry[@]}"} "${wrap[@]}" -- "${gate[@]}" observed="$gated.say" -- bash "$results.sh" py="$SKILLS_REPO/scripts/py" co="$co" wt="$wt" patch="$patch" results="$results" \
+  box="$BOX" fw="$fw" head="$head" report="$pin_report" fail="$pin_fail" owed="$pin_owed" request="$request" run_record="$run_record" \
+  receipt_link="$receipt_link" nnest="${#nest[@]}" -- "${nest[@]}" "$@" </dev/null; wrc=$?
 trap '' PIPE
 [ -z "$stop_asked" ] || say "stopped (a signal from the leg's stop, or its group's): the wrapper exit $wrc"
 # THE GATE's verdict, when the gate ran and the wrapper was not stopped (a stop is said as it was).
@@ -2182,12 +2186,12 @@ finish 0
 # THE STOP's far side (see the header), after the prelude. Args: the far shell's pid, the leg's token,
 # the bound in seconds (THE GRACES' FAR_SHELL). It ignores SIGPIPE so that a connection cut under it does not end it before
 # its signals are sent.
-STOP = r"""pid="$1" token="$2" bound="$3"
-trap '' PIPE
+STOP_ARGS = NamedArgs("leg-stop", "pid token bound")
+STOP = STOP_ARGS.take + r"""trap '' PIPE
 say() { printf 'EXECUTION LEG STOP %s: %s\n' "$BOX" "$*" >&2; }
-# Still this leg: the pid's command line carries the token (bash -s -- ... <token> ...), which a
+# Still this leg: the pid's command line carries the token (bash -s -- ... token=<token> ...), which a
 # process the system gave the pid since does not.
-ours() { case " $(ps -ww -o args= -p "$pid" 2>/dev/null) " in *" $token "*) return 0 ;; esac; return 1; }
+ours() { case " $(ps -ww -o args= -p "$pid" 2>/dev/null) " in *" token=$token "*) return 0 ;; esac; return 1; }
 ours || { say "no leg with token $token runs as pid $pid: it has ended; nothing was signalled"; exit 0; }
 # THE ESCAPED (ludics-lite#816): every process under the wrapper, as `<pid> <pgid> <start time>`, the
 # start time as `ps -o lstart=` gives it in one locale and zone, blanks as `_`; zombies left out.
@@ -2770,14 +2774,16 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
     script = prelude(cfg, box) + report + settled + disk_claims(records, host, request) + LEG
     argv = far_argv(
         cfg, box,
-        [checkout, worktree, remote, rev, want, pname, request, fetch_timeout, token, fname, "1" if no_config else "0",
-         min_free_gib(cfg), base, lock_wait, kind, host, worktree,
-         str(slot.window_poll(cfg)), "1" if can_yield else "0", str(len(wrap)), *wrap,
-         str(len(nest)), *nest, *runner],
+        [*LEG_ARGS.words(
+            co=checkout, wt=worktree, remote=remote, rev=rev, want=want, pname=pname, request=request,
+            fetch_timeout=fetch_timeout, token=token, fname=fname, no_config="1" if no_config else "0",
+            min_free=min_free_gib(cfg), base=base, lock_wait=lock_wait, rkind=kind, host=host, wgiven=worktree,
+            poll=str(slot.window_poll(cfg)), can_yield="1" if can_yield else "0", nwrap=str(len(wrap)), nnest=str(len(nest))),
+         *wrap, *nest, *runner],
     )
 
     def stop(far_pid: str) -> tuple[list[str], str]:
-        return far_argv(cfg, box, [far_pid, token, str(graces.seconds(graces.FAR_SHELL, cfg.env))]), prelude(cfg, box) + STOP
+        return far_argv(cfg, box, STOP_ARGS.words(pid=far_pid, token=token, bound=str(graces.seconds(graces.FAR_SHELL, cfg.env)))), prelude(cfg, box) + STOP
 
     def ended() -> None:
         try:

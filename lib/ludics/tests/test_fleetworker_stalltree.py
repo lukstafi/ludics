@@ -18,6 +18,7 @@ from ludics.fleetworker import farside, stalltree, wavedrive, workers
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import Done
 from ludics.tests.fake import git_warning_once
+from ludics.tests.farwords import sent, words
 
 
 class CpuTime(unittest.TestCase):
@@ -198,7 +199,7 @@ class StatusFlags(unittest.TestCase):
             bash = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash") or "bash"  # 3.2 on macOS
 
             def line() -> str:
-                said = subprocess.run([bash, "-s", "--", "w"], input=head + farside.STATUS, check=True,
+                said = subprocess.run([bash, "-s", "--", *words(farside.STATUS_ARGS, name="w")], input=head + farside.STATUS, check=True,
                                       capture_output=True, text=True).stdout.rstrip("\n")
                 return re.sub("[0-9]+(s quiet| seconds? ago)", "-", said)  # the two that move by themselves
 
@@ -223,7 +224,7 @@ class StatusFlags(unittest.TestCase):
                 self.assertEqual(workers.cmd_status(cfg, ["far", "w1-42", *flags]), 0)
                 script = run.call_args.args[2]
                 self.assertTrue(script.endswith(extra + farside.STATUS), flags)
-                self.assertEqual(run.call_args.args[3], ["w1-42"])
+                self.assertEqual(sent(run.call_args.args[3])[0]["name"], "w1-42")
         for bad in (["--tree", "--tree"], ["--json"], ["tree"]):
             with self.subTest(bad=bad), mock.patch.object(workers, "run_on") as run, self.assertRaises(cli.Exit):
                 workers.cmd_status(cfg, ["far", "w1-42", *bad])
