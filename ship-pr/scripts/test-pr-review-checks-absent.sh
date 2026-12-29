@@ -119,32 +119,12 @@ FILES_JSON=""
 # (ludics-lite#523): served by every PR read after the advance (the stubbed warn_base_drift, which
 # cmd_merge runs right after the gate, makes it). ADVANCE_ADDS_WORKFLOW nonempty = the advance adds
 # a workflow, docs-check.yml, whose `paths:` cover this head's docs-only diff; the head lacks it.
-# ADDED_YAML is that file's text; WORKFLOW_YAML_ADVANCED nonempty = the advance changes ci.yml to it.
 BASE_ADVANCED=""
 ADVANCE_ADDS_WORKFLOW=""
-ADDED_YAML=""
-WORKFLOW_YAML_ADVANCED=""
-HEAD_WORKFLOWS=""                      # 404 = the head holds no .github/workflows directory
-MERGE_BUILD_BODY=""                    # nonempty = the repository's merge-build config
 DOCS_PATHS_YAML='name: docs-check
 on:
   pull_request:
     paths: ["docs/**"]
-jobs:
-  lint:
-    runs-on: ubuntu-latest
-'
-# The same workflow beside this docs-only head without covering it: its `paths:` miss the head, and its
-# other events run from their own commit's copy, never the base's.
-UNCOVERING_YAML='name: docs-check
-on:
-  push:
-    branches: [main]
-  schedule:
-    - cron: "0 3 * * 1"
-  workflow_dispatch:
-  pull_request:
-    paths: ["src/**"]
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -306,10 +286,6 @@ reset_fixture() {
   FILES_JSON='[{"filename":"docs/notes.md"}]'
   BASE_ADVANCED=""
   ADVANCE_ADDS_WORKFLOW=""
-  ADDED_YAML="$DOCS_PATHS_YAML"
-  WORKFLOW_YAML_ADVANCED=""
-  HEAD_WORKFLOWS=""
-  MERGE_BUILD_BODY=""
   rm -f "$TEST_ROOT/base-advanced" "$TEST_ROOT/merged"
   : >"$MERGE_LOG"
   rm -f "$TEST_ROOT/pulls.calls" "$TEST_ROOT/CHECK_RUNS_SEQ.calls" "$TEST_ROOT/RUNS_SEQ.calls" "$TEST_ROOT/HEAD_SEQ.calls"
@@ -426,7 +402,7 @@ gh() {
   # --- the recognition's feeds ---------------------------------------------------------------
   "repos/$REPO/actions/workflows?per_page=100")
     response=$(jq -c --arg t "$WORKFLOW_TOTAL" --arg added "$(advanced_adds && echo 1)" \
-      '(if $added == "" then . else .workflows += [{id:2,name:"docs-check",state:"active",path:".github/workflows/docs-check.yml"}] end)
+      '(if $added == "" then . else .workflows += [{id:2,name:"docs-check",state:"active"}] end)
        | . + {total_count: (if $t == "" then (.workflows | length) else ($t | tonumber) end)}' \
       <<<"$WORKFLOWS_JSON")
     ;;
@@ -450,11 +426,7 @@ gh() {
         | {type:"file", path:.}]')
     ;;
   "repos/$REPO/contents/.github/workflows/docs-check.yml?ref=${BASE_ADVANCED:-unset}")
-    response="$ADDED_YAML"
-    ;;
-  "repos/$REPO/contents/.github/workflows/added-on-main.yml?ref=$BASE_SHA") response="$ADDED_YAML" ;;
-  "repos/$REPO/contents/.github/workflows/ci.yml?ref=${BASE_ADVANCED:-unset}")
-    response="${WORKFLOW_YAML_ADVANCED:-$WORKFLOW_YAML}"
+    response="$DOCS_PATHS_YAML"
     ;;
   "repos/$REPO/contents/.github/workflows/docs-check.yml?ref=$HEAD_SHA")
     echo "gh: Not Found (HTTP 404)" >&2
@@ -466,10 +438,6 @@ gh() {
       '[$f[] | {type:"file", path:.}] + [$d[] | {type:"dir", path:.}]')
     ;;
   "repos/$REPO/contents/.github/workflows?ref="*)
-    if [ "$HEAD_WORKFLOWS" = 404 ]; then
-      echo "gh: Not Found (HTTP 404)" >&2
-      return 1
-    fi
     response=$(jq -cn --argjson f "$WORKFLOW_DIR_HEAD" --argjson d "$WORKFLOW_DIR_OTHER" \
       '[$f[] | {type:"file", path:.}] + [$d[] | {type:"dir", path:.}]')
     ;;
@@ -489,15 +457,10 @@ gh() {
   # No merge-build config (#611), exact for the same reason: a merge --wait run outside a clone
   # of $REPO reads it before the wait (#944), and a workflow file read as one would refuse it.
   "repos/$REPO/contents/.github/ship-pr-merge-build")
-    if [ -n "$MERGE_BUILD_BODY" ]; then
-      gh_fixture_answer "$MERGE_BUILD_BODY"
-      return 0
-    fi
     echo "gh: Not Found (HTTP 404)" >&2
     return 1
     ;;
   "repos/$REPO/contents/.github") response=$(advisory_listing "$ADVISORY_DIR") || return 1 ;;
-  "repos/$REPO/contents/.github?ref=$HEAD_SHA") response=$(advisory_listing '["dependabot.yml"]') ;;
   "repos/$REPO/contents") response=$(advisory_listing "$ADVISORY_ROOT") || return 1 ;;
   "repos/$REPO/contents/"*"?ref=$BASE_SHA")
     response="${WORKFLOW_YAML_BASE:-$WORKFLOW_YAML}"
@@ -1249,7 +1212,8 @@ test_a_sample_without_checks_keeps_the_head_waiting() {
 # A `pull_request` run uses the workflow from the MERGE context, base merged with head, so a
 # base-side edit that removed a paths-ignore takes effect while the head's own copy still carries
 # it — and that edit is outside the walked range, so the workflow-file guard never sees it. The
-# head changed no workflow file in that range, so the merge's copy is the base's, and it is read.
+# two copies must be identical; when both sides of a merge hold the same content, that content is
+# what the merge produces.
 test_a_base_side_workflow_edit_keeps_the_head_waiting() {
   reset_fixture
   PUSH_AGE=5
@@ -1293,223 +1257,37 @@ test_merge_regates_an_absent_verdict_when_the_base_moved() {
     "the move is named"
   assert_contains "$MERGE_OUTPUT" "creation grace" "the second read, on the new base, waits"
   assert_eq "$MERGE_CALLS" "" "no merge call is made"
-  assert_gained docs-check.yml "the refusal"
-  # The issue's fixture (ludics#552): the re-run with --wait, no new run, once the grace is over. The
-  # same remedy; it used to say an outage, and before ludics#1658 to merge. (The fixture's push does
-  # not age, so the grace a wait sits out first is test_prreview_gate.py's.)
+  assert_says_how_to_get_a_run "the refusal"
+  assert_not_contains "$(tail -n 1 <<<"$MERGE_OUTPUT")" "--wait" "and advises no wait for a run GitHub will not start"
+  # The re-run with --wait, and still no run once the grace is over (ludics#552).
   PUSH_AGE=3600
   run_merge --wait=30
-  assert_eq "$MERGE_RC" 4 "the --wait re-run does not merge past the grace ($MERGE_OUTPUT)"
-  assert_not_contains "$MERGE_OUTPUT" "Actions outage" "no outage is guessed at"
-  assert_gained docs-check.yml "the re-run's refusal"
-}
-
-# assert_gained <workflow> <label>: merge refused over a workflow the base gained. Its last line, the
-# refusal, names the file and what gets a run, and sends nobody to wait or to dispatch.
-assert_gained() {
-  local last
-  last=$(grep -v '^checks: ' <<<"$MERGE_OUTPUT" | tail -n 1)
-  assert_contains "$last" "the base has added or changed .github/workflows/$1 since" "$2 names the workflow"
-  assert_contains "$last" "merge the base in and push, or close and reopen the PR" "$2 says how to get a run"
-  assert_not_contains "$last" "--wait" "$2 does not advise a wait"
-  assert_not_contains "$last" "dispatch" "$2 does not advise a dispatch"
-  assert_eq "$MERGE_CALLS" "" "$2: no merge call is made"
-}
-
-# The remedy as written, both halves: the reopened PR's run on the same head, then the run of a head
-# that merged the base in. Either is a green the gate reads, and the merge goes through on it.
-test_the_gained_workflow_s_remedy_merges() {
-  local how
-  for how in reopen merge-in; do
-    reset_fixture
-    WORKFLOW_YAML="$DOCS_IGNORED_YAML"
-    BASE_ADVANCED=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
-    ADVANCE_ADDS_WORKFLOW=1
-    run_merge
-    assert_eq "$MERGE_RC" 4 "$how: refused first ($MERGE_OUTPUT)"
-    assert_gained docs-check.yml "$how"
-    if [ "$how" = merge-in ]; then
-      local HEAD_SHA=feedfacefeedfacefeedfacefeedfacefeedface
-      HEAD_SEQ=("$HEAD_SHA")
-    fi
-    PUSH_AGE=5
-    RUNS_SEQ=("$(runs_json '[{"name":"docs-check","status":"completed","conclusion":"success","event":"pull_request"}]')")
-    CHECK_RUNS_SEQ=("$(check_runs_json '[{"name":"lint","status":"completed","conclusion":"success","app":{"slug":"github-actions"}}]')")
-    run_merge
-    assert_eq "$MERGE_RC" 0 "$how: the run it got merges ($MERGE_OUTPUT)"
-    assert_contains "$MERGE_CALLS" "--match-head-commit $HEAD_SHA" "$how: at that head"
-  done
-}
-
-# A base that CHANGED a workflow the head also holds: judged on the base's copy, the merge commit's.
-test_merge_judges_a_workflow_the_moved_base_changed() {
-  local flag
-  for flag in "" --wait=30; do
-    reset_fixture
-    WORKFLOW_YAML="$DOCS_IGNORED_YAML"
-    BASE_ADVANCED=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
-    WORKFLOW_YAML_ADVANCED="$UNFILTERED_YAML"
-    run_merge
-    # The re-run's own first read is of the advanced base, as the file in $TEST_ROOT stands.
-    [ -z "$flag" ] || run_merge "$flag"
-    assert_eq "$MERGE_RC" 4 "a changed workflow that covers the head now is refused ($MERGE_OUTPUT)"
-    assert_gained ci.yml "changed${flag:+, $flag}"
-    # A trigger that need not accept what the remedy does is not promised a run.
-    WORKFLOW_YAML_ADVANCED="${UNFILTERED_YAML/  pull_request:/  pull_request:
-    types: [opened]}"
-    : >"$MERGE_LOG"
-    run_merge ${flag:+"$flag"}
-    assert_eq "$MERGE_RC" 4 "a changed workflow with a types filter is refused ($MERGE_OUTPUT)"
-    assert_gained ci.yml "types${flag:+, $flag}"
-    assert_contains "$MERGE_OUTPUT" "Not certain for .github/workflows/ci.yml" "the remedy is qualified"
-    # What this gate cannot read may cover the head.
-    WORKFLOW_YAML_ADVANCED="${DOCS_IGNORED_YAML/\"**.md\"/*md}"
-    : >"$MERGE_LOG"
-    run_merge ${flag:+"$flag"}
-    assert_eq "$MERGE_RC" 4 "a changed filter that does not read is refused ($MERGE_OUTPUT)"
-    assert_gained ci.yml "unread${flag:+, $flag}"
-    # The change leaves the head uncovered: the absence stands.
-    WORKFLOW_YAML_ADVANCED="${DOCS_IGNORED_YAML/name: ci/name: ci, renamed}"
-    run_merge ${flag:+"$flag"}
-    assert_eq "$MERGE_RC" 0 "a changed workflow that still leaves the head out merges ($MERGE_OUTPUT)"
-    assert_contains "$MERGE_OUTPUT" ": ABSENT" "on the absence"
-  done
-}
-
-# A head whose only runs left no build check is ABSENT too, on the clock alone. A run of another workflow
-# is no evidence for the one the base gained, judged or advisory, in the re-gate and in a --wait re-run,
-# past the grace and inside it; a run of the gained workflow itself is.
-test_a_run_of_another_workflow_does_not_answer_for_a_gained_one() {
-  local name age
-  for name in ci claude; do
-    for age in 5 3600; do
-      reset_fixture
-      WORKFLOW_YAML="$DOCS_IGNORED_YAML"
-      retune BUILD_ADVISORY='^claude$'
-      RUNS_SEQ=("$(runs_json '[{"name":"'"$name"'","status":"completed","conclusion":"success","event":"pull_request"}]')")
-      CHECK_RUNS_SEQ=("$(check_runs_json '[{"name":"claude","status":"completed","conclusion":"success","app":{"slug":"github-actions"}}]')")
-      BASE_ADVANCED=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
-      ADVANCE_ADDS_WORKFLOW=1
-      WORKFLOW_PATH_2=.github/workflows/docs-check.yml
-      if [ "$age" = 5 ] && [ "$name" = ci ]; then
-        # Only the clock calls this head ABSENT, so inside the grace nothing has merged it yet.
-        PUSH_AGE=5
-        run_merge
-        assert_eq "$MERGE_RC" 4 "$name, inside the grace ($MERGE_OUTPUT)"
-        continue
-      fi
-      PUSH_AGE=$age
-      run_merge
-      assert_eq "$MERGE_RC" 4 "$name, age $age: the re-gate refuses ($MERGE_OUTPUT)"
-      assert_contains "$MERGE_OUTPUT" ": ABSENT" "$name, age $age: after an absence on the old base"
-      assert_gained docs-check.yml "$name, age $age"
-      PUSH_AGE=3600
-      run_merge --wait=30
-      assert_eq "$MERGE_RC" 4 "$name: so does the --wait re-run ($MERGE_OUTPUT)"
-      assert_gained docs-check.yml "$name, --wait"
-    done
-  done
+  assert_eq "$MERGE_RC" 4 "the --wait re-run does not merge either ($MERGE_OUTPUT)"
+  assert_contains "$(tail -n 1 <<<"$MERGE_OUTPUT")" "for a run or check named above, or for a fresh push's run" \
+    "a wait is advised only for what can come"
+  assert_eq "$MERGE_CALLS" "" "still no merge call"
+  assert_says_how_to_get_a_run "the re-run's refusal"
+  # A re-gate with a verdict of its own needs no run.
   reset_fixture
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
-  WORKFLOW_YAML_ADVANCED="$UNFILTERED_YAML"
   BASE_ADVANCED=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
-  RUNS_SEQ=("$(runs_json '[{"name":"ci","status":"completed","conclusion":"success","event":"pull_request"}]')")
+  RUNS_SEQ=("$(runs_json '[]')" "$(runs_json '[{"name":"ci","status":"completed","conclusion":"failure","event":"pull_request"}]')")
   run_merge
-  assert_eq "$MERGE_RC" 0 "a changed workflow that ran on the head is evidence ($MERGE_OUTPUT)"
+  assert_eq "$MERGE_RC" 1 "a red on the new base is refused as one ($MERGE_OUTPUT)"
+  assert_contains "$(tail -n 1 <<<"$MERGE_OUTPUT")" "(above). Re-run merge." "with no word on getting a run"
 }
 
-# A merge that rests on other evidence too, a merge build or --evidence-base, keeps every verdict it had:
-# a gain that leaves the head out clears nothing, and one that covers a head whose runs left no check
-# refuses nothing. What is refused anyway still says what gets a run.
-test_a_merge_with_other_evidence_keeps_its_verdicts() {
-  local with flag
-  for with in build evidence-base; do
-    reset_fixture
-    flag=""
-    if [ "$with" = build ]; then
-      MERGE_BUILD_BODY=$'command true\ninput *\ntimeout 120'
-    else
-      flag=--evidence-base=7171717171717171717171717171717171717171
-    fi
-    WORKFLOW_YAML="$DOCS_IGNORED_YAML"
-    BASE_ADVANCED=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
-    ADVANCE_ADDS_WORKFLOW=1
-    WORKFLOW_PATH_2=.github/workflows/docs-check.yml
-    : >"$TEST_ROOT/base-advanced"
-    ADDED_YAML="$UNCOVERING_YAML"
-    run_merge ${flag:+"$flag"}
-    assert_eq "$MERGE_RC" 4 "$with: a gain that leaves the head out clears nothing ($MERGE_OUTPUT)"
-    assert_not_contains "$MERGE_OUTPUT" ": ABSENT" "$with: as before"
-    ADDED_YAML="$DOCS_PATHS_YAML"
-    run_merge ${flag:+"$flag"}
-    assert_eq "$MERGE_RC" 4 "$with: a covering gain is refused, as before ($MERGE_OUTPUT)"
-    assert_gained docs-check.yml "$with"
-    RUNS_SEQ=("$(runs_json '[{"name":"ci","status":"completed","conclusion":"success","event":"pull_request"}]')")
-    run_merge ${flag:+"$flag"}
-    assert_contains "$MERGE_OUTPUT" ": ABSENT" "$with: a head whose runs left no check is ABSENT, as before ($MERGE_OUTPUT)"
-    assert_not_contains "$MERGE_OUTPUT" "the base has added or changed" "$with: and no gain refuses it"
-  done
-}
-
-# The base ADDED a workflow that does not cover the head: merged once the grace is over, at once or by a
-# re-run with --wait. Inside the grace the refusal says to wait it out, which is what then merges.
-test_merge_lands_an_absent_verdict_over_an_added_workflow_that_leaves_it_out() {
-  local flag
-  for flag in "" --wait=30; do
-    reset_fixture
-    WORKFLOW_YAML="$DOCS_IGNORED_YAML"
-    BASE_ADVANCED=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
-    ADVANCE_ADDS_WORKFLOW=1
-    WORKFLOW_PATH_2=.github/workflows/docs-check.yml
-    ADDED_YAML="$UNCOVERING_YAML"
-    if [ -n "$flag" ]; then
-      PUSH_AGE=5
-      run_merge
-      assert_eq "$MERGE_RC" 4 "inside the grace the moved base settles nothing ($MERGE_OUTPUT)"
-      assert_contains "$MERGE_OUTPUT" "with --wait where the line above waits for" "and a wait is what it takes"
-      assert_not_contains "$MERGE_OUTPUT" "the base has added or changed" "no gain is claimed"
-      PUSH_AGE=3600
-    fi
-    run_merge ${flag:+"$flag"}
-    assert_eq "$MERGE_RC" 0 "$flag: an added workflow that leaves the head out holds nothing ($MERGE_OUTPUT)"
-    assert_contains "$MERGE_OUTPUT" "docs-check.yml (on the base alone)" "$flag: and is named as read"
-    assert_contains "$MERGE_CALLS" "--match-head-commit $HEAD_SHA" "$flag: bound to the gated head"
-  done
-}
-
-# A repository's FIRST workflow, added by the move: the recognition stops at the provider sample (no
-# merged pull request shows a check), so the gains answer alone, whether the head lacks the workflows
-# directory or holds one without a workflow file (a .gitkeep, which the listing leaves out).
-test_merge_judges_a_first_workflow_the_moved_base_added() {
-  local shape flag
-  for shape in missing empty; do
-    for flag in "" --wait=30; do
-      reset_fixture
-      no_workflow
-      [ "$shape" = empty ] || HEAD_WORKFLOWS=404
-      WORKFLOW_PATH_2=.github/workflows/docs-check.yml
-      BASE_ADVANCED=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
-      ADVANCE_ADDS_WORKFLOW=1
-      [ -z "$flag" ] || : >"$TEST_ROOT/base-advanced"
-      run_merge ${flag:+"$flag"}
-      assert_eq "$MERGE_RC" 4 "$shape $flag: one that covers the head is refused ($MERGE_OUTPUT)"
-      assert_gained docs-check.yml "$shape $flag"
-      ADDED_YAML="$UNCOVERING_YAML"
-      run_merge ${flag:+"$flag"}
-      assert_eq "$MERGE_RC" 0 "$shape $flag: one that leaves it out holds nothing ($MERGE_OUTPUT)"
-      assert_contains "$MERGE_OUTPUT" "the head holds no workflow, and no workflow of the base's can run for it" "$shape $flag"
-    done
-  done
-  # A workflow the repository lists with no file at either end may run on any head.
-  reset_fixture
-  no_workflow
-  WORKFLOWS_JSON='{"workflows":[{"id":3,"name":"CodeQL","state":"active","path":"dynamic/github-code-scanning/codeql"}]}'
-  BASE_ADVANCED=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
-  ADVANCE_ADDS_WORKFLOW=1
-  ADDED_YAML="$UNCOVERING_YAML"
-  : >"$TEST_ROOT/base-advanced"
-  run_merge
-  assert_eq "$MERGE_RC" 4 "a listed workflow with no file is no proof of absence ($MERGE_OUTPUT)"
+# assert_says_how_to_get_a_run <label>: merge's last line names both ways to a run and the fallback where
+# neither gets one. A dispatch is no way: it runs the head's workflow files, which lack the base's.
+assert_says_how_to_get_a_run() {
+  local last
+  last=$(tail -n 1 <<<"$MERGE_OUTPUT")
+  assert_contains "$last" "GitHub starts no run when only the base moves" "$1 says why no run comes"
+  assert_contains "$last" "merge the base in and push, or close and reopen the PR" "$1 says how to get one"
+  assert_contains "$last" "If neither gets a run, verify the head locally" "$1 promises none"
+  assert_contains "$last" "--allow-no-verdict" "$1 names the fallback"
+  assert_not_contains "$last" "dispatch" "$1 does not advise a dispatch"
 }
 
 # A base that moved without touching what the recognition reads is gated again and merged: the
@@ -1524,12 +1302,6 @@ test_merge_lands_an_absent_verdict_the_moved_base_still_settles() {
   assert_contains "$MERGE_OUTPUT" "gating the head again against the new base" "the base was re-gated"
   assert_eq "$(grep -c ': ABSENT' <<<"$MERGE_OUTPUT")" 2 "two reads, each settling the absence"
   assert_contains "$MERGE_CALLS" "--match-head-commit $HEAD_SHA" "one merge, bound to the gated head"
-  # So does a --wait re-run, whose first read is of the moved base (ludics#552).
-  rm -f "$TEST_ROOT/merged"
-  : >"$MERGE_LOG"
-  run_merge --wait=30
-  assert_eq "$MERGE_RC" 0 "a --wait re-run after the move merges too ($MERGE_OUTPUT)"
-  assert_contains "$MERGE_CALLS" "--match-head-commit $HEAD_SHA" "bound to the same head"
   # And an unmoved base costs the one read and nothing more.
   reset_fixture
   PUSH_AGE=5
@@ -1627,24 +1399,15 @@ test_a_capped_workflow_directory_keeps_the_head_waiting() {
 # The repository's workflow list is built from the default branch plus whatever has run, so it is
 # not an inventory of the files the merge context will hold. A workflow only the BASE carries —
 # added there after the branch forked — is absent from the head and from the list, and the
-# `.github/workflows/` guard over the range cannot see it either, since that range is head-side. So
-# the base's own copy is read, and only one that cannot run on this head settles it (ludics#552).
+# `.github/workflows/` guard over the range cannot see it either, since that range is head-side.
 test_a_workflow_only_on_the_base_keeps_the_head_waiting() {
   reset_fixture
   PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   WORKFLOW_DIR_BASE='[".github/workflows/ci.yml", ".github/workflows/added-on-main.yml"]'
   run_gate
-  assert_eq "$GATE_RC" 4 "a workflow the list does not carry covers the head"
+  assert_eq "$GATE_RC" 4 "a workflow the list does not carry was never examined"
   assert_contains "$GATE_OUTPUT" "creation grace" "the grace answers instead"
-  ADDED_YAML="$UNCOVERING_YAML"
-  run_gate
-  assert_eq "$GATE_RC" 4 "a copy that leaves the head out may be newer than the push: the grace answers"
-  assert_contains "$GATE_OUTPUT" "creation grace" "until it is over"
-  PUSH_AGE=3600
-  run_gate
-  assert_eq "$GATE_RC" 0 "past it, one whose filter leaves the head's paths out settles ($GATE_OUTPUT)"
-  assert_contains "$GATE_OUTPUT" "added-on-main.yml (on the base alone)" "and is named as read"
 }
 
 # The same the other way: a file only the head carries. The range guard already refuses this when
@@ -3435,12 +3198,6 @@ tests=(
   test_a_selection_waits_on_an_advisory_check_it_names
   test_a_selection_with_a_doubled_backslash_reaches_grep_whole
   test_merge_regates_an_absent_verdict_when_the_base_moved
-  test_the_gained_workflow_s_remedy_merges
-  test_merge_judges_a_workflow_the_moved_base_changed
-  test_merge_lands_an_absent_verdict_over_an_added_workflow_that_leaves_it_out
-  test_merge_judges_a_first_workflow_the_moved_base_added
-  test_a_run_of_another_workflow_does_not_answer_for_a_gained_one
-  test_a_merge_with_other_evidence_keeps_its_verdicts
   test_merge_lands_an_absent_verdict_the_moved_base_still_settles
 )
 

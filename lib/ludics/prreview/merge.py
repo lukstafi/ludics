@@ -189,9 +189,9 @@ from ludics.prreview.drift import (
     Advance, AdvanceUnread, Drift, OffBase, base_advance, read_base_drift, say_advance,
 )
 from ludics.prreview.clock import Clock, clock_from_env
-from ludics.prreview.gate import Gate, GateConfig, RunKey, gained_remedy, load_gate_config
+from ludics.prreview.gate import Gate, GateConfig, RunKey, load_gate_config
 from ludics.prreview.mergebuild import (
-    CONFIG_FILE, BuildConfig, BuildVerdict, Ceiling, SlotOverride, builds_merges, clone_of, clone_preflight, merge_build,
+    CONFIG_FILE, BuildConfig, BuildVerdict, Ceiling, SlotOverride, clone_of, clone_preflight, merge_build,
     owed_evidence, post_merge, read_config, read_turns, refresh_build,
     retained_build_logs, slot_override,
 )
@@ -228,6 +228,14 @@ _SPACE = " \t\n\r\f\v"
 _REASON = re.compile(f"[^{_SPACE}]+[{_SPACE}]+[^{_SPACE}]+")
 _MAX_BUILD_REFRESHES = 2
 _TURN_WAIT = 7200  # the least a merge waits for its turn: each one ahead may hold it for a build
+# How a head that nothing builds gets a run (ludics#552), for a refusal with no verdict. It judges no workflow
+# of the base's and promises no run. No dispatch: GitHub reads the workflow files at the event's own ref
+# (https://docs.github.com/en/actions/concepts/workflows-and-actions/workflows), and the head's lacks the base's.
+GET_A_RUN = (
+    "GitHub starts no run when only the base moves: where no run or check is named above to wait for, merge the"
+    " base in and push, or close and reopen the PR, then re-run merge. If neither gets a run, verify the head"
+    " locally and have the maintainer merge it with --allow-no-verdict."
+)
 
 
 @dataclass
@@ -1137,10 +1145,7 @@ class Merge:
     def absent_base_holds(self, *, resend: bool) -> bool:
         """``absent_base_holds``: is the PR's base still the one the ABSENT verdict was read against?
         An outer attempt can gate a moved base again (no wait, no waiver) and answers False once
-        that passes on the SAME head. A gateway resend needs a fresh invocation if the base moved.
-
-        A moved base starts no run for the head (ludics#552), so a refusal over a workflow the move
-        brought (``Gate.named_gains``) says how to get one, and never to wait."""
+        that passes on the SAME head. A gateway resend needs a fresh invocation if the base moved."""
         repo, pr = self.repo, self.num
         gated = self.gate.check_sha
         was = self.gate.gate_base
@@ -1166,14 +1171,11 @@ class Merge:
         )
         rc = self.gate.check(pr, 0)
         if rc != 0:
-            gained = self.gate.named_gains() if rc == 4 and self.gate.verdict == "unjudged" else None
-            said = f"NOT merged: {repo}#{pr}'s base moved since its ABSENT verdict was read, and"
-            if gained is not None:
-                fail(rc, f"{said} {gained_remedy(gained)}. Then re-run merge.")
             fail(
                 rc,
-                f"{said} the gate read against the new base is {self.gate.verdict} (above). Re-run merge,",
-                "with --wait where the line above waits for a run, a check or the creation grace.",
+                f"NOT merged: {repo}#{pr}'s base moved since its ABSENT verdict",
+                f"was read, and the gate read against the new base is {self.gate.verdict} (above).",
+                GET_A_RUN if rc == 4 else "Re-run merge.",
             )
         if self.gate.check_sha != gated:
             fail(
@@ -1222,8 +1224,6 @@ class Merge:
         gate.recover = self.recovery if opts.wait_for > 0 else None
         # --rerun-failed-once (#1065): the wait settles a red before the recovery may rerun it.
         gate.settle = gate.recover_red = opts.rerun_failed_once
-        gate.judge_gains = lambda: not opts.evidence_base and not builds_merges(
-            self.session, repo, self.config.limits.contents_dir_cap)
         rc = gate.check(pr, opts.wait_for, waive=bool(opts.override))
         gate.recover = None
         gate.settle = gate.recover_red = False
@@ -1314,8 +1314,6 @@ class Merge:
                             "passed either (see above).",
                         ),
                     ))
-                elif gate.gained is not None:
-                    fail(4, f"REFUSING to merge {repo}#{pr}: {gained_remedy(gate.gained)}. Then re-run merge.")
                 elif waived > 0:
                     fail(
                         4,
@@ -1330,7 +1328,8 @@ class Merge:
                         4,
                         f"REFUSING to merge {repo}#{pr}: no verdict after {opts.wait_for // 60} min —",
                         "re-run with --allow-no-verdict to merge unread, or wait (--wait holds up to",
-                        f"{self.config.checks_wait // 60} min, SHIP_PR_CHECKS_WAIT).",
+                        f"{self.config.checks_wait // 60} min, SHIP_PR_CHECKS_WAIT) for a run or check named above, or",
+                        f"for a fresh push's run. {GET_A_RUN}",
                     )
             case _:
                 pass

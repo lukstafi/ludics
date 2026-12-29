@@ -98,7 +98,6 @@ from ludics.prreview.budget import held_line
 from ludics.prreview.clock import clock_from_env, fmt_age
 from ludics.prreview.core import GhSession, die, fail, pr_arg
 from ludics.prreview.gate import Gate, load_gate_config, running_list
-from ludics.prreview.mergebuild import builds_merges
 from ludics.prreview.shtext import is_digits
 
 USAGE = "usage: checks <pr> [--wait[=seconds]] [--settle] [--check <ERE>]"
@@ -172,7 +171,6 @@ def run(session: GhSession, args: list[str]) -> int:
         session.budget.observe("build", wait_for, target.repo, target.num)
     gate = Gate(session, target.repo, config, clock_from_env(os.environ), select=select or "", orphans_on=True,
                 images_on=True, conflicts_on=True, settle=settle, steps_on=True)
-    gate.judge_gains = lambda: not builds_merges(session, target.repo, config.limits.contents_dir_cap)
     # A selection names its checks itself; the advisory list has no say in it.
     policy = 0 if select else gate.advisory_policy()
     kinds: set[str] = set()

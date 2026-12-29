@@ -216,7 +216,7 @@ from ludics.prreview.budget import pause, sleep_for_poll
 from ludics.prreview.clock import Clock, FuncClock, age_of, clock_from_env
 from ludics.prreview.shtext import encode_ref, herestring_lines, tab_fields
 from ludics.prreview.workflow_yaml import (
-    UnsupportedPaths, paths_ignore_covers, paths_miss, push_paths, workflow_filter, workflow_keys,
+    UnsupportedPaths, paths_ignore_covers, push_paths, workflow_filter, workflow_keys,
 )
 from ludics.prreview.core import (
     GhFailed,
@@ -1154,7 +1154,8 @@ class Base:
                                 final=bool(self.reads.range_refusal) and not self.reads.range_capped)
         reason = None
         if patterns is not None:
-            if paths_miss(patterns, files):
+            # The file reader returns @tsv fields. An escaped name cannot prove a non-match.
+            if files and all("\\" not in f and not any(p.search(f) for p in patterns) for f in files):
                 reason = "outside the paths filter of"
         elif ignore_pats and paths_ignore_covers(ignore_pats, files):
             reason = "within the paths-ignore of"
