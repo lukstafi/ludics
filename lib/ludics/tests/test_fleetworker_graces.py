@@ -245,7 +245,11 @@ class LegGrace(unittest.TestCase):
                 with self.subTest(value=value), mock.patch.object(leg, "stream", streamed), \
                         contextlib.redirect_stdout(io.StringIO()), mock.patch.object(leg, "put_file", return_value=Done(0, "")):
                     leg.run_leg(cfg, "it", record, [], ["t"], "far", "/h/co", "/h/wt", "origin", "main", "", "300")
-                    self.assertIn(f"grace_given={given}\n", streamed.call_args.args[1])
+                    script = streamed.call_args.args[1]
+                    self.assertIn(f"grace_given={given}\n", script)
+                    self.assertTrue(script.endswith(leg.LEG_SETUP), "what starts the wrappers went out before the graces were settled")
+                    self.assertIn('"${wrap[@]}" -- ', leg.LEG_RUNS)
+                    self.assertNotIn('"${wrap[@]}" -- ', leg.LEG_SETUP)
                     told = streamed.call_args.kwargs
                     self.assertEqual(told["stop_wait"](), before)
                     with mock.patch.object(leg, "place_run_file", side_effect=OSError("No space left on device")):
