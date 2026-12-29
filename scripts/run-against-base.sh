@@ -903,8 +903,13 @@ else
     set -- ${orig_args[@]+"${orig_args[@]}"}
     if [ "${#moved[@]}" -gt 0 ]; then
       fixed=("$SELF" ${LEAD[@]+"${LEAD[@]}"} "$suite_arg" ${OPTS[@]+"${OPTS[@]}"} "${moved[@]}" "${kept[@]}")
-      verbatim=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" "$@")
-      die "${moved[0]} stands after $(printf '%q' "${kept[0]}"), the suite's first argument, so it would be an argument of $(printf '%q' "$rel") and no option of the helper; put it right after the suite path (every other word stays the suite's): $(shell_join "${fixed[@]}") (or, for a suite that takes ${moved[0]} itself: $(shell_join "${verbatim[@]}"))"
+      other=
+      # --jobs and --red take a batch, which that command would not have.
+      if [ "${#LEAD[@]}" -eq 0 ] && [ "${#RED_ARGS[@]}" -eq 0 ]; then
+        verbatim=("$SELF" --command ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" "$@")
+        other=" (or, for a suite that takes ${moved[0]} itself: $(shell_join "${verbatim[@]}"))"
+      fi
+      die "${moved[0]} stands after $(printf '%q' "${kept[0]}"), the suite's first argument, so it would be an argument of $(printf '%q' "$rel") and no option of the helper; put it right after the suite path (every other word stays the suite's): $(shell_join "${fixed[@]}")$other"
     fi
   fi
 fi
@@ -1581,6 +1586,21 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
     local at=0 i n l ended_at log head_line
     local -a starts=()
     while [ "$at" -lt "${#BM_DUE[@]}" ] || [ "${#inner_pids[@]}" -gt 0 ]; do
+      # First, so that no run starts beside one already seen to have failed.
+      for i in "${!inner_pids[@]}"; do
+        ! live "${inner_pids[$i]}" || continue
+        wait "${inner_pids[$i]}"
+        inner_rc=$?
+        ended_at=$SECONDS
+        unset "inner_pids[$i]"
+        n=$i l=${BM_LIST[$((i - 1))]}
+        [ "$k" -gt 0 ] || n=0
+        run_of "$n" "$l" "$@"
+        head_of "$n" "$l"
+        say "$head_line"
+        cat "$log"
+        if [ "$n" -gt 0 ]; then BM_RC[i - 1]=$inner_rc; else unmutated "$l" "$inner_rc" "$((ended_at - starts[i]))"; fi
+      done
       while [ "$at" -lt "${#BM_DUE[@]}" ] && [ "${#inner_pids[@]}" -lt "$BM_JOBS" ]; do
         i=${BM_DUE[$at]}
         at=$((at + 1))
@@ -1596,20 +1616,6 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
         trap 'exit 130' INT
         trap 'exit 143' TERM HUP
         [ -z "$pending" ] || exit "$pending"
-      done
-      for i in "${!inner_pids[@]}"; do
-        ! live "${inner_pids[$i]}" || continue
-        wait "${inner_pids[$i]}"
-        inner_rc=$?
-        ended_at=$SECONDS
-        unset "inner_pids[$i]"
-        n=$i l=${BM_LIST[$((i - 1))]}
-        [ "$k" -gt 0 ] || n=0
-        run_of "$n" "$l" "$@"
-        head_of "$n" "$l"
-        say "$head_line"
-        cat "$log"
-        if [ "$n" -gt 0 ]; then BM_RC[i - 1]=$inner_rc; else unmutated "$l" "$inner_rc" "$((ended_at - starts[i]))"; fi
       done
       [ "${#inner_pids[@]}" -eq 0 ] || sleep 0.2
     done

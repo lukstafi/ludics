@@ -3076,8 +3076,7 @@ for option in --mutants --check-mutants; do
   run_rab test-parts.sh --also test-parts.sh --red '^FAIL' "a  b" "$option" "$TMP/m.toml" --jobs 3
   refused=$rc
   said=$out
-  fixed=$(sed -nE "s/.*every other word stays the suite's\\): (.*) \\(or, for a suite that takes $option itself: .*/\\1/p" <<<"$said")
-  verbatim=$(sed -nE "s/.* \\(or, for a suite that takes $option itself: (.*)\\)\$/\\1/p" <<<"$said")
+  fixed=$(sed -nE "s/.*every other word stays the suite's\\): //p" <<<"$said")
   as_printed "${fixed:-false}"
   want='ARGC=3 ARGS=[a  b --jobs 3]'
   [ "$option" = --mutants ] && ran=2 || ran=0
@@ -3096,7 +3095,7 @@ else
   ko "a suite's own --mutants: rc=$rc -- $out"
 fi
 run_rab --jobs 2 test-parts.sh one --mutants
-if [ "$rc" -eq 125 ] && grep -qF -- '--jobs 2 test-parts.sh --mutants FILE one (or' <<<"$out"; then
+if [ "$rc" -eq 125 ] && grep -qF -- '--jobs 2 test-parts.sh --mutants FILE one' <<<"$out" && ! grep -qF 'takes --mutants itself' <<<"$out"; then
   ok "...and one with no file after it, and --jobs before the suite path, is refused the same way"
 else
   ko "a misplaced --mutants with no file: rc=$rc -- $out"
@@ -3582,10 +3581,10 @@ if grep -q MUTANT scripts/lib.sh; then
   echo "FAIL: add 2 3"
   exit 1
 fi
-[ "$name" != broken ] || { while [ ! -e "$at/on.long" ]; do sleep 0.1; done; exit 3; }
+[ "$name" != broken ] || { for i in $(seq 1 100); do [ ! -e "$at/on.long" ] || exit 3; sleep 0.1; done; exit 4; }
 : >"$at/on.$name"
 echo "$$" >"$at/pid.$name"
-[ "$name" != long ] || sleep 60
+[ "$name" != long ] || sleep 20
 for i in $(seq 1 "${LISTS_WAIT:-100}"); do
   { [ "$name" = a ] && [ -e "$at/met.b" ]; } || { [ "$name" = b ] && [ -e "$at/on.a" ]; } || [ "$name" = c ] || { sleep 0.1; continue; }
   : >"$at/met.$name"
