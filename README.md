@@ -475,8 +475,8 @@ plus the `--command` form to pass a literal `--` or a helper option name verbati
   (`#` comments and blank lines skipped, every line checked before any run), each run exactly as
   its `--mutate` would be, all from one commit (one working-tree snapshot without `--base`; the
   suite and `--also` files are copied as each run starts, so leave them alone meanwhile). It
-  then reports, per mutant, `killed` with the lines it turned red (`--red <ERE>`, default
-  `^(FAIL|ERROR)[: ]`, at most 10 listed), `SURVIVED` (the finding: no case saw it), or `refused`,
+  then reports, per mutant, `killed` with the lines it turned red (`--red <ERE>`, repeatable: any of
+  them makes a line red, #2325; default `^(FAIL|ERROR)[: ]`; at most 10 listed), `SURVIVED` (the finding: no case saw it), or `refused`,
   a closing count, and the same as a Markdown table for the PR body, headed by the commit, whether
   everything was committed as the batch started, and the run directory; it exits 125 on any
   refusal, else 1 on any survivor, else 0. The header's BOUNDARY states the report's lines.
@@ -492,12 +492,13 @@ plus the `--command` form to pass a literal `--` or a helper option name verbati
   `args = ["<section>"]` replaces the command line's suite arguments for it (in the command form, all
   the words after the program): each distinct list has its own run with no mutant, and so its own cap
   and its own lines that were red already (#2238). With no suite arguments, a batch says as it starts
-  that the whole suite runs for every mutant.
+  that the whole suite runs for every mutant. `--mutants` itself goes before those arguments: after one
+  of them it is refused, with the corrected command (#2325).
 - `--check-mutants <spec>.toml` (#2238), in place of `--mutants` in the same command, applies every
   mutant of the spec, each to a copy of the run's tree, and runs nothing: exit 0 when all apply, else
   125 with every one that does not named, so a spec is right before it is pushed for a leg.
-- `--jobs <n>` (#2183) runs up to `<n>` mutants of either batch side by side, after the one run with
-  no mutant, for the same verdicts in one table, whose rows then name the commit each ran against:
+- `--jobs <n>` (#2183) runs up to `<n>` mutants of either batch side by side, after the runs with no
+  mutant, which go side by side too where there are several (#2325), for the same verdicts in one table, whose rows then name the commit each ran against:
   `scripts/run-against-base.sh --jobs 4 --mutants <spec>.toml <suite-path> [suite args...]`. It goes
   before the suite path (or before the command form's `--`): after the path it is the suite's own
   word. The count is lowered, and the batch says so, to what fits the box's memory at the limit of
