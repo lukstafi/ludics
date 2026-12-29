@@ -57,6 +57,8 @@ GQL_OUT=""
 # What gh prints on stderr when it refuses its arguments before sending anything: any call made
 # while it is set fails with it, whatever the command, since the refusal is gh's and not the API's.
 CLIENT_ERROR=""
+# The installed gh's version line. Asked of gh alone, so it is no call in the log.
+GH_VERSION_LINE="gh version 2.46.0 (2025-12-13 Ubuntu 2.46.0-4)"
 # What gh prints when it withholds an answer for the terminal escape sequences in it.
 ESCAPE_REFUSAL='the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway'
 
@@ -66,6 +68,10 @@ ESCAPE_REFUSAL='the response contains terminal escape sequences; pass --allow-es
 # `run view` in the call log instead of as a fixture error nobody can attribute.
 gh() {
   local filter="" repo="" run_id="" json=""
+  if [ "$*" = --version ]; then
+    printf '%s\n' "$GH_VERSION_LINE"
+    return 0
+  fi
   printf '%s\n' "$*" >>"$CALL_LOG"
   if [ -n "$CLIENT_ERROR" ]; then
     printf '%s\n' "$CLIENT_ERROR" >&2
@@ -146,6 +152,7 @@ reset_fixture() {
   GQL_ERROR=""
   GQL_OUT=""
   CLIENT_ERROR=""
+  GH_VERSION_LINE="gh version 2.46.0 (2025-12-13 Ubuntu 2.46.0-4)"
   REPO=""
   AWAIT_WAIT=""
   : >"$CALL_LOG"
@@ -614,16 +621,19 @@ test_a_client_refusal_near_miss_still_retries() {
 # The other half of the scope (review rounds 1 and 2): the line is read only for a command path
 # that runs no program but gh. An alias or an extension is handed every argument, and some built-in
 # subcommands run git after a write (`repo fork --clone`, `pr merge --delete-branch`), so on those
-# the same line keeps the retry on a read and stays ambiguous on a write. A listed path whose
-# parent takes any subcommand (`project list`, `label nosuchcmd`) is read, the positive control.
+# the same line keeps the retry on a read and stays ambiguous on a write. So does a name under a
+# group of gh's own that gh has no subcommand for (`label nosuchcmd`): an alias can take it
+# (ludics#505). A listed path (`project list`) is read, the positive control.
 test_a_delegating_command_refusal_is_not_read() {
   local -a cmd
   local spec
   retune API_ATTEMPTS=3
   # `discussion` is gh 2.101.0's own preview command, but an older gh hands it to a `gh-discussion`
-  # extension, so it is read as one (review of #490).
+  # extension, so it is read as one (review of #490). `repo autolink` and `pr update-branch` are
+  # newer than the minimum gh, where an alias can take their names (ludics#505).
   for spec in 'myext --later' 'co --later' 'repo fork o/r --clone --later' 'pr merge 1 --later' \
-    'pr checkout 1 --later' 'pr -R o/r view 1 --later' 'discussion list --repo o/r --later'; do
+    'pr checkout 1 --later' 'pr -R o/r view 1 --later' 'discussion list --repo o/r --later' \
+    'repo autolink list --later' 'pr update-branch 1 --later' 'label nosuchcmd'; do
     read -r -a cmd <<<"$spec"
     reset_fixture
     CLIENT_ERROR='unknown flag: --later'
@@ -637,7 +647,7 @@ test_a_delegating_command_refusal_is_not_read() {
     assert_contains "$RETRY_OUT" "AMBIGUOUSLY" "it may have landed ($spec)"
     assert_not_contains "$RETRY_OUT" "sent nothing" "nothing is claimed about what was sent ($spec)"
   done
-  for spec in 'project list --owner o --foo_bar' 'label nosuchcmd' 'api repos/o/r --later' \
+  for spec in 'project list --owner o --foo_bar' 'label list --later' 'api repos/o/r --later' \
     'issue comment 1 --later'; do
     read -r -a cmd <<<"$spec"
     reset_fixture
@@ -646,6 +656,29 @@ test_a_delegating_command_refusal_is_not_read() {
     assert_eq "$RETRY_RC" 2 "a listed path is read ($spec: $RETRY_OUT)"
     assert_eq "$(gh_calls | wc -l | tr -d ' ')" 1 "and not re-sent ($spec)"
   done
+}
+
+# The list is one gh version's, so an older gh, where a listed name can be an alias's or an
+# extension's, is refused before anything is sent. A version nobody can read stops no command, and
+# its gh's refusal is not trusted: the write stays ambiguous (ludics#505).
+test_a_gh_older_than_the_list_is_refused() {
+  reset_fixture
+  GH_VERSION_LINE="gh version 2.45.0 (2024-03-04)"
+  run_retry project list --owner o
+  assert_eq "$RETRY_RC" 2 "an older gh is refused ($RETRY_OUT)"
+  assert_contains "$RETRY_OUT" "the installed gh is 2.45.0, and this needs gh 2.46.0 or newer" \
+    "the refusal names both versions"
+  assert_eq "$(gh_calls)" "" "and nothing was sent"
+  reset_fixture
+  GH_VERSION_LINE="gh version DEV"
+  run_retry api nul
+  assert_eq "$RETRY_RC" 0 "an unreadable version stops nothing ($RETRY_OUT)"
+  reset_fixture
+  GH_VERSION_LINE="gh version DEV"
+  CLIENT_ERROR='unknown flag: --later'
+  run_retry project list --later
+  assert_eq "$RETRY_RC" 3 "and vouches for nothing ($RETRY_OUT)"
+  assert_not_contains "$RETRY_OUT" "sent nothing" "so no claim is made about what was sent"
 }
 
 # --- gh withholding an answer for its escape sequences (post-wave-3 task 8) --------------------
@@ -1209,6 +1242,7 @@ tests=(
   test_a_client_refusal_is_a_usage_error
   test_a_client_refusal_near_miss_still_retries
   test_a_delegating_command_refusal_is_not_read
+  test_a_gh_older_than_the_list_is_refused
   test_a_withheld_answer_is_a_usage_error
   test_a_withheld_answer_near_miss_still_retries
   test_the_scripts_own_refused_call_is_exit_2

@@ -454,7 +454,8 @@
 #                                          # field) sent nothing: exit 2, never retried. So
 #                                          # is gh WITHHOLDING an answer for its terminal
 #                                          # escape sequences (a job's log): pass gh's
-#                                          # --allow-escape-sequences on such a read. Every other
+#                                          # --allow-escape-sequences on such a read. A gh older
+#                                          # than 2.46.0 is refused, exit 2. Every other
 #                                          # verb's gh calls share the polling budget; this one's
 #                                          # are outside it, except `run watch` below and a
 #                                          # polling caller's `--read --budgeted`: a read the

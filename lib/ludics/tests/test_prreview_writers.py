@@ -36,15 +36,21 @@ type Answerer = Callable[[list[str]], Completed]
 
 
 class Gh:
-    """A scripted gh for the session: each call is logged and answered by ``answer``."""
+    """A scripted gh for the session: each call is logged and answered by ``answer``. Its version,
+    which asks GitHub nothing, is counted in ``versions`` instead."""
 
-    def __init__(self, answer: Answerer) -> None:
+    def __init__(self, answer: Answerer, *, version: Completed | None = None) -> None:
         self.answer = answer
         self.calls: list[list[str]] = []
+        self.version = version or ok("gh version 2.46.0 (2025-12-13 Ubuntu 2.46.0-4)\n")
+        self.versions = 0
 
     def __call__(self, name: str, args: Sequence[str]) -> Completed:
         assert name == "gh", name
         call = list(args)
+        if call == ["--version"]:
+            self.versions += 1
+            return self.version
         self.calls.append(call)
         return self.answer(call)
 
@@ -835,6 +841,49 @@ class Retry(unittest.TestCase):
                 self.assertEqual((rc, out), (want_rc, ""))
                 self.assertIn(says, errs)
                 self.assertEqual(len(gh.calls), calls)
+                self.assertEqual(gh.versions, 1, "gh's version is asked once, whatever is re-sent")
+
+    def test_a_gh_older_than_the_minimum_is_refused_before_anything_is_sent(self) -> None:
+        for version in ("2.45.0", "2.9.10", "1.99.99", "2.45.1-3-gabcdef0"):
+            for args in (["api", "x/y"], ["--read", "project", "list"], ["pr", "merge", "1"]):
+                with self.subTest(version=version, args=args):
+                    gh = Gh(ok_any, version=ok(f"gh version {version} (2024-03-01)\n"))
+                    rc, out, errs = invoke(lambda gh=gh, a=args: retry.run(session(gh), a))
+                    self.assertEqual((rc, out, gh.calls), (2, "", []))
+                    self.assertIn("needs gh 2.46.0 or newer", errs)
+                    self.assertIn(f"the installed gh is {version.split('-')[0]},", errs)
+
+    def test_a_gh_of_the_minimum_or_newer_has_its_refusals_read(self) -> None:
+        for line in ("gh version 2.46.0 (2025-12-13 Ubuntu 2.46.0-4)", "gh version 2.101.0 (2026-09-15)",
+                     "gh version 3.0.0", "gh version v2.46.0-12-gabcdef0 (2024-03-21)", "gh version 2.46.0\r"):
+            with self.subTest(line=line):
+                gh = Gh(lambda call: err("unknown flag: --x"), version=ok(line + "\nhttps://github.com/cli/cli\n"))
+                self.assertEqual(invoke(lambda gh=gh: retry.run(session(gh), ["api", "x/y"]))[0], 2)
+                self.assertEqual(gh.calls, [["api", "x/y"]])
+
+    def test_an_unreadable_version_stops_nothing_and_vouches_for_nothing(self) -> None:
+        for version in (ok("gh version DEV (2024-03-21)\n"), ok(""), err("boom"), ok("gh version 2.46\n"),
+                        Completed(1, "gh version 2.46.0\n", ""), Completed(1, "gh version 2.45.0\n", ""),
+                        ok("gh version 2.46.0.1\n"), ok("a wrapper\ngh version 2.46.0\n")):
+            with self.subTest(version=version):
+                merged = Gh(lambda call: ok("merged\n"), version=version)
+                self.assertEqual(invoke(lambda gh=merged: retry.run(session(gh), ["pr", "merge", "1"]))[:2],
+                                 (0, "merged\n"))
+                refused = Gh(lambda call: err("unknown flag: --x"), version=version)
+                rc, _, errs = invoke(lambda gh=refused: retry.run(session(gh), ["project", "list"]))
+                self.assertEqual(rc, 3)
+                self.assertIn("AMBIGUOUSLY", errs)
+                self.assertNotIn("sent nothing", errs)
+
+    def test_a_verb_that_reads_no_list_asks_no_version(self) -> None:
+        old = ok("gh version 2.45.0 (2024-03-01)\n")
+        gh = Gh(lambda call: ok("completed\tsuccess\n"), version=old)
+        self.assertEqual(invoke(lambda: retry.run(session(gh), ["run", "watch", "o/r#7"]))[0], 0)
+        self.assertEqual((gh.versions, len(gh.calls)), (0, 1))
+        gh = Gh(lambda call: ok("https://github.com/o/r/pull/7#issuecomment-1\n"), version=old)
+        invoke(lambda: comment.run(session(gh), ["o/r#7", "text"]))
+        self.assertEqual(gh.versions, 0)
+        self.assertTrue(gh.calls)
 
 
 def ok_any(call: list[str]) -> Completed:
@@ -867,7 +916,7 @@ class ProductionPath(unittest.TestCase):
                 gh.script(Answer(0, answer))
                 done = self.run_cmd(*args)
                 self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "u\n", ""))
-                self.assertIn(endpoint, gh.calls()[0])
+                self.assertIn(endpoint, gh.calls()[-1])
 
     def test_run_watch_and_resolve_reach_the_binary(self) -> None:
         with FakeTool("gh") as gh:

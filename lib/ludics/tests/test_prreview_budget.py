@@ -45,13 +45,16 @@ class FakeClock:
 
 
 class Gh:
-    """A gh that records its calls and answers each with the next scripted completion."""
+    """A gh that records its calls and answers each with the next scripted completion. Its version
+    asks GitHub nothing: it is answered and not recorded."""
 
     def __init__(self, *answers: proc.Completed) -> None:
         self.answers = list(answers) or [proc.Completed(0, "", "")]
         self.calls: list[list[str]] = []
 
     def __call__(self, name: str, args: Sequence[str]) -> proc.Completed:
+        if list(args) == ["--version"]:
+            return proc.Completed(0, "gh version 2.46.0 (2025-12-13)\n", "")
         self.calls.append([name, *args])
         return self.answers[min(len(self.calls) - 1, len(self.answers) - 1)]
 

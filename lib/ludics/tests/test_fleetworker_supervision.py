@@ -312,7 +312,7 @@ class HeldByTheBudget(unittest.TestCase):
             gh.script(Answer(stdout="[]\n"))
             with contextlib.redirect_stdout(out):
                 rc = supervision.cmd_prs(cfg, ["o/r"])
-            self.assertEqual(gh.calls(), [], "no request while the hold stands")
+            self.assertEqual(gh.calls(), [["--version"]], "no request while the hold stands: gh answers its version itself")
         lines = out.getvalue().splitlines()
         self.assertEqual((rc, len(lines)), (4, 1), lines)
         self.assertRegex(lines[0], r"\APRS UNREACHABLE: the open PRs of o/r did not answer \(held by the polling budget:"
