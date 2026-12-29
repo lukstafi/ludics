@@ -1393,7 +1393,7 @@ if [ "$*" = "auth git-credential get" ]; then
   printf 'protocol=https\nhost=github.com\nusername=x-access-token\npassword=%s\n' "$tok"; exit 0
 fi
 if [ "$*" = "auth token -h github.com" ]; then
-  [ -z "${GH_TOKEN+x}${GITHUB_TOKEN+x}" ] || { echo "gh shim: auth token asked with a token variable set"; exit 3; }
+  ! { printenv GH_TOKEN || printenv GITHUB_TOKEN; } >/dev/null || { echo "gh shim: auth token asked with a token variable set"; exit 3; }
   case "${SHIM_GH_STORED:-}" in '') echo "no oauth token found for github.com" >&2; exit 1 ;; hang) sleep 30 ;; esac
   printf '%s\n' "$SHIM_GH_STORED"; exit 0
 fi
@@ -2450,8 +2450,7 @@ expect "...and with gh storing it already, the unset alone" 1 "sees it (ludics#5
   env GH_TOKEN=ghp_dead GITHUB_TOKEN=ghp_dead SHIM_GH_STORED=ghp_dead "$FW" preflight testbox --native-claude --no-cross
 expect "...and so is a remote session exporting it as GITHUB_TOKEN, whose startup line goes" 1 "PREFLIGHT REFUSED other: this session on other exports the fleet PAT as GITHUB_TOKEN, .*-- repair: a line of its shell startup sets it: remove that line (ssh other 'grep -Hnos " -- \
   env GITHUB_TOKEN=ghp_dead SHIM_GH_STORED=ghp_dead "${FWO[@]}" preflight other --native-claude --no-cross
-# In every bash, and in no process it starts; the gh shim, a bash script where gh is none, is spared.
-printf 'case "$0" in */gh) ;; *) GH_TOKEN=ghp_dead ;; esac\n' > "$TMP/unexported"
+printf 'GH_TOKEN=ghp_dead\n' > "$TMP/unexported"   # in every bash, and in no process it starts
 expect "...but not one whose BASH_ENV assigns it unexported, which no process sees" 0 "PREFLIGHT OK testbox skills=[0-9a-f]*$" -- \
   env BASH_ENV="$TMP/unexported" SHIM_GH_STORED=ghp_dead "$FW" preflight testbox --native-claude --no-cross
 expect "the target state, no export and gh storing the file's PAT, passes clean" 0 "PREFLIGHT OK testbox skills=[0-9a-f]*$" -- \
