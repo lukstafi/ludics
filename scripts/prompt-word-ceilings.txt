@@ -26,7 +26,7 @@
 13369 issue-wave/SKILL.md
 
 # ocannl-sweep/SKILL.md
-7305 ocannl-sweep/SKILL.md
+7471 ocannl-sweep/SKILL.md
 
 # ship-pr/SKILL.md
 14463 ship-pr/SKILL.md

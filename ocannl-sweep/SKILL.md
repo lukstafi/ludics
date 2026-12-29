@@ -38,6 +38,11 @@ tuf` itself, runs the unit only when that reaches tuf's Linux, and otherwise rec
 the five backends' gates: hip's gate stays minix, and tuf/hip is an additional unit reported on its
 own line.
 
+A fifth box, **elite** (`elite-nv-wsl`, a WSL guest only), runs cuda AGAIN (gh-ocannl-3034), on an
+older GPU (`sm_86`) with 4 GB, where rog's is `sm_120`. rog stays cuda's gate. Step 1 wakes and holds
+elite as it does rog and minix, but its lane is gated like tuf's: when it does not wake, it records
+`gate`.
+
 ## 0. Before anything is woken
 
 **This is the lab host.** The sweep reserves each box with a lock file on the machine it runs on, and
@@ -76,7 +81,7 @@ that checkout.
 Read the execution registry first: `~/ludics/issue-wave/scripts/fleet-worker.sh execution list
 --active --compact`. A box that an outstanding `measurement` reservation names, on any of its
 endpoints (its row of `~/bin/wake-lab.sh endpoint-map`), is someone's exclusive timing run: leave
-it out of this step entirely — drop it from the `for box in rog minix` loop, and from the checkout
+it out of this step entirely — drop it from the `for box in rog minix elite` loop, and from the checkout
 refresh below, so it is neither woken, restarted, held nor fetched on — and report it as measured.
 The sweep's own per-unit check then skips its units. wake-lab.sh refuses a measured box itself, but
 that refusal would read as a failed wake, so leave the box out rather than lean on it. If the
@@ -85,15 +90,16 @@ can tell otherwise (a skipped box can still be swept later in the pause; a resta
 measurement). A WSL box left out here is not held, so if its measurement concludes before the sweep reaches its
 units they run in an unheld guest and may end `skip (unreachable)`: report those as the measured
 box, not as a failed wake, and do not rerun for them. A box with an outstanding `correctness`
-reservation is one a wave still uses: name it in the report, since a timeout there may be its load.
+reservation is one a wave still uses: name it in the report, since a timeout there may be its load, and
+leave a WSL box out of the wake loop, whose restart would end that batch.
 
 Read the site file's `kind_of` for each GPU box, then wake each kind through its own path. For a
-part of a split sweep, name only that part's boxes: rog and minix in the wake loop, tuf too in
-`status` and in the refresh. A part with none of the three skips the rest of this step.
+part of a split sweep, name only that part's boxes: rog, minix and elite in the wake loop, tuf too in
+`status` and in the refresh. A part with none of the four skips the rest of this step.
 
     . ~/.config/wake-lab/hosts.sh
     linux_boxes=(); wsl_boxes=()
-    for box in rog minix; do
+    for box in rog minix elite; do
       case "$(kind_of "$box")" in
         linux) linux_boxes+=("$box") ;;
         wsl) wsl_boxes+=("$box") ;;
@@ -112,7 +118,7 @@ part of a split sweep, name only that part's boxes: rog and minix in the wake lo
       done
     fi
     printf 'holder list: %s\n' "$held_file"
-    ~/bin/wake-lab.sh status rog minix tuf
+    ~/bin/wake-lab.sh status rog minix tuf elite
 
 tuf appears in `status` only, never in the wake commands (it `has no waking NIC`). Read its
 `os=`/`linux=` fields for the report — `linux=UP` means this sweep will cover discrete-memory hip;
@@ -124,7 +130,8 @@ selects: this wake is where a box the fleet only executes on is kept current.
 
     . ~/.config/wake-lab/hosts.sh
     ~/ludics/issue-wave/scripts/fleet-worker.sh refresh \
-      "rog-nv-$(kind_of rog)" "minix-amd-$(kind_of minix)" "tuf-amd-$(kind_of tuf)"
+      "rog-nv-$(kind_of rog)" "minix-amd-$(kind_of minix)" "tuf-amd-$(kind_of tuf)" \
+      "elite-nv-$(kind_of elite)"
 
 It prints one line per box, and no exit status changes anything below. `REFRESH OK` (already current,
 or fast-forwarded) needs nothing. `REFRESH UNREACHABLE` is a box `status` already shows down or
@@ -307,7 +314,7 @@ results. Read the results from the history file instead.
 
 - `... sweep.sh --only '?:?' --ref <ref>` tests nothing: it refuses the name and prints the `known:`
   units, each as `<box>:<unit>`, the list to cover. `--only` takes that form or the bare name:
-  `--only tuf:hip` runs on tuf alone, `--only hip` on minix and tuf. A `<ref>` from before 2026-12-27
+  `--only tuf:hip` runs on tuf alone, `--only hip` on minix and tuf, `--only cuda` on rog and elite. A `<ref>` from before 2026-12-27
   knows bare names only: count hip twice.
 - One sweep runs at a time on this host (`another sweep is running` otherwise), so a part starts when
   the last has ended. Put all the boxes that are free now into one part: their lanes run side by side.
@@ -417,8 +424,8 @@ spell the same units `local` (now `m4-max`) and `rog` (now `rog-nv`); `minix` is
 looking for a unit's previous non-pass run, match on machine AND backend, accepting only those old
 machine spellings of its fingerprint filename. Never match on backend alone: hip runs on two boxes
 of different memory models (minix unified, tuf discrete), so the other box's hip fingerprint is a
-different experiment, and matching it would invent news or hide a repeat. multidev_cc
-runs on minix, so its rows from this Mac, from before it moved (gh-ocannl-976), never match.
+different experiment, and matching it would invent news or hide a repeat. The same holds for cuda's
+two boxes. multidev_cc runs on minix, so its rows from this Mac, from before it moved (gh-ocannl-976), never match.
 
 A unit going from `pass` to `fail`, or a new entry appearing in a fingerprint, IS news.
 
@@ -456,7 +463,8 @@ least three consecutive sweeps. The line shapes are:
 A streak is news at every sweep it persists, because it is coverage that silently stopped.
 Consecutive reports at one commit count as one sweep. A run checks only the kinds of report it wrote:
 in a split sweep, the last part with a skip report decides the skip streaks, the last with bypass rates
-the others. Skip streaks grow only if one part completed all five backends (or required boxes). A report
+the others. Skip streaks grow when the consecutive parts at one commit together completed all five
+backends (or required boxes); a part whose `.tsv` says `schema 1` counts only if it did so alone. A report
 whose `.tsv` has no `commit` row (before 2026-12-27) counts alone: when an `UNVERIFIED` streak spans one,
 count the commits its `*-bypass-rates.txt` name in their first lines, and leave it below three.
 Keep ONE standing issue per streak, which the CI-red triage routine reads:
@@ -495,6 +503,10 @@ you do with them:
   not what the backend did.
 - The memory field (`discrete/<arch>`, `unified/<arch>`, `-`) is how you tell tuf/hip's discrete
   coverage from minix/hip's unified one.
+- An out-of-memory failure on elite is a finding about the test's footprint when its log's `device
+  memory at start:` line shows nearly all 4096 MiB free and no other GPU holder is recorded.
+- `vendor idents: TABLE STALE` with `0 missing` is expected on elite, whose toolkit is older: never
+  regenerate the table there. A missing name is a finding.
 - A token reading is `<event>=<GPU holders>/<tokens>` (`opened=1/2` at the unit's start: another
   batch held one of two tokens). A nonzero holder count beside a launch out-of-memory is contention
   until the serial rerun says otherwise. `skip (no GPU token on <box>: <holders>; <n>s)` means a
@@ -511,8 +523,8 @@ run says `policy units left out`). A unit was tested when
 its row says `pass`, `fail` or `timeout` with `target` = `<all>` and `execution` = `forced`, and its
 record names neither `vm-replaced` nor `suspended`. `slow` is 1 for the five backends and 0 for the
 variants, whose suites have no slow part. Everything else is **uncovered**: no row, `skip`, `gate`,
-`error`. hip's two rows never stand in for each other, nor does a green from a wave's loop for any
-unit.
+`error`. The two rows of hip, and of cuda, never stand in for each other, nor does a green from a
+wave's loop for any unit.
 
 The next sweep is a week away, so every uncovered unit is a finding, with no age to wait for. For
 each, give:
@@ -550,10 +562,10 @@ quote a few lines, do not paste the whole thing). Also include the skip-coverage
 these are the zero-coverage findings this sweep is the only channel for. Then list step 4's
 uncovered units.
 
-Outcomes are `pass`, `fail`, `skip`, `gate`, `timeout` and `error`. `gate` is tuf's alone: the box
-was not up (`gate (tuf not up: <its status fields>)`), or answered its status and then not the unit
+Outcomes are `pass`, `fail`, `skip`, `gate`, `timeout` and `error`. `gate` is tuf's and elite's: the box
+was not up (`gate (<box> not up: <its status fields>)`), or answered its status and then not the unit
 (`gate (unreachable)`). It is non-coverage of that one unit and not a failure; report it on
-tuf/hip's line with the status fields. `error` means the harness could not put that machine's
+that unit's line with the status fields. `error` means the harness could not put that machine's
 worktree on the commit under test, or lost the connection or the device before the suite was judged,
 so nothing there counts as tested — report it as non-coverage rather than as a test failure, and
 treat it as notify-worthy. For an `error` (or a `skip (unreachable)`) on a GPU box, check whether
