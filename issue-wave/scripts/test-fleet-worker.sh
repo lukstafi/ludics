@@ -992,6 +992,8 @@ while [ $# -gt 0 ]; do
 done
 if [ "$infmt" = stream-json ]; then
   [ -z "$sid" ] || { echo "$$" > "${0%/*}/../cli-pids/$sid"; } 2>/dev/null   # for the suite's end_worker
+  # SHIM_CLAUDE_GRACES: set in a tmux server's environment, so a worker's own session is what writes there.
+  [ -z "${SHIM_CLAUDE_GRACES:-}" ] || echo "${FLEET_RUNNER_GRACE-unset} ${FLEET_GRACE_SETTLED-unset}" >> "$SHIM_CLAUDE_GRACES"
   # SHIM_CLAUDE_OLD: a CLI that predates the stream-json channel, as commander reports it.
   [ -z "${SHIM_CLAUDE_OLD:-}" ] || { echo "error: unknown option '--input-format'" >&2; exit 1; }
   if [ "$probe" = 1 ]; then
@@ -3720,7 +3722,31 @@ section_done
 # the exiting-tmux-server retries and unstick's expected-basis guard.
 section "unstick (locks, ownership and retries)" && {
 export FLEET_BOXES="testbox other"   # as in "unstick"
+# THE SETTLEMENT (graces.py, ludics#935) ends where a worker's session begins: a tmux server started inside a run
+# keeps the run's environment after it, and a worker launched or resumed on that server is no layer of the run.
+gsrepo="$TMP/graces-repo"; gssock="fwtest-env-$$"
+git init -q "$gsrepo" && mkdir "$gsrepo/.github" && printf 'requires-grammar 8\nstop-grace 20\n' > "$gsrepo/.github/fleet-leg" &&
+  git -C "$gsrepo" add .github && git -C "$gsrepo" -c user.name=t -c user.email=t@t commit -q -m line || ko "could not commit a stop-grace (setup)"
 need_lease
+for gscase in "wgs-line|$gsrepo||FLEET_GRACE_SETTLED=line:20 FLEET_RUNNER_GRACE=20 |unset unset" \
+  "wgs-default|$TMP||FLEET_GRACE_SETTLED=default:10 |unset unset" \
+  "wgs-given|$gsrepo|7|FLEET_GRACE_SETTLED=given:7 FLEET_RUNNER_GRACE=7 |7 unset"; do
+  IFS='|' read -r gsw gsdir gsgiven gsserver gswant <<<"$gscase"
+  rm -f "$TMP/$gsw.graces"
+  gsrun=$(cd "$gsdir" && "${fresh[@]}" FLEET_RUNNER_GRACE="$gsgiven" SHIM_CLAUDE_GRACES="$TMP/$gsw.graces" "$HERE/bg-run.sh" spawn "$TMP/graces-runs" -- \
+    sh -c '[ -n "$FLEET_RUNNER_GRACE" ] || unset FLEET_RUNNER_GRACE; exec "$@"' x "$REAL_TMUX" -L "$gssock" new-session -d -s holder935 'sleep 300')
+  "$HERE/bg-run.sh" wait "$gsrun" --within 30 >/dev/null
+  gsgot=$("$REAL_TMUX" -L "$gssock" show-environment -g 2>&1 | grep '^FLEET_\(RUNNER_GRACE\|GRACE_SETTLED\)=' | sort | tr '\n' ' ')
+  [ "$gsgot" = "$gsserver" ] && ok "a tmux server started inside a run keeps its settlement: $gsserver" || ko "the server's settlement: $gsgot"
+  expect "...a worker launched on it" 0 "LAUNCHED testbox/$gsw" -- \
+    env FLEET_TMUX_SOCKET="$gssock" "$FW" launch testbox "$gsw" --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
+  FLEET_TMUX_SOCKET="$gssock" settle "$gsw"
+  expect "...and resumed on it" 0 "RESUMED testbox/$gsw" -- env FLEET_TMUX_SOCKET="$gssock" "$FW" unstick testbox "$gsw" --message "$TMP/msg.md"
+  FLEET_TMUX_SOCKET="$gssock" settle "$gsw"
+  [ "$(cat "$TMP/$gsw.graces")" = "$gswant"$'\n'"$gswant" ] && ok "...finds \"$gswant\" both times" || ko "the worker's graces, want \"$gswant\" twice: $(cat "$TMP/$gsw.graces" 2>&1)"
+  "$REAL_TMUX" -L "$gssock" kill-server
+  for _ in $(seq 100); do "$REAL_TMUX" -L "$gssock" list-sessions >/dev/null 2>&1 || break; sleep 0.1; done
+done
 need_worker w1   # its own worktree, for the sibling-session case below
 printf 'SLEEP 5\n' > "$TMP/slow5.md"
 "$FW" launch testbox dup --target-repo example/project --kind claude --brief "$TMP/slow5.md" --cwd "$proj" >"$TMP/dup-a.out" 2>&1 & da=$!

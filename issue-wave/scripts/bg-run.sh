@@ -92,7 +92,10 @@
 # the stop overrides it, and a run whose pid holds no record gets the one the stop's environment
 # derives. A FLEET_RUNNER_GRACE that is not a whole number is refused, exit 2: by `spawn` and `start`
 # before anything is allocated or run, and by a `stop` that needs it, before anything is signalled. So
-# is, by `spawn` and `start`, a fleet-leg file whose line graces.py refuses or cannot read.
+# is, by `spawn` and `start`, a fleet-leg file whose line graces.py refuses or cannot read. graces.py is the only
+# reader of the checkout, so with no settlement handed to it a `spawn` or `start` needs a working scripts/py,
+# outside a checkout too, and refuses, exit 2, with the reason when there is none. On Git Bash, where no slot
+# and no leg runs, it asks nothing: FLEET_RUNNER_GRACE, else 10, is the input there, whatever the project states.
 #
 # The command starts with SIGINT, SIGQUIT, SIGHUP and SIGTERM at their DEFAULT dispositions,
 # whatever `start` inherited (ludics-lite#524): perl resets them and execs the command, since a
@@ -327,27 +330,15 @@ bad_grace() {
 }
 
 # project_grace <what a refusal leaves undone>: sets PG to the figure of the project's stop-grace line, empty
-# with none; exits 2 where graces.py refuses the file or cannot read it. Python is asked only where HEAD
-# lists the file, or git could not say in a directory with a .git above it.
+# with none; exits 2 where graces.py, the one reader of the checkout, refuses the file or cannot read it, and
+# where scripts/py does not run.
 project_grace() {
   PG=
-  case $(uname -s 2>/dev/null) in MINGW*|MSYS*|CYGWIN*) return 0 ;; esac # no slot or leg runs there
-  if (
-    # The variables farside.py's GIT_REPO_VARS names, which graces.py clears too: they outrank the directory.
-    unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
-      GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
-    exec 2>/dev/null </dev/null
-    if listed=$(git ls-tree --full-tree HEAD -- .github/fleet-leg); then [ -z "$listed" ]; exit; fi
-    d=$(pwd -P) || exit 1
-    while [ ! -e "$d/.git" ] && [ ! -L "$d/.git" ]; do
-      [ -x "${d:-/}" ] || exit 1
-      [ -n "$d" ] && [ "$d" != / ] || exit 0
-      d=${d%/*}
-    done
-    exit 1
-  ); then return 0; fi
-  PG=$("$(CDPATH= cd -P "$(dirname "$0")/../.." && pwd -P)/scripts/py" -m ludics.fleetworker.graces </dev/null) \
-    || { say "refused: cannot settle this project's stop grace: ${PG:-scripts/py failed}; $1"; exit 2; }
+  case $(uname -s 2>/dev/null) in MINGW*|MSYS*|CYGWIN*) return 0 ;; esac # the header, on Git Bash
+  py=$(CDPATH= cd -P "$(dirname "$0")/../.." && pwd -P)/scripts/py
+  PG=$("$py" -m ludics.fleetworker.graces </dev/null) && return 0
+  say "refused: cannot settle this project's stop grace: ${PG:-$py failed, its reason above}; $1"
+  exit 2
 }
 # settle_grace <what a refusal leaves undone>: graces.py's `settle` and `handed` in shell (the unit tests hold
 # the two together): sets G, and exports the settled input to all this starts.

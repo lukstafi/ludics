@@ -38,15 +38,26 @@ any other failure of git's is refused.
 THE SETTLEMENT. The outermost layer settles the input, once (``settle``): ``bg-run.sh`` as it is called, a slot, a
 hold or a leg not under one. It hands ``<source>:<figure>`` to all it starts in ``SETTLED``, and the figure in
 ``FLEET_RUNNER_GRACE`` too unless it is the default (``handed``), so a runner reads the same there under any
-layer. A layer that finds ``SETTLED`` reads no project's file. Nothing else carries the figure. Three limits
-follow:
+layer. A layer that finds ``SETTLED`` reads no project's file. Nothing else carries the figure.
+
+``project`` is the only reader of the checkout: it resolves HEAD once and reads that commit, and ``bg-run.sh``,
+which has no look of its own, runs this module (its header says what that needs, and what Git Bash does).
+
+A run's settlement ends where a fleet worker's session begins. A tmux server gives its sessions the environment
+it was started with, that of a run where a run started it, so ``farside.tm_worker``, for a launch and a resume
+alike, drops ``SETTLED`` just before it runs the worker, and with it a ``FLEET_RUNNER_GRACE`` that is a project's
+figure. One the operator gave stays.
+
+Four limits are accepted:
 
 - HEAD moving after the settlement changes nothing for that run.
 - A wrapper started inside a run keeps that run's figure, even when its own directory is another checkout.
-- A leg started outside a checkout of the project, against a commit that has the line, is refused unless
-  ``FLEET_RUNNER_GRACE`` is given.
+- A leg started outside a checkout of the project settles on the default, so against a commit whose line states
+  another figure it is refused unless ``FLEET_RUNNER_GRACE`` is given. A line that states the default's is met.
+- Anything else that outlives a run, such as a daemon, or a tmux server or session someone opens by hand, keeps
+  the settlement it inherited, as it keeps any exported variable.
 
-The last is THE LEG'S CHECK. The far side does not settle: it reads the tested commit's file, and where that
+The third is THE LEG'S CHECK. The far side does not settle: it reads the tested commit's file, and where that
 has a line whose figure is not the settled one, and the operator gave none, the leg is refused before anything
 starts, naming both figures and both remedies: start it from a checkout at that commit, or give the
 variable. A commit without the line is no conflict. ``tip-run`` is no leg: its slot starts on the box, in the
@@ -86,7 +97,7 @@ own inner clocks (OCANNL's supervisor's reap and its reader), which the input su
 than these rungs -- a slot whose command is a runner that itself starts a nested ``execution slot
 --deadline`` around a second runner -- gets the same two wrapper rungs, so the input must cover the
 outer runner's reap of the inner. A different ``FLEET_RUNNER_GRACE`` exported inside a run is its caller's
-to keep consistent. ``bg-run.sh`` on Git Bash, where no slot and no leg runs, does not read the line.
+to keep consistent.
 """
 
 import os

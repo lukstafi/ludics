@@ -388,6 +388,55 @@ class BgRunRung(Project):
             with self.subTest(name=name):
                 self.assertEqual(self.recorded({name: os.path.join(other, ".git")}), "65")
 
+    def git_shim(self, before: str, after: str) -> dict[str, str]:
+        """An environment whose git counts its calls in ``$n`` and runs ``before`` and ``after`` around each."""
+        real, shim, count = shutil.which("git"), os.path.join(self.tmp, "bin"), os.path.join(self.tmp, "calls")
+        os.makedirs(shim, exist_ok=True)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(count)
+        with open(os.path.join(shim, "git"), "w", encoding="utf-8") as f:
+            f.write(f'#!{BASH}\necho x >> "{count}"; n=$(grep -c x "{count}")\n{before}\n"{real}" "$@"; rc=$?\n{after}\nexit $rc\n')
+        os.chmod(f.name, 0o755)
+        return {"PATH": shim + os.pathsep + os.environ["PATH"]}
+
+    def test_a_git_call_that_fails_once_is_refused_whatever_the_next_would_say(self) -> None:
+        for text in (LINE, "pin-flag --x\n"):
+            self.commit(text)
+            for nth in (1, 2, 3):
+                with self.subTest(text=text, nth=nth):
+                    parent = os.path.join(self.tmp, "once")
+                    env = self.git_shim(f'[ "$n" != {nth} ] || {{ echo "fatal: input/output error" >&2; exit 128; }}', "")
+                    done = self.bg(env, "spawn", parent, "--", "true")
+                    self.assertEqual((done.returncode, os.path.exists(parent)), (2, False), done.stderr)
+                    self.assertIn("cannot settle this project's stop grace: cannot ", done.stderr)
+
+    def test_a_head_that_moves_during_the_lookup_is_read_at_one_commit(self) -> None:
+        self.commit(LINE)
+        old = subprocess.run(["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        self.commit("requires-grammar 8\nstop-grace 50\n")
+        new = subprocess.run(["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        self.git("rm", "-q", ".github/fleet-leg")
+        self.git("commit", "-q", "-m", "none")
+        none = subprocess.run(["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        for start, moved, want in ((old, new, "65"), (old, none, "65"), (none, old, "35")):
+            with self.subTest(start=start, moved=moved):
+                self.git("update-ref", "HEAD", start)
+                env = self.git_shim("", f'[ "$n" != 1 ] || "{shutil.which("git")}" update-ref HEAD {moved}')
+                self.assertEqual(self.recorded(env), want)
+
+    def test_with_no_working_python_a_spawn_and_a_start_refuse_unless_a_settlement_is_handed_to_them(self) -> None:
+        os.chdir(self.tmp)  # outside a checkout, where there is no line to miss
+        parent, broken = os.path.join(self.tmp, "nopy"), {"LUDICS_PY_CANDIDATES": os.path.join(self.tmp, "absent")}
+        run = self.bg({}, "new", os.path.join(self.tmp, "made")).stdout.strip()
+        for args in (("spawn", parent, "--", "true"), ("start", run, "--", "true")):
+            with self.subTest(args=args):
+                done = self.bg(broken, *args)
+                self.assertEqual(done.returncode, 2)
+                self.assertIn("no Python >= 3.12 found", done.stderr)
+                self.assertRegex(done.stderr, "cannot settle this project's stop grace: .*/scripts/py failed, its reason above; ")
+        self.assertEqual((os.path.exists(parent), os.path.exists(os.path.join(run, "pid"))), (False, False))
+        self.assertEqual(self.recorded({**broken, graces.SETTLED: "default:10"}), "35")
+
     def test_the_run_has_the_figure_its_spawn_settled_though_head_has_moved(self) -> None:
         self.commit("requires-grammar 8\nstop-grace 40\n")
         gate = os.path.join(self.tmp, "gate")  # bg-run.sh's seam: its start waits there, before its claim
