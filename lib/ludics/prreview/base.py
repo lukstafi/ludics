@@ -87,9 +87,12 @@ an unjudged push run pass. The run list is a witness only once a first run has h
 push run, the one clock of how long the tip has stood, must be older than the grace. Everything else holds, fail
 closed: an undated tip, a failed read, a file refused or not at the tip, a changed file GitHub's list lacks.
 A workflow with push runs keeps its rules, a retired one's (ludics-lite#401) included, and a push run once
-read counts for the rest of the command (``Base.push_rows``), whatever a later page leaves out (ludics-lite#550).
-BOUNDARY: what counts is a run some answer of this command showed on the branch. One GitHub left out of every
-answer cannot be known here, and the file's text is then the only witness; ``--last-green`` is a separate command.
+read counts for the rest of the command (``Base.push_rows``), whatever a later page leaves out (ludics-lite#550):
+``report`` asks the record once, before any green, and gives no verdict where it has a workflow the round took as
+having no push run. A page that leaves a run out is stale, so the next read settles it.
+BOUNDARY: a green never rests on "no push run" against an answer of the same command. A run GitHub left out of
+every answer cannot be known here, and the file's text is then the only witness; how soon a wait recovers from
+such answers is not claimed (it stops there, exit 4); ``--last-green`` is a separate command.
 A settled report names each such workflow on a ``pushless`` line, which judges nothing.
 
 WHAT A SNAPSHOT WAITS FOR. A snapshot that ends with no verdict for the tip says what holds it (``_Round.held``) in
@@ -772,6 +775,8 @@ class _Round:
     exact: str = ""
     left: str = ""
     open: list[str] = field(default_factory=lambda: [])
+    # ``never_on_push``'s lines for a settle, which ``report`` prints once the record of push runs allows them.
+    never: str = ""
     uncov_nofly: int = 0
     pend_fly: int = 0
     norun_ids: list[Want] = field(default_factory=lambda: [])
@@ -2284,7 +2289,7 @@ class Wait:
                         # evidence the way an uncovered tip's is (ludics-lite#550).
                         self.keep_pages(rnd, tip, f"(settled with no push run on {branch} for"
                                         f" {', '.join(n for _, n in rnd.norun_ids)})")
-                    rnd.out += pushless
+                    rnd.never = pushless
                     break
             elif (rnd.uncovered > 0 and rnd.tip_unjudged == 0 and rnd.inflight == 0
                   and not rnd.src_pending):
@@ -2311,7 +2316,8 @@ class Wait:
                         continue
                     if refusal:
                         rnd.out += f"           ({refusal})\n"
-                    rnd.out += proof.manual + pushless
+                    rnd.out += proof.manual
+                    rnd.never = pushless
                     waited_note = settle_why
                     self.keep_pages(rnd, tip, settle_why)
                     break
@@ -2444,7 +2450,7 @@ class Wait:
                 case "absent":
                     why = "its file is not at the tip"
                 case "pushless":
-                    why = "an earlier read of its runs had one" if wid in self.b.ran else window
+                    why = window
             if why:
                 who = shell_quote(wname)
                 return Filtered(False, refusal=f"path-filter proof not attempted: {who} has no push run on"
@@ -2457,8 +2463,7 @@ class Wait:
         return "".join(
             f"  pushless {wname} — never runs on a push: no push trigger at the tip, and no push run on {self.branch}\n"
             for wid, wname in rnd.norun_ids
-            if wid not in self.b.ran and (trigger := self.b.push_trigger(wid, tip)) is not None
-            and trigger.kind == "pushless")
+            if (trigger := self.b.push_trigger(wid, tip)) is not None and trigger.kind == "pushless")
 
     def consistency(self, rnd: _Round, tip: str) -> None:
         """ludics-lite#550: GitHub's run listing can serve a stale page while a run changes status,
@@ -3131,17 +3136,23 @@ class Wait:
         # --allow-red-base admits. A no verdict has THE ACTIVITY LINE, which names the tip too.
         full_tip = f"  tip      {tip}\n" if tip else ""
         activity = f"  activity {rnd.activity.value} {tip}\n" if self.args.snapshot and tip else ""
-        if waited_note:
+        # The record of push runs, asked here because every green passes here (NEVER RUNS ON A PUSH).
+        ran = [shell_quote(name) for wid, name in rnd.norun_ids if wid in self.b.ran]
+        torn = (f"waiting for {', '.join(ran)}: GitHub's answers disagree about its push runs on {branch}, so read again"
+                if ran and rnd.red == 0 and not no_tip_verdict else "")
+        if waited_note and not torn:
             cli.say(waited_note)
+        if not ran:
+            out += rnd.never
         # A wait that ended WITHOUT the tip's verdict says so before the red branch: an older
         # tip's red is not the tip's.
-        if no_tip_verdict:
-            if rnd.tipfly:
+        if no_tip_verdict or torn:
+            if rnd.tipfly and not torn:
                 cli.say(f"{repo} {branch}: NO VERDICT for the tip {t8} — pending: its own run of"
                         f" {rnd.tipfly_names} is still in flight; not green, not red (see above)")
             else:
-                if self.args.snapshot and rnd.held:
-                    cli.say(f"{repo} {branch}: NO VERDICT for the tip {t8} — {rnd.held}")
+                if held := torn or (rnd.held if self.args.snapshot else ""):
+                    cli.say(f"{repo} {branch}: NO VERDICT for the tip{' ' + t8 if tip else ''} — {held}")
                 cli.say(f"{repo} {branch}: NO VERDICT for the tip{' ' + t8 if tip else ''} — not green,"
                         " not red (see above)")
             sys.stdout.write(activity + out)

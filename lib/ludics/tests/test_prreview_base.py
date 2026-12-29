@@ -9,6 +9,7 @@ one input at a time, the wait loop on a fake clock (no real sleeping), and the s
 
 import hashlib
 import io
+import itertools
 import json
 import os
 import shutil
@@ -2028,6 +2029,10 @@ F, G, Z = "f" * 40, "8" * 40, "0" * 40
 HEAD_OF = {C: (7, H, B), B: (6, F, A), A: (5, G, Z)}
 
 
+# The refusal of a green that rests on no push run of ``weekly``, where an answer of the command had one.
+DISAGREE = "waiting for weekly: GitHub's answers disagree about its push runs on main, so read again"
+
+
 def gate_by(verdicts: dict[str, str]) -> base.GateRunner:
     """Source (a)'s gate per PR number: each link's head is judged as itself."""
     def gate(num: str) -> base.GateSignal | None:
@@ -2179,8 +2184,37 @@ class InterimChain(unittest.TestCase):
                 answers[self.at(B)] = runs(first[1], *seen)
                 rc, out, err, gh = base_run(answers, ["main", "--snapshot", "--interim"], clock=FakeClock(), gate=gate_by({}))
                 self.assertEqual((rc, gh.asked.count(self.at(B))), (expected, 1), out + err)
-                self.assertEqual("weekly has no push run on main, and an earlier read of its runs had one" in out, expected == 4, out)
+                self.assertEqual("NO VERDICT for the tip cccccccc — waiting for lint\n" in out, expected == 4, out)
                 self.assertEqual("  pushless weekly" in out, expected == 0, out)
+
+    def test_no_green_past_the_chain_rests_on_no_push_run_where_the_chain_read_one(self) -> None:
+        """PR #2344's second confirm: ``weekly``'s own page is empty and its file declares no push, but the chain's
+        answer at B shows a push run of it. The interim refuses, and so does the covered tip of the round after it."""
+        def at(sha: str, rid: int, created: str, wid: int = 1, name: str = "ci", **more: object) -> dict[str, object]:
+            return {"conclusion": "success", "head_sha": sha, "id": rid, "created_at": created, "workflow_id": wid,
+                    "name": name, "run_attempt": 1, **more}
+        fly: dict[str, Any] = {"status": "in_progress", "conclusion": None}
+        first = [at(C, 10, "2026-11-10T10:30:00Z", **fly), at(B, 11, "2026-11-10T10:20:00Z", **fly), at(Z, 13, "2026-11-10T10:00:00Z")]
+        ended = [at(C, 10, "2026-11-10T10:30:00Z"), at(B, 11, "2026-11-10T10:20:00Z"), first[2]]
+        weekly, page = ".github/workflows/weekly.yml", "repos/o/r/actions/workflows/%d/runs?branch=main&event=push&per_page=10"
+        for path, pages, green in (("the interim", [runs(*first)], "green, interim (tip cccccccc;"),
+                                   ("a covered tip after a reround", [runs(*first), runs(*ended)], "green (tip cccccccc)")):
+            for flag, seen in itertools.product(("--snapshot", "--wait=120"), (False, True)):
+                with self.subTest(path, flag=flag, seen=seen):
+                    answers = self._world(first)
+                    answers["repos/o/r/actions/workflows?per_page=100"] = json.dumps({"workflows": [
+                        {"id": 1, "name": "ci", "path": CI_YML}, {"id": 3, "name": "weekly", "path": weekly}]})
+                    answers[page % 1], answers[page % 3] = list(pages), runs()
+                    if len(pages) > 1:
+                        answers["repos/o/r/actions/runs/10"] = json.dumps({"status": "completed", "run_attempt": 1})
+                    answers["repos/o/r/actions/workflows/3"] = json.dumps({"path": weekly})
+                    answers[f"repos/o/r/contents/{weekly}?ref={C}"] = "on: workflow_dispatch\n"
+                    answers[self.at(B)] = runs(first[1], *([at(B, 31, "2026-11-10T10:20:00Z", 3, "weekly")] if seen else []))
+                    rc, out, err, _ = base_run(answers, ["main", flag, "--interim"], clock=FakeClock(), gate=gate_by({}))
+                    self.assertEqual(rc, 4 if seen else 0, out + err)
+                    said = "NO VERDICT for the tip cccccccc — " + DISAGREE if seen else green
+                    self.assertTrue(str(fleet_gate.verdict_line(out, "o/r")).startswith(f"o/r main: {said}"), out)
+                    self.assertFalse(seen and ("main: green" in out or "  pushless" in out), out)
 
     def test_every_reader_of_the_branchs_push_runs_records_them(self) -> None:
         # ``older_runs`` is asked only of a workflow with a run at the tip, so no report can show its record alone.
@@ -3756,6 +3790,24 @@ class LongRangePathFilterCache(unittest.TestCase):
                     self.assertIn(f"waiting for Lean\\ proofs; {self._unjudged(self.WEEKLY, commits[2])}{clause}", out.splitlines()[0])
                 else:
                     self.assertIn("outside the paths filter of Lean\\ proofs", out)
+
+    def test_no_proof_from_a_manual_run_rests_on_no_push_run_where_an_answer_had_one(self) -> None:
+        # PR #2344's second confirm: ``weekly``'s page is empty as the round reads it, and has a push run when the
+        # changed file asks again. A full manual run of the proven workflow clears that refusal, not this one.
+        ran = runs({"workflow_id": 3, "name": "weekly", "conclusion": "success", "head_sha": A})
+        for at, flag, seen in itertools.product((3, 4), ("--snapshot", "--wait=60"), (False, True)):
+            with self.subTest(manual_run_at=at, flag=flag, seen=seen):
+                commits, answers = self._weekly(changed=True)
+                started = self._manual(at)[1]
+                answers.update({k: v for k, v in started.items() if k not in answers or v == self.MANUAL_YAML or k == self.MANUAL_PAGE})
+                answers[self.WEEKLY_RUNS] = [runs(), ran if seen else runs()]
+                rc, out, err, _ = base_run(answers, ["main", flag], clock=FakeClock())
+                self.assertEqual(rc, 4 if seen else 0, out + err)
+                self.assertEqual(self.PUSHLESS_LINE in out, not seen, out)
+                self.assertEqual(f"  manual   Lean proofs — success at {commits[at][:8]} " in out, seen, out)
+                if seen:
+                    self._shown(out, DISAGREE.removeprefix("waiting for "))
+                    self.assertTrue(out.startswith("o/r main: NO VERDICT"), out)
 
     def test_the_run_list_of_a_changed_workflow_is_read_whole_afresh_and_kept(self) -> None:
         ran = runs({"workflow_id": 3, "name": "claude", "conclusion": "success", "head_sha": A})
