@@ -9,26 +9,28 @@ because a refusal costs the run-creation grace and a guess settles an absence a 
 contradict.
 
 WHAT THE BASE GAINED (ludics#552). A ``pull_request`` run reads its workflow file from the PR's merge
-commit, and the recognition refuses a head that changed any workflow file since the merge base, so for
-the head it judges that file is the base's copy. GitHub starts no run when the base alone moves, so a
-workflow the base added or changed after the head's last event never ran on it, and never will until
-the base is merged in or the PR is reopened. ``base_copy_may_run`` reads such a copy, for the recognition
-(which, past the run-creation grace, goes on past one that cannot run) and for ``base_gained`` (which names
-the ones that may, for the refusal). Closed list, everything else MAY run:
-* ``BASE_INERT_EVENTS`` start nothing on this head from the base's copy: GitHub reads the workflow files
-  present at the event's own commit
+commit, and ``range_files`` refuses a head that changed any workflow file since the merge base, so for
+every other head that file is the base's copy. GitHub starts no run when the base alone moves, so a
+workflow the base added or changed after the head's last event never ran on it. ``base_copy_reach`` reads
+such a copy, as "none" (it starts nothing for this head), "runs" (merging the base in, or reopening the PR,
+starts it) or "unread". Closed lists:
+* "none": every event is one of ``BASE_INERT_EVENTS``, or a ``pull_request`` whose ``paths:`` as
+  ``positive_paths`` reads it match no changed path, or whose ``paths-ignore:`` as ``workflow_filter`` reads
+  it covers them all. The inert ones start nothing here from the base's copy: GitHub reads the workflow
+  files present at the event's own commit
   (https://docs.github.com/en/actions/concepts/workflows-and-actions/workflows), which for a push or a
   dispatch is the pushed or chosen ref's, and for a schedule the default branch's.
-* ``pull_request`` with ``paths:`` as ``positive_paths`` reads it and no changed path matching, or with
-  ``paths-ignore:`` as ``workflow_filter`` reads it and every changed path covered.
-Not read, so taken as covering: ``branches:`` and ``types:``, any other event, any filter outside
-workflow_yaml.py's closed lists.
+* "runs": a ``pull_request`` with no key but such a filter, read, and not excluding the head.
+* "unread", taken as covering: anything else -- ``branches:``, ``types:``, any other event, any filter
+  outside workflow_yaml.py's closed lists.
+``Gained`` is what a gate asks about a head: the refusal names both covering kinds.
 
 BOUNDARY. A gain is a difference from the merge base, and when it reached the base is not read. So the
-base's copy settles nothing inside the grace, where a run of an older copy may still be on its way; and
-a gain older than the head's last push, whose run is overdue instead, is named like any other: what gets a
-run is the same. A workflow the base DELETED is no gain, and a repository's FIRST workflow that leaves the
-head out does not clear it (the provider sample shows no Actions check): both are refused, as before.
+base's copy settles nothing inside the run-creation grace, where a run of an older copy may still be on its
+way; and a gain older than the head's last push, whose run is overdue instead, is named like any other: what
+gets a run is the same. Not a gain: a workflow the base DELETED, and any gain under a head that itself
+changed a workflow file. A workflow that ran for the pull request on this head is evidence, not a gain,
+though the base has changed it since.
 
 Every gh call is the shell's, argument for argument (``--jq`` filters included), and its output is
 read the way the shell read it (see ``shtext``). The two YAML readers were checked against the
@@ -97,12 +99,12 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
-from typing import NamedTuple, cast
+from typing import Literal, NamedTuple, cast
 
 from ludics.prreview.core import GhOk, GhSession, GhUnanswered, shell_quote
 from ludics.prreview.knobs import ENV_IGNORE_MAX_COMMITS, IGNORE_MAX_COMMITS
 from ludics.prreview.workflow_yaml import (
-    UnsupportedPaths, paths_ignore_covers, positive_paths, workflow_filter, workflow_keys,
+    UnsupportedPaths, glob_ere, paths_ignore_covers, paths_miss, positive_paths, workflow_filter, workflow_keys,
 )
 from ludics.prreview.shtext import (
     after_line,
@@ -407,6 +409,17 @@ class Reads:
         return body if body else None
 
     def workflow_files_at(self, ref: str) -> list[str] | None:
+        return self._workflow_listing(ref) or None
+
+    def workflow_inventory(self, ref: str) -> list[str] | None:
+        """``workflow_files_at``, telling a ref proven to hold no workflow file ([]: the directory lists
+        none, or is established missing) from one that did not read (None)."""
+        files = self._workflow_listing(ref)
+        if files is None and "HTTP 404" in self.session.err_line() and self.absent_at(".github", "workflows", ref):
+            return []
+        return files
+
+    def _workflow_listing(self, ref: str) -> list[str] | None:
         raw = self.read(
             [
                 "api",
@@ -421,10 +434,9 @@ class Reads:
             return None
         count = head_line(raw)
         raw = after_line(raw)
-        if not is_digits(count) or int(count) <= 0 or int(count) >= self.limits.contents_dir_cap:
+        if not is_digits(count) or int(count) >= self.limits.contents_dir_cap:
             return None
-        files = [line for line in raw.split("\n") if re.search(r"\.ya?ml$", line)]
-        return files or None
+        return [line for line in raw.split("\n") if re.search(r"\.ya?ml$", line)]
 
     def absent_at(self, directory: str, leaf: str, ref: str) -> bool:
         """Whether ``<directory>/<leaf>`` is established not to be at the ref, for a file whose read
@@ -660,28 +672,47 @@ class Reads:
         return (last == "none" or self.check_apps(last) == []) and self.check_apps(base) == []
 
 
-def base_copy_may_run(body: str, files: list[str]) -> bool:
-    """May the base's copy of a workflow start a run for a pull request that changes ``files``? False
-    only for what WHAT THE BASE GAINED's closed list proves."""
+def base_copy_reach(body: str, files: list[str]) -> Literal["none", "runs", "unread"]:
+    """What the base's copy of a workflow starts for a pull request that changes ``files``
+    (WHAT THE BASE GAINED)."""
     events = workflow_keys(body)
     if events is None:
-        return True
+        return "unread"
+    reach: Literal["none", "runs", "unread"] = "none"
     for event in events:
         if event in BASE_INERT_EVENTS:
             continue
-        if event != "pull_request":
-            return True
+        keys = workflow_keys(body, event)
+        if event != "pull_request" or keys is None:
+            return "unread"
         try:
             patterns = positive_paths(body, event)
         except UnsupportedPaths:
-            return True
-        if patterns is not None:
-            # An escaped name (the list is @tsv's) cannot prove a non-match.
-            if any("\\" in f or any(p.search(f) for p in patterns) for f in files):
-                return True
-        elif not paths_ignore_covers(workflow_filter(body, event, "paths-ignore") or [], files):
-            return True
-    return False
+            return "unread"
+        ignored = workflow_filter(body, event, "paths-ignore") if "paths-ignore" in keys else []
+        if ignored is None or any(glob_ere(p) is None for p in ignored):
+            return "unread"
+        if patterns is not None and paths_miss(patterns, files) or paths_ignore_covers(ignored, files):
+            continue
+        if set(keys) - {"paths", "paths-ignore"}:
+            return "unread"
+        reach = "runs"
+    return reach
+
+
+@dataclass(frozen=True)
+class Gained:
+    """The workflow files the base added or changed since the head left it that cover the head's diff:
+    those whose trigger is read (``runs``) and those taken as covering (``unread``). ``none_for_head``:
+    the head holds no workflow, and none that the repository lists or the base holds can run for it."""
+
+    runs: tuple[str, ...] = ()
+    unread: tuple[str, ...] = ()
+    none_for_head: bool = False
+
+    @property
+    def covering(self) -> tuple[str, ...]:
+        return (*self.runs, *self.unread)
 
 
 def _merge_base(reads: Reads, head: str, base: str) -> str | None:
@@ -692,44 +723,52 @@ def _merge_base(reads: Reads, head: str, base: str) -> str | None:
     return mbase if mbase and mbase != head and not re.search(r"[^0-9a-f]", mbase) else None
 
 
-def base_gained(reads: Reads, head: str, base: str) -> list[str]:
-    """The workflow files the base added or changed since the head left it whose runs may cover the
-    head's diff (WHAT THE BASE GAINED), or [] where there are none or a read did not answer. Unlike the
-    recognition it asks nothing about other providers, so it also names a repository's first workflow."""
+def base_gained(reads: Reads, head: str, base: str) -> Gained | None:
+    """WHAT THE BASE GAINED for this head, or None where that is not established. Unlike the recognition it
+    asks nothing about other providers, so it answers for a repository's first workflow too."""
     mbase = _merge_base(reads, head, base)
     files = reads.range_files(mbase, head) if mbase else None
-    at_base = reads.workflow_files_at(base) if files else None
-    if files is None or at_base is None:
-        return []
-    at_head = reads.workflow_files_at(head)
-    if at_head is None:
-        if not reads.absent_at(".github", "workflows", head):
-            return []
-        at_head = []
-    gained: list[str] = []
+    at_base = reads.workflow_inventory(base) if files else None
+    at_head = reads.workflow_inventory(head) if at_base is not None else None
+    if files is None or at_base is None or at_head is None:
+        return None
+    runs: list[str] = []
+    unread: list[str] = []
     for path in at_base:
         body = reads.workflow_body(path, base)
         if body is None:
-            return []
+            return None
         if path in at_head:
             own = reads.workflow_body(path, head)
             if own is None:
-                return []
+                return None
             if own == body:
                 continue
-        if base_copy_may_run(body, files):
-            gained.append(path)
-    return gained
+        reach = base_copy_reach(body, files)
+        if reach != "none":
+            (runs if reach == "runs" else unread).append(path)
+    bare = not at_head and not runs and not unread and _lists_only(reads, at_base)
+    return Gained(tuple(runs), tuple(unread), bare)
+
+
+def _lists_only(reads: Reads, paths: list[str]) -> bool:
+    """Does the repository's workflow list name no file but these? One with no file, such as a code
+    scanning default setup, can run on any head."""
+    raw = reads.read(["api", f"repos/{reads.repo}/actions/workflows?per_page=100", "--jq",
+                      '((.total_count // 0) | tostring), (.workflows[] | (.path // "-"))'])
+    total, _, listed = (raw or "").partition("\n")
+    names = nonempty_lines(listed)
+    return is_digits(total) and int(total) == len(names) and set(names) <= set(paths)
 
 
 def head_within_paths_ignore(
-    reads: Reads, pr: str, head: str, base: str, ref: str, *, past_grace: bool,
+    reads: Reads, pr: str, head: str, base: str, ref: str, *, base_copies: Callable[[], bool] = lambda: False,
 ) -> str | None:
     """``head_within_paths_ignore``: the names of the workflows that explain why NO run can be
     created for this PR head (the settle line's PATHS_IGNORE_WHY), or None when that is not
     established -- every trigger of every workflow is inert here, unreachable, or a
-    ``pull_request`` whose paths-ignore covers every commit from the merge base up (or, ``past_grace``, in a
-    copy the base alone holds, WHAT THE BASE GAINED's reading), and the head,
+    ``pull_request`` whose paths-ignore covers every commit from the merge base up (or, where
+    ``base_copies`` allows it, a copy the base alone holds that WHAT THE BASE GAINED reads as none), and the head,
     the base and the head ref were the same at the end of the read as at its start."""
     repo = reads.repo
     if not ref:
@@ -770,7 +809,7 @@ def head_within_paths_ignore(
     added = [path for path in bdeclared if path not in declared]
     for path in added:
         gained = reads.workflow_body(path, base)
-        if not past_grace or gained is None or base_copy_may_run(gained, rfiles):
+        if gained is None or base_copy_reach(gained, rfiles) != "none" or not base_copies():
             return None
     listed: list[str] = list(added)
     why = ""
@@ -792,7 +831,7 @@ def head_within_paths_ignore(
         bbody = reads.workflow_body(wpath, base)
         if bbody is None:
             return None
-        if body != bbody and (not past_grace or base_copy_may_run(bbody, rfiles)):
+        if body != bbody and (base_copy_reach(bbody, rfiles) != "none" or not base_copies()):
             return None
         evs = workflow_keys(body, "")
         if not evs:

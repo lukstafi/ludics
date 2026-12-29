@@ -8,7 +8,7 @@ override's waiver (``apply_waiver`` and the typed keys below, #392/#1098; a canc
 (``workflows.head_within_paths_ignore``, #176), and past it, with no check either, is green only
 when that recognition clears it or the repository has no workflow (ludics#1658: an Actions outage
 creates no run, and is no path filter). Past it, a workflow the base gained that may cover the head
-(workflows.py, WHAT THE BASE GAINED; ludics#552) is named with what gets a run, and ends a wait. On a round with no verdict, ``checks`` and
+is named with what gets a run (THE GAINS, below). On a round with no verdict, ``checks`` and
 ``merge`` also look for jobs that never got a runner (runners.py, #560/#728): named in the report,
 they end the wait, unless ``merge --wait``'s one recovery keeps it. Under a wait, a round's read
 that did not answer -- the head's (ludics-lite#795), the check runs' or the workflow runs'
@@ -49,6 +49,15 @@ Boundary: a ``PR_EVENTS`` run of any workflow ends the question, as does a close
 stopped run decides the whole head first, whatever started it, but says nothing of a check ``--check``
 names that has yet to appear; and a matched ``--check`` still reads no run at all.
 
+THE GAINS (ludics#552). A workflow the base added or changed since the head left it, and that covers the
+head's diff (workflows.py, WHAT THE BASE GAINED), never ran on the head, so past the grace a head with no
+build check is no ABSENT over it: 4, naming it and what gets a run, and a wait ends there. That holds also
+for a head whose only runs left no build check. One that leaves the head out holds nothing.
+Boundary: ``judge_gains`` says whether a gain decides, asked once and only where one may. ``checks`` and
+``merge`` answer no where the merge rests on other evidence too (a merge build, --evidence-base): there every
+verdict and every wait is what it was, and only a head that is no verdict anyway has its gains named. None,
+``base``'s merged heads: they are not looked for.
+
 The shell's comments above each of those functions carry the incident history and every review
 round's reason; read them there before changing a rule here. What changed in the port is the
 mechanism only: the globals the shell threaded through command substitutions (VERDICT, CHECK_*,
@@ -62,8 +71,8 @@ import math
 import re
 import shlex
 import sys
-from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field, replace
 from typing import Literal, assert_never
 
 from ludics import cli
@@ -78,7 +87,7 @@ from ludics.prreview.pushlog import Push, read_push
 from ludics.prreview.jobsteps import diagnostic as step_diagnostic
 from ludics.prreview.runners import HeadRun, Idle, Orphan, Recover, Stop, Wait, report_line, scan
 from ludics.prreview.shtext import herestring_lines, is_digits, placeholder, tab_fields
-from ludics.prreview.workflows import RecognitionLimits, Reads, base_gained, head_within_paths_ignore
+from ludics.prreview.workflows import Gained, RecognitionLimits, Reads, base_gained, head_within_paths_ignore
 
 DEFAULT_ADVISORY = knobs.DEFAULT_ADVISORY
 ADVISORY_FILE = ".github/ship-pr-advisory-checks"
@@ -312,10 +321,11 @@ class RunSignal:
     # recognition did not clear (ludics#1658), which ``check`` asks about a conflict at once, as
     # it asks about an ABSENT head: GitHub creates no run for a head it cannot merge.
     runless: bool = False
-    # On a ``runless`` 4: the workflows the base gained that may cover the head (``Gate.base_gained``).
-    # A wait ends on it: GitHub starts no run when the base alone moves, and what gets one is the same
-    # where the run is only overdue (workflows.py's BOUNDARY).
-    base_gained: list[str] = field(default_factory=lambda: list[str]())
+    # On a 4 past the grace: the covering gains it names (THE GAINS), and whether they decide it, which
+    # ends a wait: GitHub starts no run when the base alone moves, and what gets one is the same where
+    # the run is only overdue (workflows.py's BOUNDARY).
+    gained: Gained | None = None
+    decided: bool = False
     # On a 4: the head's age as ``reason`` first spells it, "" where the reason names none. It is the
     # one part of a reason that moves with the clock alone, so a wait leaves it out when it asks
     # whether its reason changed (ludics#2023).
@@ -368,8 +378,14 @@ class Gate:
     check_lines: str = ""
     # The held lines the report carries (``RunSignal.holds``), for ``base``'s merged-head check.
     check_holds: str = ""
-    # The last round's ``RunSignal.base_gained``.
-    base_gained: list[str] = field(default_factory=lambda: list[str]())
+    # THE GAINS: whether one decides, or None not to look; its answer; the last round's ``RunSignal.gained``;
+    # whether that round's 4 waits for a run to be created, none being in flight or stopped; and the
+    # established answers, by head and base.
+    judge_gains: Callable[[], bool] | None = None
+    _gains_decide: bool | None = None
+    gained: Gained | None = None
+    awaits_creation: bool = False
+    _gained_at: dict[tuple[str, str], Gained] = field(default_factory=lambda: dict[tuple[str, str], Gained]())
     # Heartbeat-only job evidence (#1112), enabled by checks, never folded into the verdict.
     steps_on: bool = False
     # The wait lists all pending checks, even if a check has no Actions job URL to inspect.
@@ -1169,7 +1185,8 @@ class Gate:
         unproven = ""
         if runs == 0 and (not past or checks == 0):
             reads = Reads(self.session, repo, self.config.limits, self.is_advisory)
-            why = head_within_paths_ignore(reads, pr, sha, base_sha, head_ref, past_grace=past)
+            why = head_within_paths_ignore(
+                reads, pr, sha, base_sha, head_ref, base_copies=lambda: past and self.gains_decide())
             if why is not None:
                 return RunSignal(
                     0,
@@ -1194,6 +1211,9 @@ class Gate:
                 unproven = (f"; {repo} has no workflow to create one, but another app's check may still appear: the"
                             " base and the last merged pull request do not show that none posts any")
         hold = self._grace_hold(at, seen_text, sha, pr, waived_runs, unproven)
+        # Not under a selection, whose own answer for a head no check can still come to is 2.
+        if hold is None and checks == 0 and not self.select and not closed_at and self.gains_decide():
+            hold = self._gain_hold(sha, base_sha, f"{seen_text} in the {fmt_age(age)} since it appeared", age, waived_runs)
         return hold or RunSignal(
             0,
             0,
@@ -1310,18 +1330,14 @@ class Gate:
         if none:
             return RunSignal(0, 0, waived_runs, self._absent_no_workflow(age))
         because = f" ({reads.range_unproven})" if reads.range_unproven else ""
-        gained = base_gained(reads, sha, base_sha)
-        if gained:
-            return RunSignal(
-                4,
-                0,
-                waived_runs,
-                f"no workflow run exists for this head in the {fmt_age(age)} since it appeared, and"
-                f" {gained_remedy(gained)}",
-                runless=True,
-                base_gained=gained,
-                age=fmt_age(age),
-            )
+        gained = self._read_gained(sha, base_sha)
+        if isinstance(gained, Gained):
+            seen = f"no workflow run exists for this head in the {fmt_age(age)} since it appeared"
+            if gained.covering:
+                return self._gain_signal(gained, seen, age, waived_runs)
+            if gained.none_for_head and self.gains_decide():
+                return RunSignal(0, 0, waived_runs, f"{seen}, and none can be created: the head holds no workflow, and no"
+                                                    " workflow of the base's can run for it")
         return RunSignal(
             4,
             0,
@@ -1463,14 +1479,49 @@ class Gate:
                             f"  stopped  workflow run {run.rid} ({shlex.quote(run.name)}, {label}){note}\n"
                         )
 
-    def read_base_gained(self) -> list[str]:
-        """``base_gained`` for the head and base this gate last read, also inside the creation grace,
-        where a round does not ask: only a caller that knows the base moved after the head can say
-        there that no run is coming. [] for a head that has a run."""
-        if self.run_state:
-            return []
+    def gains_decide(self) -> bool:
+        if self._gains_decide is None:
+            self._gains_decide = self.judge_gains is not None and self.judge_gains()
+        return self._gains_decide
+
+    def _read_gained(self, sha: str, base_sha: str) -> Gained | GhUnanswered | None:
+        """THE GAINS of this head over this base, without the workflows that ran for the pull request on it;
+        the read that went unanswered; or None where they are not established, or not looked for."""
+        if self.judge_gains is None:
+            return None
         reads = Reads(self.session, self.repo, self.config.limits, self.is_advisory)
-        return self.base_gained or base_gained(reads, self.check_sha, self.gate_base)
+        found = self._gained_at.get((sha, base_sha)) or base_gained(reads, sha, base_sha)
+        if found is None:
+            return reads.unanswered
+        self._gained_at[sha, base_sha] = found
+        if not found.covering:
+            return found
+        ran = {reads.workflow_path(wid) for wid in {r.wid for r in self._round_runs or [] if r.event in PR_EVENTS}}
+        return replace(found, runs=tuple(p for p in found.runs if p not in ran),
+                       unread=tuple(p for p in found.unread if p not in ran))
+
+    def _gain_signal(self, gained: Gained, seen: str, age: int | None, waived_runs: list[WaivedRun]) -> RunSignal:
+        return RunSignal(4, 0, waived_runs, f"{seen}, and {gained_remedy(gained)}", runless=True, gained=gained,
+                         decided=self.gains_decide(), age=fmt_age(age))
+
+    def _gain_hold(
+        self, sha: str, base_sha: str, seen: str, age: int | None, waived_runs: list[WaivedRun],
+    ) -> RunSignal | None:
+        """THE GAINS for a head whose finished runs left no build check behind, which the clock would call
+        ABSENT: the 4 over a covering one, the 3 of a read that did not answer, or None."""
+        gained = self._read_gained(sha, base_sha)
+        if isinstance(gained, GhUnanswered):
+            return RunSignal(3, 0, waived_runs, f"{self.session.err_line() or 'it did not answer'}; {seen}, and what the"
+                             " base gained since could not be read", unread=self._failure_of(gained),
+                             unread_what=f"read what the base of @{sha[:8]} gained in {self.repo}")
+        return self._gain_signal(gained, seen, age, waived_runs) if gained is not None and gained.covering else None
+
+    def named_gains(self) -> Gained | None:
+        """The covering gains to name in a refusal of this gate's last 4, also inside the creation grace,
+        where a round does not look: only a caller that knows the base moved after the head can say
+        there that no run is coming. None where that 4 waits for a run or a check that exists."""
+        found = self.gained or (self._read_gained(self.check_sha, self.gate_base) if self.awaits_creation else None)
+        return found if isinstance(found, Gained) and found.covering else None
 
     def has_red_pr_run(self) -> bool:
         """Reopening can only replace a pull_request failure. A green PR run beside a
@@ -1699,8 +1750,7 @@ class Gate:
           (ludics#1097) once the rounds have been held THAT way for the grace, counted apart from
           the quiet time before it: no check run comes of a stopped run until someone re-runs it,
           and the grace is what lets a re-run just sent show as a run in flight first.
-        - a run-less head past the creation grace that a workflow the base gained may cover
-          (``base_gained``, ludics#552) ends the wait at once.
+        - a head past the creation grace that a gain decides (THE GAINS) ends the wait at once.
 
         A wait says what it waits for before its first pause, and again when that changes
         (ludics#2023); the heartbeat repeats it. What changes is the reason, not the moving parts of
@@ -1752,6 +1802,7 @@ class Gate:
                 budget.waited = False
             stopped = False
             runless = False
+            decided = False
             grace_ends: int | None = None
             self.run_state = ""
             self._round_runs = None
@@ -1788,7 +1839,8 @@ class Gate:
             nomatch = ""
             run_holds = ""
             self.check_holds = ""
-            self.base_gained = []
+            self.gained = None
+            self.awaits_creation = False
             if self.select and self.check_total == 0:
                 # A selection that matches no check run yet asks the run list one question: can a
                 # matching run still appear? A run in flight, or a head inside the creation grace with
@@ -1876,7 +1928,9 @@ class Gate:
                             self.check_holds = run_holds
                             stopped = sig.stopped
                             runless = sig.runless
-                            self.base_gained = sig.base_gained
+                            self.gained = sig.gained
+                            decided = sig.decided
+                            self.awaits_creation = sig.runless or sig.grace_ends is not None
                             grace_ends = sig.grace_ends
                     case _:
                         if self.run_waived and self.verdict in ("green", "absent"):
@@ -2000,7 +2054,7 @@ class Gate:
             now = self.clock.now()
             if self.verdict not in ("pending", "unjudged") and not keep and not self.settling():
                 break
-            if self.base_gained and not keep:
+            if decided and not keep:
                 break
             if now >= deadline:
                 break
@@ -2134,14 +2188,20 @@ RUNNING_SHOWN = 3
 RUNNING_CHARS = 160
 
 
-def gained_remedy(gained: list[str]) -> str:
+def gained_remedy(gained: Gained) -> str:
     """What the base gained and what gets it run on the head, for every refusal that rests on it. No
     dispatch: GitHub would read the workflow file at the head, which lacks the base's (WHAT THE BASE
     GAINED)."""
-    return (f"the base has added or changed {', '.join(shlex.quote(path) for path in gained)} since this head left it,"
-            " which covers this head's diff (or has a trigger this gate does not read) and has no run on it."
-            " GitHub starts none when the base alone moves, so this is not waited for. To get a run, merge the base"
-            " in and push, or close and reopen the PR")
+    def names(paths: tuple[str, ...]) -> str:
+        return ", ".join(shlex.quote(path) for path in paths)
+    text = (f"the base has added or changed {names(gained.covering)} since this head left it, which covers this head's"
+            " diff and has no run on it. GitHub starts none when the base alone moves. To get a run, merge the base in and"
+            " push, or close and reopen the PR")
+    if gained.unread:
+        text += (f". Not certain for {names(gained.unread)}: its trigger has an event, types:, branches: or a filter that"
+                 " this gate does not read, and is only taken as covering. If it starts no run then, verify the head"
+                 " locally and have the maintainer merge it with --allow-no-verdict")
+    return text
 
 
 def running_list(names: list[str]) -> str:

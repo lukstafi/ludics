@@ -448,6 +448,12 @@ def positive_paths(text: str, event: str) -> list[re.Pattern[str]] | None:
     return patterns
 
 
+def paths_miss(patterns: list[re.Pattern[str]], files: list[str]) -> bool:
+    """No changed path matches a ``positive_paths`` list. The names are @tsv fields: an escaped one
+    cannot prove a non-match, nor can an empty list."""
+    return bool(files) and all("\\" not in f and not any(p.search(f) for p in patterns) for f in files)
+
+
 def paths_ignore_covers(patterns: list[str], files: list[str]) -> bool:
     """Every changed path matches some pattern. EVERY pattern is translated before anything is
     matched, so one that does not translate fails the whole question rather than just itself."""

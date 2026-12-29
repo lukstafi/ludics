@@ -1265,7 +1265,9 @@ clear — an Actions outage or a startup failure created no run (ludics#1658), w
 filter. Exit 3, naming the read: a head whose push does not read and whose absence only that clock
 would settle, unless the PR's `closed_at` bounds it. Where the base gained a workflow since the head
 left it that may cover the head, the exit 4 past the grace names it and what gets a run, never a wait
-(ludics#552); one that leaves the head out holds nothing past the grace, for `merge` or its `--wait` re-run. Exit 1: a run
+(ludics#552), also over runs of other workflows that left no build check; one that leaves the head out,
+a repository's first workflow included, holds nothing past the grace, for `merge` or its `--wait` re-run.
+A merge with a merge build or `--evidence-base` keeps the verdicts and waits it had. Exit 1: a run
 that concluded red without producing a check to be red, over a green, pending or stopped check
 alike. Exit 0: green over a finished, judged run list; a checkless head in a
 repository with no workflow at all, past the grace or, where neither the base nor the last merged

@@ -191,7 +191,7 @@ from ludics.prreview.drift import (
 from ludics.prreview.clock import Clock, clock_from_env
 from ludics.prreview.gate import Gate, GateConfig, RunKey, gained_remedy, load_gate_config
 from ludics.prreview.mergebuild import (
-    CONFIG_FILE, BuildConfig, BuildVerdict, Ceiling, SlotOverride, clone_of, clone_preflight, merge_build,
+    CONFIG_FILE, BuildConfig, BuildVerdict, Ceiling, SlotOverride, builds_merges, clone_of, clone_preflight, merge_build,
     owed_evidence, post_merge, read_config, read_turns, refresh_build,
     retained_build_logs, slot_override,
 )
@@ -1140,7 +1140,7 @@ class Merge:
         that passes on the SAME head. A gateway resend needs a fresh invocation if the base moved.
 
         A moved base starts no run for the head (ludics#552), so a refusal over a workflow the move
-        brought (``Gate.read_base_gained``) says how to get one, and never to wait."""
+        brought (``Gate.named_gains``) says how to get one, and never to wait."""
         repo, pr = self.repo, self.num
         gated = self.gate.check_sha
         was = self.gate.gate_base
@@ -1166,9 +1166,9 @@ class Merge:
         )
         rc = self.gate.check(pr, 0)
         if rc != 0:
-            gained = self.gate.read_base_gained() if rc == 4 and self.gate.verdict == "unjudged" else []
+            gained = self.gate.named_gains() if rc == 4 and self.gate.verdict == "unjudged" else None
             said = f"NOT merged: {repo}#{pr}'s base moved since its ABSENT verdict was read, and"
-            if gained:
+            if gained is not None:
                 fail(rc, f"{said} {gained_remedy(gained)}. Then re-run merge.")
             fail(
                 rc,
@@ -1222,6 +1222,8 @@ class Merge:
         gate.recover = self.recovery if opts.wait_for > 0 else None
         # --rerun-failed-once (#1065): the wait settles a red before the recovery may rerun it.
         gate.settle = gate.recover_red = opts.rerun_failed_once
+        gate.judge_gains = lambda: not opts.evidence_base and not builds_merges(
+            self.session, repo, self.config.limits.contents_dir_cap)
         rc = gate.check(pr, opts.wait_for, waive=bool(opts.override))
         gate.recover = None
         gate.settle = gate.recover_red = False
@@ -1312,12 +1314,8 @@ class Merge:
                             "passed either (see above).",
                         ),
                     ))
-                elif gate.base_gained:
-                    fail(
-                        4,
-                        f"REFUSING to merge {repo}#{pr}: {gained_remedy(gate.base_gained)}. Then re-run merge.",
-                        "Only a maintainer who verified the head locally merges it unread, with --allow-no-verdict.",
-                    )
+                elif gate.gained is not None:
+                    fail(4, f"REFUSING to merge {repo}#{pr}: {gained_remedy(gate.gained)}. Then re-run merge.")
                 elif waived > 0:
                     fail(
                         4,

@@ -124,6 +124,8 @@ BASE_ADVANCED=""
 ADVANCE_ADDS_WORKFLOW=""
 ADDED_YAML=""
 WORKFLOW_YAML_ADVANCED=""
+HEAD_WORKFLOWS=""                      # 404 = the head holds no .github/workflows directory
+MERGE_BUILD_BODY=""                    # nonempty = the repository's merge-build config
 DOCS_PATHS_YAML='name: docs-check
 on:
   pull_request:
@@ -306,6 +308,8 @@ reset_fixture() {
   ADVANCE_ADDS_WORKFLOW=""
   ADDED_YAML="$DOCS_PATHS_YAML"
   WORKFLOW_YAML_ADVANCED=""
+  HEAD_WORKFLOWS=""
+  MERGE_BUILD_BODY=""
   rm -f "$TEST_ROOT/base-advanced" "$TEST_ROOT/merged"
   : >"$MERGE_LOG"
   rm -f "$TEST_ROOT/pulls.calls" "$TEST_ROOT/CHECK_RUNS_SEQ.calls" "$TEST_ROOT/RUNS_SEQ.calls" "$TEST_ROOT/HEAD_SEQ.calls"
@@ -422,7 +426,7 @@ gh() {
   # --- the recognition's feeds ---------------------------------------------------------------
   "repos/$REPO/actions/workflows?per_page=100")
     response=$(jq -c --arg t "$WORKFLOW_TOTAL" --arg added "$(advanced_adds && echo 1)" \
-      '(if $added == "" then . else .workflows += [{id:2,name:"docs-check",state:"active"}] end)
+      '(if $added == "" then . else .workflows += [{id:2,name:"docs-check",state:"active",path:".github/workflows/docs-check.yml"}] end)
        | . + {total_count: (if $t == "" then (.workflows | length) else ($t | tonumber) end)}' \
       <<<"$WORKFLOWS_JSON")
     ;;
@@ -462,6 +466,10 @@ gh() {
       '[$f[] | {type:"file", path:.}] + [$d[] | {type:"dir", path:.}]')
     ;;
   "repos/$REPO/contents/.github/workflows?ref="*)
+    if [ "$HEAD_WORKFLOWS" = 404 ]; then
+      echo "gh: Not Found (HTTP 404)" >&2
+      return 1
+    fi
     response=$(jq -cn --argjson f "$WORKFLOW_DIR_HEAD" --argjson d "$WORKFLOW_DIR_OTHER" \
       '[$f[] | {type:"file", path:.}] + [$d[] | {type:"dir", path:.}]')
     ;;
@@ -481,12 +489,15 @@ gh() {
   # No merge-build config (#611), exact for the same reason: a merge --wait run outside a clone
   # of $REPO reads it before the wait (#944), and a workflow file read as one would refuse it.
   "repos/$REPO/contents/.github/ship-pr-merge-build")
+    if [ -n "$MERGE_BUILD_BODY" ]; then
+      gh_fixture_answer "$MERGE_BUILD_BODY"
+      return 0
+    fi
     echo "gh: Not Found (HTTP 404)" >&2
     return 1
     ;;
-  "repos/$REPO/contents/.github" | "repos/$REPO/contents/.github?ref=$HEAD_SHA")
-    response=$(advisory_listing "$ADVISORY_DIR") || return 1
-    ;;
+  "repos/$REPO/contents/.github") response=$(advisory_listing "$ADVISORY_DIR") || return 1 ;;
+  "repos/$REPO/contents/.github?ref=$HEAD_SHA") response=$(advisory_listing '["dependabot.yml"]') ;;
   "repos/$REPO/contents") response=$(advisory_listing "$ADVISORY_ROOT") || return 1 ;;
   "repos/$REPO/contents/"*"?ref=$BASE_SHA")
     response="${WORKFLOW_YAML_BASE:-$WORKFLOW_YAML}"
@@ -1343,6 +1354,14 @@ test_merge_judges_a_workflow_the_moved_base_changed() {
     [ -z "$flag" ] || run_merge "$flag"
     assert_eq "$MERGE_RC" 4 "a changed workflow that covers the head now is refused ($MERGE_OUTPUT)"
     assert_gained ci.yml "changed${flag:+, $flag}"
+    # A trigger that need not accept what the remedy does is not promised a run.
+    WORKFLOW_YAML_ADVANCED="${UNFILTERED_YAML/  pull_request:/  pull_request:
+    types: [opened]}"
+    : >"$MERGE_LOG"
+    run_merge ${flag:+"$flag"}
+    assert_eq "$MERGE_RC" 4 "a changed workflow with a types filter is refused ($MERGE_OUTPUT)"
+    assert_gained ci.yml "types${flag:+, $flag}"
+    assert_contains "$MERGE_OUTPUT" "Not certain for .github/workflows/ci.yml" "the remedy is qualified"
     # What this gate cannot read may cover the head.
     WORKFLOW_YAML_ADVANCED="${DOCS_IGNORED_YAML/\"**.md\"/*md}"
     : >"$MERGE_LOG"
@@ -1354,6 +1373,81 @@ test_merge_judges_a_workflow_the_moved_base_changed() {
     run_merge ${flag:+"$flag"}
     assert_eq "$MERGE_RC" 0 "a changed workflow that still leaves the head out merges ($MERGE_OUTPUT)"
     assert_contains "$MERGE_OUTPUT" ": ABSENT" "on the absence"
+  done
+}
+
+# A head whose only runs left no build check is ABSENT too, on the clock alone. A run of another workflow
+# is no evidence for the one the base gained, judged or advisory, in the re-gate and in a --wait re-run,
+# past the grace and inside it; a run of the gained workflow itself is.
+test_a_run_of_another_workflow_does_not_answer_for_a_gained_one() {
+  local name age
+  for name in ci claude; do
+    for age in 5 3600; do
+      reset_fixture
+      WORKFLOW_YAML="$DOCS_IGNORED_YAML"
+      retune BUILD_ADVISORY='^claude$'
+      RUNS_SEQ=("$(runs_json '[{"name":"'"$name"'","status":"completed","conclusion":"success","event":"pull_request"}]')")
+      CHECK_RUNS_SEQ=("$(check_runs_json '[{"name":"claude","status":"completed","conclusion":"success","app":{"slug":"github-actions"}}]')")
+      BASE_ADVANCED=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
+      ADVANCE_ADDS_WORKFLOW=1
+      WORKFLOW_PATH_2=.github/workflows/docs-check.yml
+      if [ "$age" = 5 ] && [ "$name" = ci ]; then
+        # Only the clock calls this head ABSENT, so inside the grace nothing has merged it yet.
+        PUSH_AGE=5
+        run_merge
+        assert_eq "$MERGE_RC" 4 "$name, inside the grace ($MERGE_OUTPUT)"
+        continue
+      fi
+      PUSH_AGE=$age
+      run_merge
+      assert_eq "$MERGE_RC" 4 "$name, age $age: the re-gate refuses ($MERGE_OUTPUT)"
+      assert_contains "$MERGE_OUTPUT" ": ABSENT" "$name, age $age: after an absence on the old base"
+      assert_gained docs-check.yml "$name, age $age"
+      PUSH_AGE=3600
+      run_merge --wait=30
+      assert_eq "$MERGE_RC" 4 "$name: so does the --wait re-run ($MERGE_OUTPUT)"
+      assert_gained docs-check.yml "$name, --wait"
+    done
+  done
+  reset_fixture
+  WORKFLOW_YAML="$DOCS_IGNORED_YAML"
+  WORKFLOW_YAML_ADVANCED="$UNFILTERED_YAML"
+  BASE_ADVANCED=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
+  RUNS_SEQ=("$(runs_json '[{"name":"ci","status":"completed","conclusion":"success","event":"pull_request"}]')")
+  run_merge
+  assert_eq "$MERGE_RC" 0 "a changed workflow that ran on the head is evidence ($MERGE_OUTPUT)"
+}
+
+# A merge that rests on other evidence too, a merge build or --evidence-base, keeps every verdict it had:
+# a gain that leaves the head out clears nothing, and one that covers a head whose runs left no check
+# refuses nothing. What is refused anyway still says what gets a run.
+test_a_merge_with_other_evidence_keeps_its_verdicts() {
+  local with flag
+  for with in build evidence-base; do
+    reset_fixture
+    flag=""
+    if [ "$with" = build ]; then
+      MERGE_BUILD_BODY=$'command true\ninput *\ntimeout 120'
+    else
+      flag=--evidence-base=7171717171717171717171717171717171717171
+    fi
+    WORKFLOW_YAML="$DOCS_IGNORED_YAML"
+    BASE_ADVANCED=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
+    ADVANCE_ADDS_WORKFLOW=1
+    WORKFLOW_PATH_2=.github/workflows/docs-check.yml
+    : >"$TEST_ROOT/base-advanced"
+    ADDED_YAML="$UNCOVERING_YAML"
+    run_merge ${flag:+"$flag"}
+    assert_eq "$MERGE_RC" 4 "$with: a gain that leaves the head out clears nothing ($MERGE_OUTPUT)"
+    assert_not_contains "$MERGE_OUTPUT" ": ABSENT" "$with: as before"
+    ADDED_YAML="$DOCS_PATHS_YAML"
+    run_merge ${flag:+"$flag"}
+    assert_eq "$MERGE_RC" 4 "$with: a covering gain is refused, as before ($MERGE_OUTPUT)"
+    assert_gained docs-check.yml "$with"
+    RUNS_SEQ=("$(runs_json '[{"name":"ci","status":"completed","conclusion":"success","event":"pull_request"}]')")
+    run_merge ${flag:+"$flag"}
+    assert_contains "$MERGE_OUTPUT" ": ABSENT" "$with: a head whose runs left no check is ABSENT, as before ($MERGE_OUTPUT)"
+    assert_not_contains "$MERGE_OUTPUT" "the base has added or changed" "$with: and no gain refuses it"
   done
 }
 
@@ -1384,17 +1478,38 @@ test_merge_lands_an_absent_verdict_over_an_added_workflow_that_leaves_it_out() {
 }
 
 # A repository's FIRST workflow, added by the move: the recognition stops at the provider sample (no
-# merged pull request shows a check), and the refusal still names what covers the head.
-test_merge_names_a_first_workflow_the_moved_base_added() {
+# merged pull request shows a check), so the gains answer alone, whether the head lacks the workflows
+# directory or holds one without a workflow file (a .gitkeep, which the listing leaves out).
+test_merge_judges_a_first_workflow_the_moved_base_added() {
+  local shape flag
+  for shape in missing empty; do
+    for flag in "" --wait=30; do
+      reset_fixture
+      no_workflow
+      [ "$shape" = empty ] || HEAD_WORKFLOWS=404
+      WORKFLOW_PATH_2=.github/workflows/docs-check.yml
+      BASE_ADVANCED=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
+      ADVANCE_ADDS_WORKFLOW=1
+      [ -z "$flag" ] || : >"$TEST_ROOT/base-advanced"
+      run_merge ${flag:+"$flag"}
+      assert_eq "$MERGE_RC" 4 "$shape $flag: one that covers the head is refused ($MERGE_OUTPUT)"
+      assert_gained docs-check.yml "$shape $flag"
+      ADDED_YAML="$UNCOVERING_YAML"
+      run_merge ${flag:+"$flag"}
+      assert_eq "$MERGE_RC" 0 "$shape $flag: one that leaves it out holds nothing ($MERGE_OUTPUT)"
+      assert_contains "$MERGE_OUTPUT" "the head holds no workflow, and no workflow of the base's can run for it" "$shape $flag"
+    done
+  done
+  # A workflow the repository lists with no file at either end may run on any head.
   reset_fixture
   no_workflow
-  ADVISORY_DIR='[]' # .github holds no workflows directory at the head
-  WORKFLOW_PATH_2=.github/workflows/docs-check.yml
+  WORKFLOWS_JSON='{"workflows":[{"id":3,"name":"CodeQL","state":"active","path":"dynamic/github-code-scanning/codeql"}]}'
   BASE_ADVANCED=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
   ADVANCE_ADDS_WORKFLOW=1
+  ADDED_YAML="$UNCOVERING_YAML"
+  : >"$TEST_ROOT/base-advanced"
   run_merge
-  assert_eq "$MERGE_RC" 4 "a first workflow that covers the head is refused ($MERGE_OUTPUT)"
-  assert_gained docs-check.yml "a first workflow"
+  assert_eq "$MERGE_RC" 4 "a listed workflow with no file is no proof of absence ($MERGE_OUTPUT)"
 }
 
 # A base that moved without touching what the recognition reads is gated again and merged: the
@@ -3323,7 +3438,9 @@ tests=(
   test_the_gained_workflow_s_remedy_merges
   test_merge_judges_a_workflow_the_moved_base_changed
   test_merge_lands_an_absent_verdict_over_an_added_workflow_that_leaves_it_out
-  test_merge_names_a_first_workflow_the_moved_base_added
+  test_merge_judges_a_first_workflow_the_moved_base_added
+  test_a_run_of_another_workflow_does_not_answer_for_a_gained_one
+  test_a_merge_with_other_evidence_keeps_its_verdicts
   test_merge_lands_an_absent_verdict_the_moved_base_still_settles
 )
 

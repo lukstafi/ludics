@@ -30,10 +30,10 @@ from ludics.prreview.budget import Budget
 from ludics.prreview.clock import FuncClock
 from ludics.prreview import gate as gate_module, merge as merge_module
 from ludics.prreview.gate import (
-    Gate, RunKey, WaivedRun, advisory_parse, job_waiver, load_gate_config, run_waiver, running_list,
+    Gate, RunKey, WaivedRun, advisory_parse, gained_remedy, job_waiver, load_gate_config, run_waiver, running_list,
 )
 from ludics.prreview.runners import Idle, Recover, Wait
-from ludics.prreview.workflows import base_copy_may_run
+from ludics.prreview.workflows import Gained, base_copy_reach
 
 
 def grep_refuses_in(locale: str, pattern: str) -> bool:
@@ -334,26 +334,37 @@ class WorkflowYaml(unittest.TestCase):
     def test_what_a_base_s_copy_may_run_on_a_head(self) -> None:
         """WHAT THE BASE GAINED's closed list (ludics#552): each line outside it may cover the head."""
         pr = "on:\n  pull_request:\n"
-        for runs, name, text in (
-            (False, "a paths filter that misses", pr + '    paths: ["src/**"]\n'),
-            (False, "a paths-ignore that covers", pr + '    paths-ignore: ["docs/**"]\n'),
-            (False, "no pull request event", "on:\n  push:\n  schedule:\n    - cron: '0 3 * * 1'\n  workflow_dispatch:\n"),
-            (False, "inert events in the flow form", "on: [workflow_call, merge_group, push]\n"),
-            (True, "a paths filter that matches", pr + '    paths: ["src/**", "docs/*.md"]\n'),
-            (True, "a paths-ignore that leaves the path", pr + '    paths-ignore: ["src/**"]\n'),
-            (True, "no filter", pr),
-            (True, "no filter, in the flow form", "on: [push, pull_request]\n"),
-            (True, "a negated path", pr + '    paths: ["src/**", "!src/a"]\n'),
-            (True, "both filters", pr + '    paths: ["src/**"]\n    paths-ignore: ["docs/**"]\n'),
-            (True, "an alias for a filter", pr + "    paths-ignore: *docs\n"),
-            (True, "a branches filter, which is not read", pr + "    branches: [release]\n"),
-            (True, "a pull_request_target", 'on:\n  pull_request_target:\n    paths: ["src/**"]\n'),
-            (True, "a review event", "on: pull_request_review\n"),
-            (True, "a file that does not parse", "on:\n\tpull_request:\n"),
+        for reach, name, text in (
+            ("none", "a paths filter that misses", pr + '    paths: ["src/**"]\n'),
+            ("none", "a paths-ignore that covers", pr + '    paths-ignore: ["docs/**"]\n'),
+            ("none", "no pull request event", "on:\n  push:\n  schedule:\n    - cron: '0 3 * * 1'\n  workflow_dispatch:\n"),
+            ("none", "inert events in the flow form", "on: [workflow_call, merge_group, push]\n"),
+            ("runs", "a paths filter that matches", pr + '    paths: ["src/**", "docs/*.md"]\n'),
+            ("runs", "a paths-ignore that leaves the path", pr + '    paths-ignore: ["src/**"]\n'),
+            ("runs", "no filter", pr),
+            ("runs", "no filter, in the flow form", "on: [push, pull_request]\n"),
+            ("unread", "a negated path", pr + '    paths: ["src/**", "!src/a"]\n'),
+            ("unread", "both filters", pr + '    paths: ["src/**"]\n    paths-ignore: ["docs/**"]\n'),
+            ("unread", "an alias for a filter", pr + "    paths-ignore: *docs\n"),
+            ("unread", "a branches filter, which is not read", pr + "    branches: [release]\n"),
+            ("unread", "a types filter", pr + "    types: [opened]\n"),
+            ("none", "a types filter beside one that misses", pr + '    types: [opened]\n    paths: ["src/**"]\n'),
+            ("unread", "a pull_request_target", 'on:\n  pull_request_target:\n    paths: ["src/**"]\n'),
+            ("unread", "a review event", "on: pull_request_review\n"),
+            ("unread", "a file that does not parse", "on:\n\tpull_request:\n"),
         ):
             with self.subTest(name):
-                self.assertEqual(base_copy_may_run(text, ["docs/a.md"]), runs)
-        self.assertTrue(base_copy_may_run(pr + '    paths: ["src/**"]\n', ["docs/a\\tb.md"]), "an escaped name")
+                self.assertEqual(base_copy_reach(text, ["docs/a.md"]), reach)
+        self.assertEqual(base_copy_reach(pr + '    paths: ["src/**"]\n', ["docs/a\\tb.md"]), "runs", "an escaped name")
+
+    def test_the_remedy_promises_a_run_only_to_a_trigger_it_read(self) -> None:
+        remedy = "merge the base in and push, or close and reopen the PR"
+        sure = gained_remedy(Gained(runs=("ci.yml",)))
+        self.assertIn(remedy, sure)
+        self.assertNotIn("--allow-no-verdict", sure)
+        both = gained_remedy(Gained(runs=("ci.yml",), unread=("a b.yml",)))
+        for part in (remedy, "added or changed ci.yml, 'a b.yml' since", "Not certain for 'a b.yml': ", "--allow-no-verdict"):
+            self.assertIn(part, both)
 
     def test_the_glob(self) -> None:
         self.assertEqual(workflow_yaml.glob_ere("docs/**"), "^docs/.*$")
@@ -1079,9 +1090,12 @@ class GateLoop(unittest.TestCase):
         self.assertIn("whether any workflow's trigger fires on this change could not be read", self.out.getvalue())
         self.assertFalse([c for c in gh.calls if any("actions/workflows" in a for a in c)])
 
-    def gained_head(self, on_base: str, at_head: str | None = None, *, down: str = "") -> tuple[int, Gate, FakeClock]:
+    def gained_head(
+        self, on_base: str, at_head: str | None = None, *, down: str = "", decide: bool | None = True,
+    ) -> tuple[int, Gate, FakeClock]:
         """``check --wait`` of two hours on a docs-only head pushed ten seconds before it, whose base holds
-        docs.yml as ``on_base``, and the head as ``at_head`` or not at all. ``down``: a read that fails."""
+        docs.yml as ``on_base``, and the head as ``at_head`` or not at all. ``down``: a read that fails.
+        ``decide``: what ``judge_gains`` answers, or None for a gate without it."""
         head, base, fork = "a" * 40, "b" * 40, "c" * 40
         ci = 'on:\n  pull_request:\n    paths-ignore: ["docs/**"]'
         listing = ".github/workflows/ci.yml"
@@ -1113,6 +1127,7 @@ class GateLoop(unittest.TestCase):
             gh.on(f"workflows/docs.yml?ref={head}", out=at_head)
         clock = FakeClock(t=1767225600.0 + 10)
         gate = make_gate(gh, clock)
+        gate.judge_gains = None if decide is None else lambda: decide
         return gate.check("7", 7200), gate, clock
 
     def test_a_workflow_the_base_gained_ends_the_wait_once_the_grace_is_over(self) -> None:
@@ -1125,7 +1140,7 @@ class GateLoop(unittest.TestCase):
                 self.out.truncate(0)
                 self.out.seek(0)
                 rc, gate, clock = self.gained_head(covers, at_head)
-                self.assertEqual((rc, gate.verdict, gate.base_gained), (4, "unjudged", [docs]), self.out.getvalue())
+                self.assertEqual((rc, gate.verdict, gate.gained), (4, "unjudged", Gained(runs=(docs,))), self.out.getvalue())
                 self.assertEqual(sum(clock.sleeps), 290, "the rest of the 300 s grace, and no more of the two hours")
                 self.assertIn("inside the 5m run-creation grace", self.out.getvalue())
                 self.assertIn(f"the base has added or changed {docs} since this head left it", self.out.getvalue())
@@ -1136,16 +1151,23 @@ class GateLoop(unittest.TestCase):
         for case, at_head in (("added", None), ("changed", ignores)):
             with self.subTest(case, covers=False):
                 rc, gate, clock = self.gained_head(misses, at_head)
-                self.assertEqual((rc, gate.verdict, gate.base_gained), (0, "absent", []), self.out.getvalue())
+                self.assertEqual((rc, gate.verdict, gate.gained), (0, "absent", None), self.out.getvalue())
                 self.assertEqual(sum(clock.sleeps), 290)
         # Unchanged at both ends, a workflow that covers the head is no gain: its missing run is an outage's.
         rc, gate, clock = self.gained_head(covers, covers)
-        self.assertEqual((rc, gate.verdict, gate.base_gained), (4, "unjudged", []))
+        self.assertEqual((rc, gate.verdict, gate.gained), (4, "unjudged", None))
         self.assertIn("most likely an Actions outage", self.out.getvalue())
         self.assertEqual(sum(clock.sleeps), 7200, "and the wait goes on for it, as before")
         # The base's copy unread is no gain that is known, and no absence either.
         rc, gate, _ = self.gained_head(covers, down=f"workflows/docs.yml?ref={'b' * 40}")
-        self.assertEqual((rc, gate.verdict, gate.base_gained), (3, "unknown", []))
+        self.assertEqual((rc, gate.verdict, gate.gained), (3, "unknown", None))
+        # Where the merge rests on other evidence a gain decides nothing: the wait and the verdict are
+        # what they were, and only the words name it. ``base``'s gate does not look.
+        for on_base, decide, named in ((covers, False, Gained(runs=(docs,))), (covers, None, None), (misses, False, None)):
+            with self.subTest(on_base=on_base, decide=decide):
+                rc, gate, clock = self.gained_head(on_base, decide=decide)
+                self.assertEqual((rc, gate.verdict, gate.gained), (4, "unjudged", named), self.out.getvalue())
+                self.assertEqual(sum(clock.sleeps), 7200)
 
     def test_a_failed_read_after_the_cap_does_not_hide_it(self) -> None:
         # The recognition read a workflow list and then met its read cap (ludics#1950); asking for

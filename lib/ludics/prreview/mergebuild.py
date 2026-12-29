@@ -1038,6 +1038,15 @@ def read_config(session: GhSession, repo: str, cap: int, stop: str = "NOT mergin
     return parsed
 
 
+def builds_merges(session: GhSession, repo: str, cap: int) -> bool:
+    """Does the repository ask for a merge build? A config that did not read, or reads as none, counts
+    as one: the caller asks whether merges rest on CI alone."""
+    try:
+        return read_config(session, repo, cap) is not None
+    except cli.Exit:
+        return True
+
+
 def parse_turns(text: str) -> bool:
     """Whether ``text`` is a MERGE TURNS file: ``lease fleet`` once, and nothing else but blank
     lines and ``#`` comments."""
