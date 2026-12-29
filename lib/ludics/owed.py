@@ -79,7 +79,8 @@ the commands of the void ones alone. A run is void when it reads a path that dif
 the head or, where the base moved, between the two merge bases. It reads its own file, what the printed
 command runs before the suite, what INPUTS and SECTION_READS record, and every path whose line in the map selects it. A
 suite of LOADS reads, of the package's modules, only those that its entry names and what they import, directly or
-through others, by the head's files; every module when one of these does not parse. A run INPUTS leaves out reads every path, and so does each unit module. A CI-only suite gets no verdict,
+through others, by the head's files. It reads every module when one of these does not parse or --head is not the
+checked-out commit, and always a removed one. A run INPUTS leaves out reads every path, and so does each unit module. A CI-only suite gets no verdict,
 since CI runs it at each head. The hostile runner's shard is CI's too, and gets one. It cannot tell whether SHA had
 a green, of a clean tree. It judges commits and reads the map and the suites from the checkout, so it refuses (exit 2)
 tracked files with uncommitted changes, whatever --head says. Otherwise this reports selection only, never coverage.
@@ -789,11 +790,13 @@ def matches(path: str, patterns: tuple[str, ...]) -> bool:
     return found
 
 
-def reads(suite: str, section: str, path: str, tree: Tree) -> bool:
+def reads(suite: str, section: str, path: str, code: Tree | None = None) -> bool:
+    """Whether the run reads the path. LOADS counts only with the checkout of the code that is judged."""
     if path == suite or (path in MAC_RUNNERS and suite not in (PYRIGHT, HOSTILE_RUNNER)):
         return True
-    if suite in LOADS and path.startswith(sm.PACKAGE + "/") and path.endswith(".py"):
-        files = loaded(os.path.abspath(tree.root), (MAIN, *(name + ".py" if "/" in name else f"prreview/{name}.py" for name in LOADS[suite])))
+    # A removed file is in no import that is left, though the suite may have read it.
+    if code and suite in LOADS and path.startswith(sm.PACKAGE + "/") and path.endswith(".py") and code.is_file(path):
+        files = loaded(os.path.abspath(code.root), (MAIN, *(name + ".py" if "/" in name else f"prreview/{name}.py" for name in LOADS[suite])))
         if files is not None:
             return path in files
     patterns = INPUTS.get(suite) or next((INPUTS[key] for key in INPUTS if fnmatchcase(suite, key)), ("*",))
@@ -958,19 +961,20 @@ def select(change: Change, diff: list[Change], tree: Tree, mapping: sm.SuiteMap)
     return runs, notes
 
 
-def voids(suite: str, section: str, path: str, selected: Runs, tree: Tree) -> bool:
+def voids(suite: str, section: str, path: str, selected: Runs, code: Tree | None) -> bool:
     """Whether a change to the path voids the run's green, given what the map selects for the path."""
     args = selected.get(suite)
-    return args is not None and (not args or any(arg in section for arg in args)) or reads(suite, section, path, tree)
+    return args is not None and (not args or any(arg in section for arg in args)) or reads(suite, section, path, code)
 
 
-def carry(runs: Runs, sha: str, changed: list[str], tree: Tree, mapping: sm.SuiteMap) -> tuple[Runs, list[str]]:
-    """The runs whose green at sha is void, and a note on each owed run."""
+def carry(runs: Runs, sha: str, changed: list[str], tree: Tree, mapping: sm.SuiteMap,
+          code: Tree | None) -> tuple[Runs, list[str]]:
+    """The runs whose green at sha is void, and a note on each owed run. The code is the tree where it holds the head."""
     by_map = {path: select(Change(path), [], tree, mapping)[0] for path in changed}
 
     def why(suite: str, section: str) -> str:
         for path in changed:
-            if voids(suite, section, path, by_map[path], tree):
+            if voids(suite, section, path, by_map[path], code):
                 return path
         return ""
 
@@ -1016,7 +1020,7 @@ def owe(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> tuple[Runs, lis
         if renames(change, tree):
             add(runs, OWN_TEST)
             result.append(f"# test_owed judges which files {shell_quote(u(change.path))} names")
-    if any(reads(PYRIGHT, "", change.path, tree) for change in diff):
+    if any(reads(PYRIGHT, "", change.path) for change in diff):
         add(runs, PYRIGHT)
     return runs, result, bare
 
@@ -1027,11 +1031,13 @@ def packaged(diff: list[Change]) -> bool:
 
 
 def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap,
-             since: tuple[str, list[str]] | None = None) -> list[str]:
-    """The notes and commands for the diff; ``since`` is --carry's commit and the paths changed after it."""
+             since: tuple[str, list[str], Tree | None] | None = None) -> list[str]:
+    """The notes and commands for the diff; ``since`` is --carry's commit, the paths changed after it, and the
+    checkout where it is the head's."""
     runs, result, _ = owe(diff, tree, mapping)
     if since:
-        runs, notes = carry(runs, *since, tree, mapping)
+        sha, changed, code = since
+        runs, notes = carry(runs, sha, changed, tree, mapping, code)
         result += notes
     if any(change.path.startswith(sm.PACKAGE + "/prreview/") for change in diff) and (since is None or since[1]):
         result = [*OPTIONS, *result]
@@ -1078,10 +1084,10 @@ def changed_since(args: list[str], sha: str) -> list[str]:
 
 def run(args: list[str]) -> int:
     since = None
+    tree = Tree(os.getcwd())
     if len(args) >= 4 and args[0] == "--base" and args[-2] == "--carry":
         args, sha = args[:-2], commit(args[-1])
-        since = sha[:12], changed_since(args, sha)
-    tree = Tree(os.getcwd())
+        since = sha[:12], changed_since(args, sha), tree if endpoints(args)[1] == commit("HEAD") else None
     diff = changes(args)
     mapping = sm.read_suite_map(Report(actions=False), tree)
     if mapping is None:

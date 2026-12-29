@@ -278,7 +278,7 @@ class Selections(unittest.TestCase):
                                 f"# CI on ubuntu: {owed.HOSTILE_RUNNER} --shard 1/2"]),
             ):
                 with self.subTest(path):
-                    lines = owed.commands([change], tree, {}, ("abc", [path]))
+                    lines = owed.commands([change], tree, {}, ("abc", [path], None))
                     self.assertEqual([line for line in lines if owed.HOSTILE_RUNNER in line], want)
 
     def test_the_unit_modules_are_one_command(self) -> None:
@@ -965,13 +965,20 @@ class CommittedRange(unittest.TestCase):
     def test_carry_after_an_edited_module_that_a_review_suite_never_loads(self) -> None:
         """#2317: each review fix to leg.py voided every pr-review suite the PR owed."""
         first = ["lib/ludics/prreview/core.py"]
-        notes, lines = self.carried(first, ["lib/ludics/fleetworker/leg.py", "lib/ludics/fleetworker/slot.py"])
+        # The imports that are read are the checkout's, which is not this head, so every module counts.
+        notes, _ = self.carried(first, ["lib/ludics/fleetworker/leg.py", "lib/ludics/fleetworker/slot.py"])
+        self.assertIn("# void ship-pr/scripts/test-pr-review-reply.sh, which reads lib/ludics/fleetworker/leg.py", notes)
+        self.addCleanup(git, self.tmp, "checkout", "-q", "main")
+        git(self.tmp, "checkout", "-q", "at1")
+        notes, lines = self.carry("at0", "at1")
         suites = [suite for suite in owed.LOADS if any(f" {suite}" in note for note in notes)]
         self.assertGreater(len(suites), 10)
         for suite in suites:
             self.assertIn("# still counts " + suite, notes)
         self.assertFalse([line for line in lines if "test-pr-review-" in line])
-        notes, lines = self.carried(first, ["lib/ludics/fleetworker/sshlog.py"])
+        self.carried(first, ["lib/ludics/fleetworker/sshlog.py"])
+        git(self.tmp, "checkout", "-q", "at1")
+        notes, lines = self.carry("at0", "at1")
         for name, void in (("watch", True), ("merge", True), ("reply", False), ("rounds", False)):
             suite = f"ship-pr/scripts/test-pr-review-{name}.sh"
             self.assertIn(f"# void {suite}, which reads lib/ludics/fleetworker/sshlog.py" if void else "# still counts " + suite, notes)
@@ -1142,7 +1149,7 @@ class Inputs(unittest.TestCase):
         tree, name = Tree(str(ROOT)), "scripts/test-choice[1]'s.sh"
         for changed, head, tail in ((["LICENSE"], ["void"], [",", "which", "reads", "LICENSE"]), ([], ["still", "counts"], [])):
             with self.subTest(changed=changed):
-                note = owed.carry({name: set()}, "abc", changed, tree, {})[1][-1]
+                note = owed.carry({name: set()}, "abc", changed, tree, {}, None)[1][-1]
                 self.assertNotIn(name, note)
                 self.assertEqual(shlex.split(note.replace(",", " ,")), ["#", *head, "at", "abc:", name, *tail])
 
@@ -1172,6 +1179,7 @@ class Inputs(unittest.TestCase):
             (review + "reply.sh", "", "lib/ludics/bytecode.py", True),  # of the checkout at ~/ludics alone
             (review + "reply.sh", "", "lib/ludics/planclaim.py", False),
             (review + "reply.sh", "", "issue-wave/scripts/fleet-worker.sh", True),
+            (review + "reply.sh", "", "lib/ludics/removed.py", True),
             (review + "new.sh", "", "lib/ludics/planclaim.py", True),  # no entry in LOADS
             (review + "merge.sh", "", review + "lib.sh", True), (review + "merge.sh", "", review + "watch.sh", False),
             ("scripts/test-preflight.sh", "", "after-merge/SKILL.md", True),
