@@ -762,7 +762,7 @@ hold_wsl() { # hold_wsl <box> <windows-alias> — spawn the holder and prove it 
   # precisely to make that impossible, so what is removed here is the record this call INSPECTED
   # and nothing else; a record that changed underneath is another run's, and its claim stands.
   if ! hold_mutex_take "$name"; then
-    echo "  wsl holder NOT started on $name: $HOLD_STATE_DIR/hold-$name.mutex could not be taken"
+    echo "  wsl holder on $name could NOT be recorded at $f (no hold-$name.mutex to be had); nothing was started"
     return 1
   fi
   now_existed=0; [ -e "$f" ] && now_existed=1
