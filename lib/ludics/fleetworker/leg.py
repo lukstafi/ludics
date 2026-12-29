@@ -549,8 +549,9 @@ dies of the signal it got; the stop says its own last line when its ssh ends, th
 (``sshlog.alone``). A second signal ends the leg at once. Those graces, and the wrappers' inside
 them, are THE GRACES (ludics#827): each strictly longer than the one inside it, from the leg's own
 ``FLEET_RUNNER_GRACE``, which ``transport.FORWARDED`` gives the far side's wrappers, or, with none, from the
-tested commit's ``stop-grace``, which the far shell reports (``execution-leg <token>: grace: <s>``, consumed) before
-it starts a wrapper. The boundary: only a signal the leg receives while it streams reaches the
+tested commit's ``stop-grace``. The far shell reports the figure (``execution-leg <token>: grace: <s>``, consumed),
+and the leg sends it the rest of the script, which starts the wrappers, only once its own graces and
+``bg-run.sh``'s are that figure's. The boundary: only a signal the leg receives while it streams reaches the
 far side. On the caller's own box the far shell runs in a session of its own, as over ssh, so a
 signal aimed at the leg's group reaches it only through the stop (ludics-lite#816: until then the
 group signal reached the wrapper before the far stop could see its tree, THE ESCAPED). A SIGKILL of
@@ -758,7 +759,9 @@ NOT_HOME = r"""not_home() {
 PIN = f"""FLEET_LEG_GRAMMAR={grammar.VERSION} FLEET_LEG_SINCE='{" ".join(f"{d}={v}" for d, v in sorted(grammar.FLEET_LEG_SINCE.items()))}'
 """ + r"""fleet_leg_read() {
   local co="$1" sha="$2" text
-  [ "$(git -C "$co" cat-file -t "$sha:.github/fleet-leg" 2>/dev/null)" = blob ] || return 2
+  # The commit's own list: an entry whose content git cannot read (a partial clone, offline) is no absent file.
+  text=$(git -C "$co" ls-tree --full-tree "$sha" -- .github/fleet-leg) || { printf '%s' "cannot list .github/fleet-leg at $sha in $co (above)"; return 1; }
+  case "$text" in *" blob "*) ;; *) return 2 ;; esac
   text=$(git -C "$co" cat-file blob "$sha:.github/fleet-leg") || { printf '%s' "cannot read .github/fleet-leg at $sha in $co (above)"; return 1; }
   [ "$(git -C "$co" cat-file blob "$sha:.github/fleet-leg" | tr -d '\000' | wc -c)" -eq "$(git -C "$co" cat-file -s "$sha:.github/fleet-leg")" ] ||
     { printf '%s' ".github/fleet-leg at $sha holds NUL bytes, which the fleet does not read"; return 1; }
@@ -1569,6 +1572,7 @@ while True:
 # name; the --worktree as the caller gave it), the queue poll, retry eligibility, the wrapper's word count and words
 # (fleet-worker.sh's own verb and flags, ending before its `--`), each run's nested-slot flags'
 # count and words, then the runner's argv.
+GRACED = ": graced\n"  # a line of the script by itself, between two commands
 LEG = execution.WHOLE_STATUS + NOT_HOME + PIN + SWEEP + WORKTREE_ADD + WORKTREE + FLOOR + BASE + GATE + f"short_bound={SHORT_BOUND} grace_default={graces.DEFAULT_RUNNER}\n" + r"""co=$(expand_tilde "$1") wt=$(expand_tilde "$2") remote="$3" rev="$4" want="$5" pname="$6" request="$7" fetch_timeout="$8" token="$9" fname="${10}" no_config="${11}" min_free="${12}" base="${13}" lock_wait="${14}" rkind="${15}" host="${16}" wgiven="${17}" poll="${18}" can_yield="${19}" nwrap="${20}"
 # THE STOP's pid line came first, in the stub (``ack_stub``): this body is sent only once it was read.
 # No trailing `/`: `[ -L "$wt/" ]` follows the link and reads the directory behind it.
@@ -1752,13 +1756,12 @@ if [ "$prc" -eq 0 ]; then
   pin_grammar "$pins"
   [ "$no_config" != 1 ] || say "--reads-no-config: the runner is declared to read none of the project's configuration, so no backend pin was asked of it (.github/fleet-leg at $sha); its result is no backend's evidence"
 fi
-# THE GRACES (graces.py, THE PROJECT'S LINE): with no figure from the caller, this commit's, said to the leg before
-# any wrapper starts, and handed to each of them.
-if [ -z "${grace_given:-}" ]; then
-  FLEET_FORWARD+=("FLEET_RUNNER_GRACE=${pin_grace:-$grace_default}")
-  printf 'execution-leg %s: grace: %s\n' "$token" "${pin_grace:-$grace_default}"
-fi
-# With no site override, select the project floor (or default) only after parsing the config.
+# THE GRACES (graces.py, WHERE EACH LAYER READS IT): the caller's figure, else this commit's, which the wrappers are
+# handed, else the default, of which their environment says nothing. The leg sends what follows once it has read this.
+FLEET_FORWARD+=("FLEET_GRACE_SETTLED=1")
+[ -n "${grace_given:-}" ] || [ -z "$pin_grace" ] || FLEET_FORWARD+=("FLEET_RUNNER_GRACE=$pin_grace")
+printf 'execution-leg %s: grace: %s\n' "$token" "${grace_given:-${pin_grace:-$grace_default}}"
+""" + GRACED + r"""# With no site override, select the project floor (or default) only after parsing the config.
 if [ -z "$min_free" ]; then
   min_free=${pin_floor:-20}
   check_floor
@@ -2171,6 +2174,8 @@ fi
 say "control failed as required (exit $crc), patch reverted"
 finish 0
 """
+
+LEG_SETUP, LEG_RUNS = LEG.split(GRACED)  # what is sent at the release, and what waits for the graces
 
 # THE STOP's far side (see the header), after the prelude. Args: the far shell's pid, the leg's token,
 # the bound in seconds (THE GRACES' FAR_SHELL). It ignores SIGPIPE so that a connection cut under it does not end it before
@@ -2761,7 +2766,7 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
     report = f"FLEET_FORWARD+=({shlex.quote(f'FLEET_WINDOW_LEG={request} {attempt}')})\n" if attempt else ""
     graced = {graces.ENV: cfg.env.get(graces.ENV, "")}  # THE GRACES' input, the far side's figure once it reports one
     given = f"grace_given={shlex.quote(graced[graces.ENV])}\n"
-    script = prelude(cfg, box) + report + given + disk_claims(records, host, request) + LEG
+    script = prelude(cfg, box) + report + given + disk_claims(records, host, request) + LEG_SETUP
     argv = far_argv(
         cfg, box,
         [checkout, worktree, remote, rev, want, pname, request, fetch_timeout, token, fname, "1" if no_config else "0",
@@ -2773,10 +2778,18 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
     def stop(far_pid: str) -> tuple[list[str], str]:
         return far_argv(cfg, box, [far_pid, token, str(graces.seconds(graces.FAR_SHELL, graced))]), prelude(cfg, box) + STOP
 
-    def settled(figure: str) -> None:
-        # bg-run.sh's first: a stop that lands between the two leaves the outer grace the longer.
-        publish_run_file(cfg.env, "grace", f"{graces.seconds(graces.BG_RUN, {graces.ENV: figure})}\n", "the run's stop grace")
+    def settled(figure: str) -> str:
+        rung = graces.seconds(graces.BG_RUN, {graces.ENV: figure})
+        run_dir = own_run_dir(cfg.env)
+        try:
+            # One already there is this leg's own first attempt's, at the same commit.
+            if run_dir and graces.record(run_dir) != rung:
+                place_run_file(run_dir, "grace", f"{rung}\n")
+        except OSError as exc:
+            why = f"cannot record the run's stop grace, {rung} s, in {shlex.quote(run_dir)}: {exc}; nothing ran"
+            return f"refuse {shlex.quote(why)}\n"
         graced[graces.ENV] = figure
+        return LEG_RUNS
 
     def ended() -> None:
         try:
@@ -2902,7 +2915,7 @@ def ack_stub(token: str) -> str:
 
 def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
            stop: Callable[[str], tuple[list[str], str]] | None = None, stop_wait: Callable[[], float] | None = None,
-           settled: Callable[[str], None] | None = None,
+           settled: Callable[[str], str] | None = None,
            gate: Gate | None = None, ack_wait: float = ACK_WAIT, can_yield: bool = False,
            ran: Callable[[int, str, str], None] | None = None) -> int | Held:
     """A complete pre-run yield can return Held (THE WINDOW AT THE BOX).
@@ -2913,7 +2926,9 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
     gate: agreed); ``script``, the body, after. With ``stop``, which builds the far stop's argv and
     script for a pid, a SIGTERM, SIGINT or SIGHUP while it streams ends the far side too, waiting up
     to ``stop_wait()`` seconds for the far stop (THE GRACES' LEG; by default the default input's), and
-    raises LegStopped (THE STOP). ``settled`` is told the stop grace the far side reports (THE GRACES). ``ran`` is told what the status line says of the runner (THE RUN'S FACTS)."""
+    raises LegStopped (THE STOP). ``settled``
+    is told the stop grace the far side reports, and answers with the rest of the script, for which the far
+    side waits (THE GRACES). ``ran`` is told what the status line says of the runner (THE RUN'S FACTS)."""
     # The status line ends the far side's output; after a runner whose output ended with no newline
     # it ends that line, whose text is kept and ended. The pid line is read at a line's end, so a
     # banner the far login printed with no newline before it does not hide it.
@@ -2924,6 +2939,7 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
     far = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": far: ([0-9]+)\r?\n\Z")
     yielded = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": held: ([0-9a-f]{40}|[0-9a-f]{64})\r?\n\Z")
     graced = re.compile(rb"execution-leg " + re.escape(token.encode()) + rb": grace: ([0-9]{1,4})\r?\n\Z")
+    figure: str | None = None  # the far side's stop grace, once read
     held: Held | None = None
     ambiguous = False
     sentinel: int | None = None
@@ -2932,7 +2948,7 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
     out = sys.stdout.buffer
 
     def line_out(line: bytes) -> None:
-        nonlocal sentinel, facts, far_pid, held, ambiguous
+        nonlocal sentinel, facts, far_pid, held, ambiguous, figure
         if held is not None:
             ambiguous = True
         if can_yield and released and (match := yielded.fullmatch(line)):
@@ -2943,8 +2959,8 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
             if pid.start() > 0:
                 out.write(line[: pid.start()] + b"\n")
             return
-        if released and settled is not None and (match := graced.fullmatch(line)):
-            settled(match.group(1).decode())
+        if released and settled is not None and figure is None and (match := graced.fullmatch(line)):
+            figure = match.group(1).decode()
             return
         found = reported.search(line)
         if found:
@@ -2968,6 +2984,9 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
             noted = noted or signum
             return
         raise LegStopped(signum)
+
+    def reported_grace() -> str | None:
+        return figure  # through a call, as ``acked`` is
 
     def acked() -> bool:
         # Read through a call: ``line_out`` sets far_pid, which a checker would narrow to None here.
@@ -3016,6 +3035,7 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
     # and only here, in the normal reading below -- never in a stop's ``announced`` read; ``unsent``
     # names why the body was not sent (the receipt's stage) once that is final.
     released = False
+    completed = False  # the rest of the body is on its way (``settled``)
     unsent = ""
     refusal = ""
 
@@ -3086,14 +3106,22 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
             pass
         body = script.encode("utf-8", "surrogateescape")
 
-        def feed() -> None:
+        def feed(data: bytes, after: threading.Thread | None, last: bool) -> threading.Thread:
             # From a thread of its own: bash reads a script on stdin as it runs it, so a far side
             # that writes before it has read the whole body must never wait for this write.
-            try:
-                write_all(stdin, body)
-                stdin.close()
-            except OSError:
-                pass
+            def write() -> None:
+                try:
+                    if after is not None:
+                        after.join()
+                    write_all(stdin, data)
+                    if last:
+                        stdin.close()
+                except (OSError, ValueError):  # ValueError: closed, the far side having ended
+                    pass
+
+            thread = threading.Thread(target=write, daemon=True)
+            thread.start()
+            return thread
 
         # Bounded reads, not readline: a runner's output with no newline in it (progress bars,
         # binary) passes through as it comes, and only a short tail of an unfinished line is held
@@ -3113,6 +3141,9 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
             if not chunk:
                 break
             take(chunk)
+            if settled is not None and not completed and (asked := reported_grace()) is not None:
+                completed = True
+                feeder = feed(settled(asked).encode("utf-8", "surrogateescape"), feeder, True)
             if acked() and not released and not unsent:
                 try:
                     answer = gate.release(owned_spawn) if gate is not None else Done(0, "")
@@ -3120,8 +3151,7 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
                     end_anchor()  # whatever ended the release; a stop in here is the handler's, which runs it again
                 if answer.rc == 0:
                     released = True
-                    feeder = threading.Thread(target=feed, daemon=True)
-                    feeder.start()
+                    feeder = feed(body, None, settled is None)
                     continue
                 if answer.unreachable:
                     unreached = answer
@@ -3138,6 +3168,9 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
         if not released and not unsent:
             unsent = hold_back(stdin, "ack")
         if released:
+            if settled is not None and not completed:
+                with contextlib.suppress(OSError):
+                    stdin.close()  # it ended before it asked for the rest
             rc = child.wait()
         else:
             # Nothing runs there, so the transport's end is bounded by what is left of the wait.

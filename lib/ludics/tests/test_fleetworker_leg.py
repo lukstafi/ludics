@@ -70,8 +70,24 @@ class Stream(unittest.TestCase):
             rc = leg.stream([bash, "-s"], script, "box", "t0k", local=local, ran=ran, settled=settled)
         return rc, out.getvalue().decode(), said.getvalue() + err.getvalue()
 
+    def test_what_follows_the_far_sides_grace_waits_for_its_being_settled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ran = os.path.join(tmp, "ran")
+
+            def settled(figure: str) -> str:
+                time.sleep(0.5)  # a leg that is slow to read: the far side has nothing to go on with
+                self.assertEqual((figure, os.path.exists(ran)), ("20", False))
+                return f": > {shlex.quote(ran)}\nprintf 'execution-leg t0k: exit: 0\\n'\n"
+
+            rc, out, _ = self.run_far("printf 'execution-leg t0k: grace: 20\\n'\n", local=False, settled=mock.Mock(side_effect=settled))
+            self.assertEqual((rc, out, os.path.exists(ran)), (0, "execution-leg: exit: 0\n", True))
+            # One that ends first is asked nothing, and its own status stands.
+            never = mock.Mock()
+            self.assertEqual(self.run_far("echo refused; exit 1\n", local=False, settled=never)[:2], (1, "refused\n"))
+            never.assert_not_called()
+
     def test_the_far_sides_grace_is_told_and_only_its_own_whole_line(self) -> None:
-        settled = mock.Mock()
+        settled = mock.Mock(return_value="")
         rc, out, _ = self.run_far("printf 'execution-leg t0k: grace: 20\\nexecution-leg other: grace: 7\\n"
                                   "x execution-leg t0k: grace: 8\\nexecution-leg t0k: exit: 0\\n'\n", local=False, settled=settled)
         self.assertEqual((rc, out), (0, "execution-leg other: grace: 7\nx execution-leg t0k: grace: 8\nexecution-leg: exit: 0\n"))
@@ -1256,6 +1272,27 @@ class GrammarFloor(unittest.TestCase):
         rc, why = self.pin("requires-grammar 1\nstart-grace 30\n")
         self.assertEqual(rc, 1)
         self.assertTrue(why.startswith(".github/fleet-leg line 2 is not one the fleet reads (start-grace 30)"), why)
+
+    def test_a_file_the_commit_lists_and_git_cannot_read_is_no_absent_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            git = ["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@t"]
+            subprocess.run([*git, "init", "-q"], check=True)
+            os.mkdir(os.path.join(tmp, ".github"))
+            Path(tmp, ".github", "fleet-leg").write_text("requires-grammar 8\nstop-grace 5\n", encoding="utf-8")
+            subprocess.run([*git, "add", "."], check=True)
+            subprocess.run([*git, "commit", "-q", "-m", "c"], check=True)
+            blob = subprocess.run([*git, "rev-parse", "HEAD:.github/fleet-leg"], check=True, capture_output=True, text=True).stdout.strip()
+
+            def read(sha: str) -> tuple[int, str]:
+                done = subprocess.run([self.bash, "-c", leg.PIN + 'fleet_leg_read "$@"', "x", tmp, sha], capture_output=True, text=True)
+                return done.returncode, done.stdout
+
+            self.assertEqual(read("HEAD"), (0, "requires-grammar 8\nstop-grace 5"))
+            os.unlink(os.path.join(tmp, ".git", "objects", blob[:2], blob[2:]))
+            self.assertEqual(read("HEAD"), (1, f"cannot read .github/fleet-leg at HEAD in {tmp} (above)"))
+            subprocess.run([*git, "rm", "-q", "--cached", ".github/fleet-leg"], check=True)
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "c"], check=True)
+            self.assertEqual(read("HEAD"), (2, ""))
 
     def test_a_stop_grace_is_one_whole_number_of_at_most_four_digits(self) -> None:
         """graces.py's THE PROJECT'S LINE."""

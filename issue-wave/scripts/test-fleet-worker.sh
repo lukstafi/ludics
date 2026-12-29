@@ -8284,6 +8284,15 @@ if [ -s "$TMP/leg-grace.env" ]; then
 else
   ko "the runner of the leg with a stop grace never started: $(cat "$lst/log")"
 fi
+# ...while without the line the runner's environment is the caller's, the default left out of it.
+printf 'min-free-gib 0\n' > "$lsrc/.github/fleet-leg" && git -C "$lsrc" commit -qam "no stop grace" && git -C "$lsrc" push -q "$lremote" HEAD:leg-no-grace ||
+  ko "could not stage a file with no stop grace (setup)"
+for lgrev in claude/topic leg-no-grace; do
+  # shellcheck disable=SC2016 # the runner's own sh expands these
+  expect "a leg at $lgrev, which has no stop-grace, leaves its runner's environment as it was" 0 "^runner's grace: \[\] \[unset\]$" -- \
+    env -u FLEET_RUNNER_GRACE SHIM_SSH_LOCAL=other "${FWL[@]}" execution leg --request leg-o --rev "$lgrev" --checkout "$lco" --worktree "$lwt" -- \
+    sh -c 'echo "runner'"'"'s grace: [${FLEET_RUNNER_GRACE-unset}] [${FLEET_GRACE_SETTLED-unset}]"'
+done
 git -C "$lsrc" checkout -q main
 fixture_done leg-o
 # ...and on the caller's own box, where the far shell shares the leg's process group, a hangup to the

@@ -2312,17 +2312,24 @@ def check_graces(verb: str, cfg: Config) -> None:
         die(f"execution {verb}: {exc}")
 
 
-def settle_grace(verb: str) -> None:
-    """THE GRACES' input from THE PROJECT'S LINE, put in the environment this process and its command read; refused
-    as ``check_graces``' is. Nothing inside a slot or a hold, whose environment has the enclosing one's."""
-    if os.environ.get("FLEET_SLOT_HELD") or os.environ.get("FLEET_MEASUREMENT_HELD"):
-        return
-    try:
-        figure = graces.project(os.environ)
-    except ValueError as exc:
-        die(f"execution {verb}: {exc}")
-    if figure:
-        os.environ[graces.ENV] = figure
+def settle_grace(verb: str) -> bool:
+    """THE GRACES' input (graces.py, WHERE EACH LAYER READS IT), put in the environment this process and its command
+    read, unless it is the default or there already: what a layer around this one settled, else THE PROJECT'S
+    LINE, refused as ``check_graces``' is. False, with nothing read, inside a slot or a hold: a caller that
+    finds that marker stale asks again."""
+    if os.environ.pop(graces.SETTLED, ""):
+        return True
+    figure = graces.recorded(runfacts.own_run_dir(os.environ))
+    if figure is None:
+        if os.environ.get("FLEET_SLOT_HELD") or os.environ.get("FLEET_MEASUREMENT_HELD"):
+            return False
+        try:
+            figure = int(graces.project(os.environ) or graces.DEFAULT_RUNNER)
+        except ValueError as exc:
+            die(f"execution {verb}: {exc}")
+    if not os.environ.get(graces.ENV) and figure != graces.DEFAULT_RUNNER:
+        os.environ[graces.ENV] = str(figure)
+    return True
 
 
 @dataclass(frozen=True)
@@ -2531,6 +2538,7 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
     if parsed.request and (unbound := bind_run(cfg, box, parsed.request)) is not None:
         cli.say(unbound)
         return 1
+    settled = settle_grace("slot")
     marker_slot = os.environ.get("FLEET_SLOT_HELD", "")
     if marker_slot:
         verdict = judge_nested(box, directory, cap, tokens, cpu, marker_slot, command)
@@ -2545,7 +2553,8 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
                 del os.environ["FLEET_SLOT_HELD"]
             case _:
                 assert_never(verdict)
-    settle_grace("slot")
+    if not settled:
+        settled = settle_grace("slot")
     registry_source()  # `execution: missing helper` before the registry is asked anything
     # THE WAITERS (ludics-lite#719): a batch that may wait out a window registers as a waiter in the
     # read that may find one, so no window can conclude and the next open between that read and its
@@ -2570,7 +2579,8 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
                             expired=short_expired(box, parsed.deadline) if parsed.short else "")
             case Take():
                 del os.environ["FLEET_MEASUREMENT_HELD"]
-                settle_grace("slot")
+                if not settled:
+                    settle_grace("slot")
             case Refused(line=line):
                 cli.say(line)
                 return 1

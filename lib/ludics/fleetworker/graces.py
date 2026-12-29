@@ -32,7 +32,9 @@ it each of the project's legs. The line is read as COMMITTED, at the commit the 
 one it tests, and any other layer's is HEAD of the checkout it is started in (``project``; an uncommitted
 edit does not count, as for the file's other lines). A file that has the line is judged whole, so a
 malformed line of it, a floor above this checkout's grammar or a NUL byte refuses the run before anything
-is taken. A file without it is not judged here, and a directory with no checkout, commit or file has none.
+is taken, also where the variable gives the figure. So does a file the commit lists and git cannot read (a
+partial clone's, offline), which may have the line. A file without it is not judged here, and a directory
+with no checkout, commit or file has none.
 
 THE RUNGS, inside out:
 
@@ -55,20 +57,23 @@ the longer outer graces cost time only when something ignores its TERM.
 
 WHERE EACH LAYER READS IT. Each layer settles the input when it starts, and derives its grace once:
 
-- The slot and the hold, before they take anything. A figure from the line goes into their command's
-  environment, so what is nested in them has the same one; a layer that starts inside a slot or a hold
-  (``FLEET_SLOT_HELD``, ``FLEET_MEASUREMENT_HELD``) reads its environment alone.
+- The slot and the hold, before they take anything (``slot.settle_grace``). A figure from the line goes into
+  their command's environment, so what is nested in them has the same one; the default does not, so a
+  command's environment changes only where a project has the line. A layer that starts inside a slot or a
+  hold (``FLEET_SLOT_HELD``, ``FLEET_MEASUREMENT_HELD``) reads its environment alone.
+- ``bg-run.sh`` reads the line once, when it is called, and records its rung in the run's ``pid`` file. A slot
+  or a hold that is its command takes the figure from that record (``recorded``), not from HEAD again, which
+  may have moved. ``stop`` uses the record too, so a stop issued from another environment (a later tool
+  call that did not export the input) still gives the run the grace its layers were started with. An
+  explicit ``BG_RUN_STOP_GRACE`` on the stop overrides it.
 - The leg checks the variable before it reaches the box. Its far side gets the leg's value, not the box's
-  (``transport.FORWARDED``). With none given, the far shell settles the input from the tested commit before it
-  starts anything, hands it to its wrappers, and reports it on a line under the leg's token; the leg's
-  own two rungs (the far stop's bound is passed as its argument) are then derived from that figure.
-- ``bg-run.sh`` records its rung in the run's ``pid`` file when the run starts, and ``stop`` uses that
-  record, so a stop issued from another environment (a later tool call that did not export the input)
-  still gives the run the grace its layers were started with. It reads HEAD where its command starts, so
-  a slot or a hold that is its command reads the same line. The commit a leg tests is known only on the
-  box, so a leg that is its command writes the rung of the figure reported to it as ``grace`` in the run
-  directory, and ``stop`` takes that before the record. An explicit ``BG_RUN_STOP_GRACE`` on the stop
-  overrides both.
+  (``transport.FORWARDED``). The far shell settles the input, with none given from the tested commit, and
+  reports it on a line under the leg's token. The leg derives its own two rungs from it (the far stop's
+  bound is passed as its argument), and, where it is ``bg-run.sh``'s command and that record holds another
+  rung, writes the right one as ``grace`` in the run directory, which ``stop`` takes before the record. Only
+  then does it send the rest of its script, so no wrapper can start under outer graces that are not yet
+  its own; where ``grace`` cannot be written, the rest is a refusal. The far wrappers are told by ``SETTLED``,
+  which they take out of their environment, to read nothing themselves.
 
 THE BOUNDARY. What is NOT a rung: the far stop's sweep of THE ESCAPED (its own TERM, then KILL after
 10 s, on what left the ladder's groups after the far shell ended); ``bg-run.sh stop``'s settle after
@@ -78,11 +83,9 @@ own inner clocks (OCANNL's supervisor's reap and its reader), which the input su
 than these rungs -- a slot whose command is a runner that itself starts a nested ``execution slot
 --deadline`` around a second runner -- gets the same two wrapper rungs, so the input must cover the
 outer runner's reap of the inner. A run started with one input and a nested layer started later
-under another (a different ``FLEET_RUNNER_GRACE`` exported inside the run, or a command of ``bg-run.sh`` that
-enters another project's checkout before it starts a slot there) is that layer's caller's to keep
-consistent. A leg stopped before it has read its far side's report has the default's rungs: the report
-goes out before the far side asks for its slot, so nothing of the project's runs yet but for that
-line's own way back. ``bg-run.sh`` on Git Bash, where no slot and no leg runs, does not read the line.
+under another (a different ``FLEET_RUNNER_GRACE`` exported inside the run, or a shell under ``bg-run.sh`` that
+starts a slot once the checkout has moved, or in another one) is that layer's caller's to keep
+consistent. ``bg-run.sh`` on Git Bash, where no slot and no leg runs, does not read the line.
 """
 
 import os
@@ -92,6 +95,7 @@ from collections.abc import Mapping
 from ludics import proc
 
 ENV = "FLEET_RUNNER_GRACE"
+SETTLED = "FLEET_GRACE_SETTLED"  # set by a leg's far shell for its wrapper alone, never by hand
 DEFAULT_RUNNER = 10  # seconds: the one grace every layer had before ludics#827
 MARGIN = 5  # seconds each layer's grace exceeds the one inside it
 
@@ -104,19 +108,21 @@ BG_RUN = 5
 
 # THE PROJECT'S LINE, after leg.PIN's functions: the figure at HEAD of the current directory's checkout, nothing
 # where there is no such line, or why the file is refused (exit 1).
-PROJECT = r"""sha=$(git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null) || exit 0
-git cat-file blob "$sha:.github/fleet-leg" 2>/dev/null | grep -aEq '^[[:blank:]]*stop-grace([[:space:]]|$)' || exit 0
-text=$(fleet_leg_read . "$sha") || { printf '%s' "$text"; exit 1; }
+PROJECT = r"""sha=$(git rev-parse --verify -q HEAD 2>/dev/null) || exit 0
+text=$(fleet_leg_read . "$sha"); rc=$?
+[ "$rc" -ne 2 ] || exit 0
+if git cat-file blob "$sha:.github/fleet-leg" >/dev/null 2>&1; then
+  git cat-file blob "$sha:.github/fleet-leg" | LC_ALL=C grep -aE '^[[:blank:]]*stop-grace([[:space:]]|$)' >/dev/null || exit 0
+fi
+[ "$rc" -eq 0 ] || { printf '%s' "$text"; exit 1; }
 pin_grammar "$text" || { printf '%s' " (.github/fleet-leg at $sha)"; exit 1; }
 printf '%s' "$pin_grace"
 """
 
 
 def project(env: Mapping[str, str]) -> str:
-    """The figure of the current directory's project (THE PROJECT'S LINE), or empty: with none, and
-    where ``env`` gives the input itself. Raises ValueError, saying why, on a file that is refused."""
-    if env.get(ENV):
-        return ""
+    """The figure of the current directory's project (THE PROJECT'S LINE), or empty with none, whatever
+    ``env`` says of the input. Raises ValueError, saying why, on a file that is refused."""
     from ludics.fleetworker import leg  # here, since leg reads this module as it loads
     from ludics.fleetworker.farside import clear_git_repo_vars
 
@@ -124,8 +130,25 @@ def project(env: Mapping[str, str]) -> str:
     clear_git_repo_vars(here)
     read = proc.run_tool("bash", ["-c", leg.PIN + PROJECT], env=here, stdin=b"", timeout=30)
     if read.rc:
-        raise ValueError(read.stdout or read.stderr or f"cannot read .github/fleet-leg (exit {read.rc})")
+        raise ValueError(": ".join(part for part in (read.stdout, read.stderr.strip()) if part)
+                         or f"cannot read .github/fleet-leg (exit {read.rc})")
     return read.stdout
+
+
+def record(run_dir: str) -> int | None:
+    """The rung ``bg-run.sh``'s start recorded in ``run_dir``, or None where there is none."""
+    try:
+        with open(os.path.join(run_dir, "pid"), encoding="utf-8", errors="replace") as f:
+            third = f.read().split("\n")[2]
+    except (OSError, IndexError):
+        return None
+    return int(third) if third.isascii() and third.isdigit() else None
+
+
+def recorded(run_dir: str) -> int | None:
+    """The input that rung was derived from."""
+    rung = record(run_dir) if run_dir else None
+    return None if rung is None else max(rung - MARGIN * BG_RUN, 0)
 
 
 def runner(env: Mapping[str, str]) -> int:

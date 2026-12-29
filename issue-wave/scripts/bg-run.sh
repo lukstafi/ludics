@@ -85,13 +85,15 @@
 # so a runner's own cleanup is not cut by an outer KILL. The input is the whole seconds the innermost
 # command needs between its TERM and its exit: FLEET_RUNNER_GRACE, else the `stop-grace` line of
 # .github/fleet-leg at HEAD of the checkout `start` runs in (graces.py, THE PROJECT'S LINE), else 10;
-# a stop's grace is the outermost rung, that plus 25 (35 s by default). `start` derives it where the
-# run's layers start, and records it as its pid file's third line, and `stop` gives the
+# a stop's grace is the outermost rung, that plus 25 (35 s by default). `start`, or the `spawn` that
+# makes it, derives it once and records it as its pid file's third line, where a slot or a hold that is
+# the command reads it, and `stop` gives the
 # run that recorded grace, whatever its own environment says; BG_RUN_STOP_GRACE (whole seconds) on
 # the stop overrides it, and a run whose pid holds no record gets the one the stop's environment
 # derives. An `execution leg` takes the line from the commit it tests, on its box, and writes the
-# grace that gives as `grace` in <dir>; `stop` takes that before the record. A FLEET_RUNNER_GRACE that
-# is not a whole number, and a file with such a line that cannot be read, is refused, exit 2: by `spawn`
+# grace that gives, where it is another, as `grace` in <dir>; `stop` takes that before the record. A
+# FLEET_RUNNER_GRACE that is not a whole number, and a file that has such a line or cannot be read, and
+# that the fleet refuses, is refused, exit 2: by `spawn`
 # and `start` before anything is allocated or run, and the variable by a `stop` that needs it, before
 # anything is signalled.
 #
@@ -326,18 +328,24 @@ bad_grace() {
   say "refused: FLEET_RUNNER_GRACE must be a whole number of seconds (the innermost command's stop grace), got $(printf '%q' "$FLEET_RUNNER_GRACE"); $1"
   exit 2
 }
+# may_have_grace: whether graces.py must judge the project's file: HEAD lists it, and it has the word, or git
+# cannot read it or the list. So no other run needs a Python.
+may_have_grace() (
+  # The variables farside.py's GIT_REPO_VARS names, which graces.py clears too: they outrank the directory.
+  unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
+  exec 2>/dev/null </dev/null
+  git rev-parse --verify -q HEAD > /dev/null || exit 1
+  listed=$(git ls-tree --full-tree HEAD -- .github/fleet-leg) || exit 0
+  [ -n "$listed" ] || exit 1
+  { git cat-file blob HEAD:.github/fleet-leg || printf 'stop-grace\n'; } | LC_ALL=C grep -a stop-grace > /dev/null
+)
 # project_grace <what a refusal leaves undone>: sets PG to the figure of the project's stop-grace line, empty
-# with none; exits 2 where graces.py refuses the file. Python is asked only where the committed file has the
-# word, so no other run needs one.
+# with none; exits 2 where graces.py refuses the file, also where FLEET_RUNNER_GRACE wins over it.
 project_grace() {
   PG=
-  [ -z "${FLEET_RUNNER_GRACE:-}" ] || return 0
   case $(uname -s 2>/dev/null) in MINGW*|MSYS*|CYGWIN*) return 0 ;; esac # no slot or leg runs there
-  # The variables farside.py's GIT_REPO_VARS names, which graces.py clears too: they outrank the directory.
-  ( unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
-      GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
-    git cat-file blob HEAD:.github/fleet-leg 2>/dev/null </dev/null ) \
-    | LC_ALL=C grep -a stop-grace > /dev/null || return 0
+  may_have_grace || return 0
   PG=$("$(CDPATH= cd -P "$(dirname "$0")/../.." && pwd -P)/scripts/py" -m ludics.fleetworker.graces </dev/null) \
     || { say "refused: cannot read this project's stop grace: ${PG:-scripts/py failed}; $1"; exit 2; }
 }
@@ -423,9 +431,14 @@ cmd_start() {
     while [ ! -e "$BG_RUN_CLAIM_GATE" ]; do sleep 0.1; done
   fi
   # THE GRACES: the run's stop grace, derived from this start's environment and checkout -- those its
-  # layers start in -- and recorded in the claim, so a stop from another one gives it that grace.
-  project_grace "this start ran nothing"
-  run_grace "$PG" || bad_grace "this start ran nothing"
+  # layers start in -- and recorded in the claim, so a stop from another one gives it that grace. The
+  # spawn that made this start has derived it: HEAD may have moved since.
+  G=${BG_RUN_SPAWN_GRACE:-}
+  unset BG_RUN_SPAWN_GRACE
+  if [ -z "$G" ]; then
+    project_grace "this start ran nothing"
+    run_grace "$PG" || bad_grace "this start ran nothing"
+  fi
   # The claim is the pid itself, published by a hard link, which fails when `pid` exists: of two
   # starts that both found the token, exactly one gets it and the other is refused before its
   # command runs. The content is complete before the link makes it visible. The winner then takes
@@ -478,7 +491,7 @@ cmd_spawn() {
   parent=$1; shift
   [ "$1" = -- ] || usage
   shift
-  # The start runs detached, its refusals unseen: an input it would refuse is refused here first.
+  # The start runs detached, its refusals unseen: the input is settled here, and handed to it.
   project_grace "nothing was allocated or run"
   run_grace "$PG" || bad_grace "nothing was allocated or run"
   dir=$(cmd_new "$parent") || exit 2
@@ -486,10 +499,10 @@ cmd_spawn() {
   # the start stays in the caller's group, and `stop` refuses it.
   if command -v perl > /dev/null 2>&1; then
     # shellcheck disable=SC2016 # perl's own variables
-    ( trap '' HUP; exec perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV; exit 127' \
+    ( trap '' HUP; export BG_RUN_SPAWN_GRACE="$G"; exec perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV; exit 127' \
         -- "${BASH:-bash}" "$0" start "$dir" -- "$@" ) < /dev/null > /dev/null 2>&1 &
   else
-    ( trap '' HUP; exec "${BASH:-bash}" "$0" start "$dir" -- "$@" ) < /dev/null > /dev/null 2>&1 &
+    ( trap '' HUP; export BG_RUN_SPAWN_GRACE="$G"; exec "${BASH:-bash}" "$0" start "$dir" -- "$@" ) < /dev/null > /dev/null 2>&1 &
   fi
   tries=0
   while [ ! -s "$dir/pid" ] && [ "$tries" -lt 50 ]; do sleep 0.2; tries=$((tries + 1)); done

@@ -73,6 +73,12 @@ class Project(unittest.TestCase):
         with open(os.path.join(self.repo, ".github", "fleet-leg"), "w", encoding="utf-8", newline="") as f:
             f.write(text)
 
+    def lose(self) -> None:
+        """Take away the committed file's content, which the commit still lists: a partial clone's, offline."""
+        shown = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD:.github/fleet-leg"], check=True, capture_output=True, text=True)
+        blob = shown.stdout.strip()
+        os.unlink(os.path.join(self.repo, ".git", "objects", blob[:2], blob[2:]))
+
     def commit(self, text: str) -> None:
         self.write(text)
         self.git("add", ".github")
@@ -80,12 +86,10 @@ class Project(unittest.TestCase):
 
 
 class ProjectLine(Project):
-    def test_the_committed_line_is_the_figure_and_the_variable_wins_over_it(self) -> None:
+    def test_the_committed_line_is_the_figure(self) -> None:
         self.assertEqual(graces.project({**os.environ}), "", "no commit")
         self.commit("requires-grammar 8\nstop-grace 40\n")
         self.assertEqual(graces.project({**os.environ}), "40")
-        self.assertEqual(graces.project({**os.environ, graces.ENV: ""}), "40")
-        self.assertEqual(graces.project({**os.environ, graces.ENV: "7"}), "")
         self.write("requires-grammar 8\nstop-grace 50\n")
         self.assertEqual(graces.project({**os.environ}), "40", "an uncommitted edit counted")
         # A repository the environment names (a git hook's) is not the one this process stands in.
@@ -109,6 +113,13 @@ class ProjectLine(Project):
                 self.commit(text)
                 with self.assertRaisesRegex(ValueError, why):
                     graces.project({**os.environ})
+
+
+    def test_a_file_git_cannot_read_is_refused(self) -> None:
+        self.commit("requires-grammar 8\nstop-grace 40\n")
+        self.lose()
+        with self.assertRaisesRegex(ValueError, "cannot read .github/fleet-leg at "):
+            graces.project({**os.environ})
 
 
 class ProjectSlot(Project):
@@ -136,11 +147,28 @@ class ProjectSlot(Project):
                 self.commit("requires-grammar 8\nstop-grace 40\n")
                 self.assertEqual(self.settle(verb), "40")
                 self.assertEqual(graces.seconds(graces.WRAPPER, os.environ), 50)
+                os.environ[graces.ENV] = "7"
+                self.assertEqual(self.settle(verb), "7", "the variable does not win")
+
+    def test_what_a_layer_around_it_settled_is_not_read_again(self) -> None:
+        self.commit("requires-grammar 8\nstop-grace 60\n")  # HEAD as it stands now, moved since bg-run.sh read it
+        run = os.path.join(self.tmp, "run")
+        os.mkdir(run)
+        for rung, figure in (("35", "unset"), ("65", "40")):
+            for name, text in (("cpid", f"{os.getpid()}\n"), ("pid", f"1\n2\n{rung}\n")):
+                with open(os.path.join(run, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            for verb in ("slot", "hold"):
+                with self.subTest(rung=rung, verb=verb), mock.patch.dict(os.environ, {"BG_RUN_DIR": run}):
+                    self.assertEqual(self.settle(verb), figure)
+        with mock.patch.dict(os.environ, {graces.SETTLED: "1"}):  # a leg's wrapper
+            self.assertEqual(self.settle("slot"), "unset")
+            self.assertNotIn(graces.SETTLED, os.environ)
 
     def test_a_refused_line_takes_nothing(self) -> None:
         self.commit("requires-grammar 8\nstop-grace soon\n")
-        for verb in ("slot", "hold"):
-            with self.subTest(verb=verb):
+        for verb, given in (("slot", ""), ("hold", ""), ("slot", "7"), ("hold", "7")):  # the variable hides no refusal
+            with self.subTest(verb=verb, given=given), mock.patch.dict(os.environ, {graces.ENV: given}):
                 said = self.settle(verb)
                 self.assertIn(f"2: execution {verb}: .github/fleet-leg line 2 is not one the fleet reads", said.replace("fleet-worker.sh: ", ""))
 
@@ -220,11 +248,19 @@ class LegGrace(unittest.TestCase):
                     self.assertIn(f"grace_given={given}\n", streamed.call_args.args[1])
                     told = streamed.call_args.kwargs
                     self.assertEqual(told["stop_wait"](), before)
-                    told["settled"]("40")
+                    with mock.patch.object(leg, "place_run_file", side_effect=OSError("No space left on device")):
+                        self.assertRegex(told["settled"]("40"), r"^refuse 'cannot record the run.*No space left on device; nothing ran'\n$")
+                    self.assertEqual(told["stop_wait"](), before)
+                    self.assertEqual(told["settled"]("40"), leg.LEG_RUNS)
                     self.assertEqual(told["stop_wait"](), 60)
                     self.assertIn(" 55", " ".join(told["stop"]("123")[0]))
                     with open(os.path.join(run, "grace"), encoding="utf-8") as f:
                         self.assertEqual(f.read(), "65\n")
+                    os.unlink(os.path.join(run, "grace"))
+                    with open(os.path.join(run, "pid"), "w", encoding="utf-8") as f:
+                        f.write("1\n2\n65\n")
+                    self.assertEqual(told["settled"]("40"), leg.LEG_RUNS)
+                    self.assertFalse(os.path.exists(os.path.join(run, "grace")), "written over a record that holds it")
 
 
 class BgRunRung(Project):
@@ -263,13 +299,35 @@ class BgRunRung(Project):
                 self.assertEqual(self.recorded({name: self.tmp}), "65")
 
     def test_a_refused_line_is_refused_by_spawn_with_nothing_allocated(self) -> None:
-        self.commit("requires-grammar 8\nstop-grace soon\n")
         parent = os.path.join(self.tmp, "bad")
-        done = self.bg({}, "spawn", parent, "--", "true")
-        self.assertEqual(done.returncode, 2)
-        self.assertIn("line 2 is not one the fleet reads (stop-grace soon)", done.stderr)
-        self.assertIn("nothing was allocated or run", done.stderr)
-        self.assertFalse(os.path.exists(parent))
+        for lost, why in ((False, "line 2 is not one the fleet reads (stop-grace soon)"), (True, "cannot read .github/fleet-leg at ")):
+            self.commit("requires-grammar 8\nstop-grace soon\n" + "#\n" * lost)
+            if lost:
+                self.lose()
+            for given in ("", "7"):
+                with self.subTest(lost=lost, given=given):
+                    done = self.bg({graces.ENV: given}, "spawn", parent, "--", "true")
+                    self.assertEqual(done.returncode, 2)
+                    self.assertIn(why, done.stderr)
+                    self.assertIn("nothing was allocated or run", done.stderr)
+                    self.assertFalse(os.path.exists(parent))
+
+    def test_the_start_has_the_figure_its_spawn_settled_though_head_has_moved(self) -> None:
+        self.commit("requires-grammar 8\nstop-grace 40\n")
+        gate = os.path.join(self.tmp, "gate")  # bg-run.sh's seam: its start waits there, before its claim
+
+        def move() -> None:
+            for _ in range(100):
+                if any(name.startswith("gate.") for name in os.listdir(self.tmp)):
+                    break
+                time.sleep(0.1)
+            self.commit("requires-grammar 8\nstop-grace soon\n")
+            open(gate, "w", encoding="utf-8").close()
+
+        mover = threading.Thread(target=move)
+        mover.start()
+        self.assertEqual(self.recorded({"BG_RUN_CLAIM_GATE": gate}), "65")
+        mover.join()
 
     def test_a_stop_takes_the_grace_a_leg_wrote_before_the_record(self) -> None:
         run = self.bg({}, "spawn", os.path.join(self.tmp, "runs"), "--", "sh", "-c", "trap '' TERM; : > \"$BG_RUN_DIR/up\"; while :; do sleep 1; done")
