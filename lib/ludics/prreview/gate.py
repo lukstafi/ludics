@@ -73,7 +73,7 @@ from ludics.prreview.checkruns import conclusion_class, newest_first_lines
 from ludics.prreview.budget import pause, sleep_for_poll
 from ludics.prreview.clock import Clock, FuncClock, age_of, fmt_age, freshest_age
 from ludics.prreview.images import RedJob, report_lines as image_lines
-from ludics.prreview.pushlog import Push, read_push
+from ludics.prreview.pushlog import Push, read_push, read_stand
 from ludics.prreview.jobsteps import diagnostic as step_diagnostic
 from ludics.prreview.runners import HeadRun, Idle, Orphan, Recover, Stop, Wait, report_line, scan
 from ludics.prreview.shtext import herestring_lines, is_digits, placeholder, tab_fields
@@ -86,6 +86,12 @@ PR_EVENTS = ("pull_request", "pull_request_target")
 WAIVED_CANCEL = "cancelled — WAIVED: cancelled when --override was given"
 # ``Gate.conflicting``'s projection: the one PR read that ends in this filter.
 MERGEABLE_STATE_JQ = '.mergeable_state // "-"'
+# ``checks --head`` (ludics#2341): how long a wait polls for the head it was given (``_other_head``), in
+# seconds, and the pause between its reads, doubling. A push shows within seconds as a rule; one that
+# has not in two minutes is a lag no wait of ours has a bound for (branchtip.py's took over 17).
+HEAD_SERVED_WITHIN = 120
+HEAD_READ_PAUSE = 5
+HEAD_READ_CAP = 40
 
 
 @dataclass(frozen=True)
@@ -370,6 +376,13 @@ class Gate:
     # ``checks --check <ERE>`` (#569): judge only the check runs whose name the ERE matches, grep
     # reading it as it reads the advisory list. Empty is the whole head. See ``check``.
     select: str = ""
+    # ``checks --head <sha>`` (ludics#2341): the one head to judge. Empty is whichever head the PR has
+    # at the first read. ``not_served`` is the line for a head the PR never showed. See ``_other_head``.
+    expect: str = ""
+    not_served: str = ""
+    # When this check first read another head than ``expect``, and its last pause for that.
+    _other_since: int | None = None
+    _other_pause: int | None = None
     # ``checks --settle`` (#1039): a red does not end the wait while a check the fold judges is still
     # running, so every red of the head is reported at once. See ``settling``.
     settle: bool = False
@@ -1612,6 +1625,75 @@ class Gate:
             return True
         return False
 
+    def _other_head(self, pr: str, sha: str, head_ref: str, head_repo: str, deadline: int) -> Literal[3, 4, 5] | None:
+        """The PR's head reads ``sha``, not the ``expect`` the caller gave (ludics#2341): the wait's
+        exit code with nothing judged, or None, having paused, to read the head again.
+
+        The PR read alone does not tell a head GitHub does not serve yet from one that was replaced, so
+        each round asks the branch's activity log (``read_stand``). An older update that left the
+        branch at ``expect`` is a head pushed and then replaced: superseded, 5. Otherwise the PR is read
+        again, polled for HEAD_SERVED_WITHIN seconds from the first read that answered another head and
+        never past the wait; then 4, ``not_served`` naming both heads. The log can lag as the PR does, so
+        that line says what the log showed and concludes nothing from it. A log read the polling budget
+        stopped is 3, as any of the gate's own.
+
+        BOUNDARY: those seconds bound the polling of a GitHub that answers with another head, not the time
+        spent. A quota hold (budget.py) and a PR read that did not answer (``_unread``) are waited out
+        within the whole wait, as for every read of the gate, and the clock runs on meanwhile: past the
+        bound, the next answered read decides. Ending at the bound inside a hold would only have the
+        caller start again and wait the same hold out."""
+        where = f"{self.repo}#{pr}"
+        budget = self.session.budget
+        since = self._other_since = self.clock.now() if self._other_since is None else self._other_since
+        ends = min(deadline, since + HEAD_SERVED_WITHIN)
+        if budget is not None:
+            budget.waited = False
+        stand = read_stand(self.session, head_repo, head_ref, self.expect)
+        if stand.failed is not None and self._failure_of(stand.failed) == "held":
+            self._unread(
+                "held", deadline, f"read the activity log of {where}'s branch", stand.why,
+                f"Whether {self.expect} is still to be served or was replaced is UNKNOWN; nothing was judged.",
+            )
+            return 3
+        # A quota hold waited out inside that read makes the head read before it old: read it again.
+        if budget is not None and budget.waited:
+            return None
+        if stand.kind == "replaced":
+            self.verdict = "superseded"
+            cli.say(
+                f"build signal {where}: SUPERSEDED — {self.expect}, given with --head, was pushed and then"
+                f" replaced: the branch's newest update in its activity log left it at {stand.newest}, and the"
+                f" PR's head is {sha}; re-run for the new head"
+            )
+            return 5
+        now = self.clock.now()
+        if now >= ends:
+            self.verdict = "unjudged"
+            match stand.kind:
+                case "tip":
+                    log = "shows it as the branch's newest push"
+                case "unlisted":
+                    log = "shows no push of it"
+                case "unread":
+                    log = f"did not answer ({stand.why})"
+            waited = f"after {fmt_age(now - since)} of waiting for it" if deadline > since else "on the one read made"
+            self.not_served = (
+                f"checks: --head: {where}'s head is {sha}, not {self.expect}, {waited}; nothing was judged. The"
+                f" branch's activity log {log}, and it can lag too: GitHub may not serve this head yet, or a later"
+                " push replaced it. Read the branch's tip (git ls-remote) before you push anything. If it is the"
+                f" head you gave, run checks with --head {self.expect} again; a lag that stands has been cleared"
+                " by a new push. If a later push replaced it, give that tip. If it never reached the branch, push it"
+            )
+            return 4
+        if self._other_pause is None:
+            warn(
+                f"build gate for {shlex.quote(where)}: waiting for GitHub to serve {self.expect} as the PR's head,"
+                f" which still reads {sha}; up to {ends - now}s"
+            )
+        self._other_pause = pause(HEAD_READ_PAUSE, HEAD_READ_CAP, self._other_pause, False)
+        self.clock.sleep(min(self._other_pause, ends - now))
+        return None
+
     def conflicting(self, pr: str) -> bool:
         """Does the PR conflict with its base (ludics#1110)? GitHub creates no ``pull_request`` run
         for a head it cannot merge with its base, so such a head reads as one whose runs have not
@@ -1697,12 +1779,19 @@ class Gate:
         self.waived_cancelled = 0
         self.waive_mode = "record" if waive else ""
         self.unread = []
+        self.not_served = ""
+        self._other_since = self._other_pause = None
         last_pause: int | None = None
         unknown = "The build signal is UNKNOWN, which is NOT 'nothing is red'."
         while True:
             kind, (sha, pr_at, base_sha, head_ref, head_repo, closed_at) = self._pr_fields(pr, with_updated=True)
             if kind == "ok" and sha:
-                break
+                if not self.expect or sha == self.expect:
+                    break
+                ended = self._other_head(pr, sha, head_ref, head_repo, deadline)
+                if ended is not None:
+                    return ended
+                continue
             failure = self.session.err_line() or "it answered no SHA"
             if not self._unread(
                 "unanswered" if kind == "ok" else kind, deadline, f"read {repo}#{pr}'s head SHA", failure, unknown

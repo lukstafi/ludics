@@ -192,10 +192,15 @@
 #                                          # above both, `rounds: held: <why>` when the polling
 #                                          # budget stopped a read (`checks` says the same
 #                                          # right above its trailer)
-#   pr-review.sh checks <pr> [--wait] [--settle] [--check <ERE>]
+#   pr-review.sh checks <pr> [--wait] [--head <sha>] [--settle] [--check <ERE>]
 #                                          # the BUILD signal on the head commit: green / red /
 #                                          # no verdict yet / absent; ends with a
 #                                          # `checks: verdict=…` trailer (see prreview/checks.py).
+#                                          # --head <full sha> judges that head alone: right
+#                                          # after a push, --wait polls up to 2 min for GitHub
+#                                          # to serve it (4 if it does not, 5 if it was
+#                                          # replaced), longer only over a quota hold or reads
+#                                          # that do not answer;
 #                                          # --check judges only the checks the ERE names;
 #                                          # --settle (with --wait) waits past a red until no
 #                                          # judged check is still running, so every red is

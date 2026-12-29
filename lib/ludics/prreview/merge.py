@@ -236,6 +236,8 @@ GET_A_RUN = (
     " base in and push, or close and reopen the PR, then re-run merge. If neither gets a run, verify the head"
     " locally and have the maintainer merge it with --allow-no-verdict."
 )
+# What clears the gate's ``conflict`` (ludics#1110): neither a run nor a waiver does.
+RESOLVE_CONFLICT = "Merge or rebase the base in, resolve, push, then run merge again for the new head."
 
 
 @dataclass
@@ -1171,11 +1173,12 @@ class Merge:
         )
         rc = self.gate.check(pr, 0)
         if rc != 0:
+            conflict = self.gate.verdict == "conflict"
             fail(
                 rc,
                 f"NOT merged: {repo}#{pr}'s base moved since its ABSENT verdict",
                 f"was read, and the gate read against the new base is {self.gate.verdict} (above).",
-                GET_A_RUN if rc == 4 else "Re-run merge.",
+                RESOLVE_CONFLICT if conflict else GET_A_RUN if rc == 4 else "Re-run merge.",
             )
         if self.gate.check_sha != gated:
             fail(
@@ -1257,7 +1260,7 @@ class Merge:
                 1,
                 f"REFUSING to merge {repo}#{pr}: it CONFLICTS with its base (mergeable_state=dirty), so",
                 "GitHub builds no pull_request run for this head and no build verdict can end in a merge.",
-                "Merge or rebase the base in, resolve, push, then run merge again for the new head.",
+                RESOLVE_CONFLICT,
             )
         if rc == 4 and recovery.why and recovery.code == 7 and not opts.allow_no_verdict:
             self.refuse_cancelled()

@@ -1,5 +1,5 @@
-"""``pr-review.sh checks <pr> [--wait[=seconds]] [--settle] [--check <ERE>]``: the PR head's build
-signal, and its trailer.
+"""``pr-review.sh checks <pr> [--wait[=seconds]] [--head <sha>] [--settle] [--check <ERE>]``: the PR
+head's build signal, and its trailer.
 
 Ported from the shell's ``cmd_checks`` (ludics-lite#403). The repository's advisory list is read
 first (``Gate.advisory_policy``); a policy that could not be read is the command's status, with
@@ -13,6 +13,7 @@ in that order, comma-joined (ludics#753): only on exit 4, the verdict's vocabula
 
 The final field is always ``branch=current|behind|unread`` (#1011): current means both reads
 agree on the gated SHA; disagreeing reads or agreement on another SHA means behind. No gated SHA
+(a ``--head`` the PR never showed among them, whose comparison is skipped)
 or no compared tip (including a closed PR, Gone, Unread or a skipped comparison) means unread.
 Right above the trailer, ``checks: held: <why>`` when the polling budget stopped a read, whatever the
 exit: the build can read green and the branch comparison after it be the read that was held (#1628).
@@ -73,6 +74,23 @@ attempt: a rerun's new job id gets a new line. Missing or other URLs, workflow-o
 stale/action_required conclusions, unread rounds and one-shot reads add no notice. The line names
 the job, run and rerun command; it does not change verdicts, exits, reads, budgets or recovery.
 
+``--head <sha>`` (or ``--head=<sha>``, ludics#2341) names the head to judge, for a caller who has just
+pushed it: GitHub serves the old head for some seconds after a push, and a wait that starts on that
+one ends 5 as soon as the new one shows. A full SHA as git prints it (40 lowercase hex digits),
+anything else refused with 2. While the PR shows another head, ``--wait`` reads it again for up to
+``gate.HEAD_SERVED_WITHIN`` (120) seconds, counted inside the wait and made by its one observer, then
+judges the head as without the option. Never judged: another head. A head that was pushed and then
+replaced is superseded, exit 5, at once: an older update in the branch's activity log left the
+branch at it (``pushlog.read_stand``, whose boundary says what that log cannot tell). A head that does
+not show in time is exit 4, ``verdict=unjudged``, the last line before the trailer (and before
+``checks: held:``) naming both heads and what to do. Either way no head was judged, so there is no
+branch comparison and the PR is not read again. Without ``--wait`` the head is read once, and
+another head there is the same 5 or 4 at once. A log read the polling budget stopped is 3.
+Boundary: ``--head`` binds the first read alone; once that head shows, a later move off it is the
+ordinary 5. The 120 seconds count from the first read that shows another head and bound the polling of
+a GitHub that answers. A quota hold and a PR read that does not answer are waited out within the whole
+wait, as without the option, so either can make it longer; the next answered read then decides.
+
 ``--settle`` (#1039; only with a ``--wait`` of more than 0 seconds) keeps the wait going past a red while a check the fold
 judges -- every required check, or the ``--check`` selection -- is still running, so every red of
 the head is reported in one answer rather than one push at a time (``Gate.settling``). It ends once
@@ -100,7 +118,7 @@ from ludics.prreview.core import GhSession, die, fail, pr_arg
 from ludics.prreview.gate import Gate, load_gate_config, running_list
 from ludics.prreview.shtext import is_digits
 
-USAGE = "usage: checks <pr> [--wait[=seconds]] [--settle] [--check <ERE>]"
+USAGE = "usage: checks <pr> [--wait[=seconds]] [--head <sha>] [--settle] [--check <ERE>]"
 
 VERDICTS = (
     "green", "absent", "red", "runred", "waived", "pending", "mixed", "unjudged", "superseded", "unknown",
@@ -133,6 +151,7 @@ def run(session: GhSession, args: list[str]) -> int:
     wait_for = 0
     wait_from = ""  # how the bound was set, for the line that reports its expiry
     select: str | None = None
+    head = ""
     settle = False
     rest = args[1:]
     while rest:
@@ -146,6 +165,15 @@ def run(session: GhSession, args: list[str]) -> int:
             wait_from = arg
         elif arg == "--settle":
             settle = True
+        elif arg == "--head" or arg.startswith("--head="):
+            if head:
+                die("checks: --head given twice; one head is judged")
+            if arg == "--head":
+                head, rest = (rest[0], rest[1:]) if rest else ("", rest)
+            else:
+                head = arg[len("--head=") :]
+            if not branchtip.FULL_SHA.fullmatch(head):
+                die(f"checks: --head takes the full 40-character SHA git rev-parse prints, got {shlex.quote(head)}")
         elif arg == "--check" or arg.startswith("--check="):
             if arg == "--check":
                 if not rest:
@@ -170,19 +198,21 @@ def run(session: GhSession, args: list[str]) -> int:
     if session.budget is not None:
         session.budget.observe("build", wait_for, target.repo, target.num)
     gate = Gate(session, target.repo, config, clock_from_env(os.environ), select=select or "", orphans_on=True,
-                images_on=True, conflicts_on=True, settle=settle, steps_on=True)
+                images_on=True, conflicts_on=True, settle=settle, steps_on=True, expect=head)
     # A selection names its checks itself; the advisory list has no say in it.
     policy = 0 if select else gate.advisory_policy()
+    not_served = ""
     kinds: set[str] = set()
     if policy == 0:
         rc = gate.check(target.num, wait_for)
         verdict: str = gate.verdict
         kinds = {orphan.kind for orphan in gate.orphans}
+        not_served = gate.not_served if head else ""
         # The bound, reported when it is what ended the wait (a no-runner job ends it early).
         def spent() -> bool:
             return wait_for > 0 and gate.deadline is not None and gate.clock.now() >= gate.deadline
 
-        if rc == 4 and spent():
+        if rc == 4 and spent() and not not_served:
             cli.say(
                 f"checks: the wait is spent: {fmt_age(wait_for)} ({wait_from}) passed with no verdict;"
                 " exit 4 is no verdict yet, neither green nor red"
@@ -204,7 +234,7 @@ def run(session: GhSession, args: list[str]) -> int:
     if verdict not in VERDICTS:
         verdict = "unknown"
     branch = "unread"
-    if policy == 0 and rc != 3:
+    if policy == 0 and rc != 3 and (gate.check_sha or not head):
         tip = branchtip.read_tip(session, target.repo, target.num)
         if gate.check_sha:
             if isinstance(tip, branchtip.Clear) and tip.head:
@@ -214,6 +244,8 @@ def run(session: GhSession, args: list[str]) -> int:
         warning = branchtip.warning(tip, target.repo, target.num)
         if warning:
             cli.say(warning)
+    if not_served:
+        cli.say(not_served)
     if session.held():
         cli.say(held_line("checks", session.held()))
     cli.say(trailer(rc, verdict, kinds, branch))

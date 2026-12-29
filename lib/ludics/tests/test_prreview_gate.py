@@ -2291,6 +2291,196 @@ class ChecksSettle(unittest.TestCase):
             self.assertEqual(raised.exception.rc, 2)
             self.assertIn("--settle needs a --wait of more than 0 seconds", raised.exception.message)
 
+
+OLD_HEAD, NEW_HEAD, LATER_HEAD = "a" * 40, "b" * 40, "c" * 40
+
+
+class ChecksHead(unittest.TestCase):
+    """ludics#2341: ``checks --head <sha>`` judges that head and no other. A wait started right after a
+    push polls for it for two minutes, inside the wait; a head that was replaced is 5 at once."""
+
+    def run_checks(self, serves: Callable[[int], str], log: str | None, *args: str,
+                   log_err: str = "gh: HTTP 503",
+                   budget: Callable[[FuncClock], Budget] | None = None) -> tuple[int, str, FakeClock, FakeGh]:
+        """``serves(t)`` is the PR's head ``t`` seconds in; ``log`` the activity log's ``after`` commits,
+        None for a log that fails with ``log_err``. Every head but NEW_HEAD has no checks route: judging it fails."""
+        clock = FakeClock()
+        gh = FakeGh()
+        inner = gh.__call__
+
+        def run(name: str, argv: Sequence[str]) -> proc.Completed:
+            joined = " ".join(argv)
+            if "pulls/7" not in joined:
+                return inner(name, argv)
+            gh.calls.append(list(argv))
+            head = serves(int(clock.t) - T0)
+            fields = [head, "2026-01-01T00:00:00Z", "b1", "topic", "o/r", "-"] if ".updated_at" in joined else [
+                "open", head, "topic", "o/r"] if ".state" in joined else [head, "b1", "topic"]
+            return proc.Completed(0, "\t".join(fields) + "\n", "")
+
+        gh.on("activity?", out=log or "", rc=1 if log is None else 0, err=log_err if log is None else "")
+        gh.on("git/ref/heads/topic", out=NEW_HEAD)
+        gh.on(f"commits/{NEW_HEAD}/check-runs", out="ci\tsuccess\tu\t1\tcompleted")
+        gh.on(f"actions/runs?head_sha={NEW_HEAD}",
+              out="2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tcompleted\tsuccess\t1")
+        fclock = FuncClock(time=clock.now, sleep=clock.sleep)
+        config = Config(repo="o/r", reviewer="r", round_threshold=None, round_gap=0, api_attempts=1, api_backoff=0)
+        session = GhSession(config, run=run, sleep=lambda _s: None, budget=budget(fclock) if budget else None)
+        out = io.StringIO()
+        environ = {k: v for k, v in os.environ.items() if not k.startswith(("SHIP_PR_", "LUDICS_PR_"))}
+        environ.update({"SHIP_PR_CHECKS_INTERVAL": "60", "SHIP_PR_ADVISORY_CHECKS": "^none$"})
+        with mock.patch.dict(os.environ, environ, clear=True), \
+                mock.patch.object(checks, "clock_from_env", return_value=fclock), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = checks.run(session, ["7", *args])
+        return rc, out.getvalue(), clock, gh
+
+    @staticmethod
+    def reads(gh: FakeGh, needle: str) -> int:
+        return sum(needle in " ".join(call) for call in gh.calls)
+
+    def test_a_wait_reads_past_the_old_head_and_judges_the_one_given(self) -> None:
+        def serves(at: int) -> str:
+            return NEW_HEAD if at >= 12 else OLD_HEAD
+
+        rc, out, clock, _gh = self.run_checks(serves, f"{NEW_HEAD} {OLD_HEAD}", "--wait=600", "--head", NEW_HEAD)
+        self.assertEqual((rc, out.splitlines()[-1]), (0, "checks: verdict=green branch=current"), out)
+        self.assertEqual(clock.sleeps, [5, 10], "read again after 5s, then 10s")
+        self.assertEqual(out.count(f"waiting for GitHub to serve {NEW_HEAD}"), 1, "said once")
+        self.assertIn(f"which still reads {OLD_HEAD}; up to 120s", out)
+        self.assertNotIn("--head:", out, "and the report is the head's own")
+
+    def test_a_head_that_never_shows_is_four_and_the_last_line_names_both(self) -> None:
+        for args, waited, sleeps in (
+            (("--wait=3600",), "after 2m of waiting for it", [5, 10, 20, 40, 40, 5]),
+            (("--wait=30",), "after 30s of waiting for it", [5, 10, 15]),
+            ((), "on the one read made", []),
+        ):
+            with self.subTest(args=args):
+                rc, out, clock, gh = self.run_checks(lambda _at: OLD_HEAD, NEW_HEAD, *args, f"--head={NEW_HEAD}")
+                lines = out.splitlines()
+                self.assertEqual((rc, lines[-1]), (4, "checks: verdict=unjudged branch=unread"), out)
+                self.assertTrue(lines[-2].startswith(
+                    f"checks: --head: o/r#7's head is {OLD_HEAD}, not {NEW_HEAD}, {waited}; nothing was judged. "), out)
+                self.assertEqual(clock.sleeps, sleeps)
+                self.assertNotIn("the wait is spent", out)
+                rounds = len(sleeps) + 1
+                self.assertEqual(self.reads(gh, "pulls/7"), rounds, "one read of the PR a round, and none after")
+                self.assertEqual(self.reads(gh, "activity?"), rounds, "and one of the log")
+                self.assertEqual(self.reads(gh, "check-runs"), 0, "no head was judged")
+
+    def test_a_head_that_shows_right_after_the_one_read_is_not_mixed_into_its_answer(self) -> None:
+        served = iter([OLD_HEAD, NEW_HEAD, NEW_HEAD])
+        rc, out, _clock, gh = self.run_checks(lambda _at: next(served), NEW_HEAD, "--head", NEW_HEAD)
+        self.assertEqual((rc, out.splitlines()[-1]), (4, "checks: verdict=unjudged branch=unread"), out)
+        self.assertEqual((self.reads(gh, "pulls/7"), self.reads(gh, "git/ref")), (1, 0))
+
+    def test_the_last_line_says_what_the_log_showed_and_covers_both_causes(self) -> None:
+        # The log lags as the PR does: with the PR already at a LATER push, it can still list the head
+        # given as the newest, or not at all. Neither proves the head is not replaced.
+        for served in (OLD_HEAD, LATER_HEAD):
+            for log, want in (
+                (NEW_HEAD, "activity log shows it as the branch's newest push, and it can lag too"),
+                (OLD_HEAD, "activity log shows no push of it, and it can lag too"),
+                (None, "activity log did not answer (gh: HTTP 503), and it can lag too"),
+            ):
+                with self.subTest(served=served, log=log):
+                    rc, out, _clock, _gh = self.run_checks(
+                        lambda _at, served=served: served, log, "--wait=30", "--head", NEW_HEAD)
+                    self.assertEqual(rc, 4, out)
+                    last = out.splitlines()[-2]
+                    self.assertIn(want, last)
+                    self.assertIn("GitHub may not serve this head yet, or a later push replaced it.", last)
+                    self.assertIn("Read the branch's tip (git ls-remote) before you push anything.", last)
+                    self.assertIn(f"run checks with --head {NEW_HEAD} again", last)
+
+    def test_a_log_read_the_budget_stopped_is_three_and_sends_nothing_more(self) -> None:
+        # A quota refusal is no word on the head: with or without a wait, and whether or not the hold could
+        # be recorded (this session has no state directory to record one in).
+        for args in ((), ("--wait=3600",)):
+            with self.subTest(args=args):
+                rc, out, clock, gh = self.run_checks(
+                    lambda _at: OLD_HEAD, None, *args, "--head", NEW_HEAD, log_err="gh: API rate limit exceeded for user")
+                self.assertEqual((rc, out.splitlines()[-1]), (3, "checks: verdict=unknown branch=unread"), out)
+                self.assertIn("the polling budget made no call for it", out)
+                self.assertNotIn("nothing was judged. The", out, "and no advice to read again")
+                self.assertEqual((clock.sleeps, self.reads(gh, "pulls/7"), self.reads(gh, "activity?")), ([], 1, 1))
+
+    def test_a_head_pushed_and_then_replaced_is_superseded_at_once(self) -> None:
+        # Whichever head the PR shows: the later one, or, still, the one before.
+        for args in ((), ("--wait=3600",)):
+            for served in (LATER_HEAD, OLD_HEAD):
+                with self.subTest(args=args, served=served):
+                    rc, out, clock, gh = self.run_checks(
+                        lambda _at, served=served: served, f"{LATER_HEAD} {NEW_HEAD} {OLD_HEAD}", *args, "--head", NEW_HEAD)
+                    self.assertEqual((rc, out.splitlines()[-1]), (5, "checks: verdict=superseded branch=unread"), out)
+                    self.assertIn(f"SUPERSEDED — {NEW_HEAD}, given with --head, was pushed and then replaced", out)
+                    self.assertIn(f"left it at {LATER_HEAD}, and the PR's head is {served}", out)
+                    self.assertEqual((clock.sleeps, self.reads(gh, "check-runs")), ([], 0))
+
+    def test_a_head_the_pr_shows_reads_as_without_the_option(self) -> None:
+        plain = self.run_checks(lambda _at: NEW_HEAD, None, "--wait=600")
+        named = self.run_checks(lambda _at: NEW_HEAD, None, "--wait=600", "--head", NEW_HEAD)
+        self.assertEqual(plain[0], 0, plain[1])
+        self.assertEqual((named[0], named[1], named[3].calls), (plain[0], plain[1], plain[3].calls))
+        self.assertEqual(self.reads(plain[3], "activity?"), 0)
+
+    def held_log(self, hold: int, serves: Callable[[int], str], log: str) -> tuple[int, str, FakeClock, FakeGh]:
+        """``run_checks`` with the first read of the log waiting a quota hold of ``hold`` seconds out."""
+        class Held(Budget):
+            due = True
+
+            def quota_hit(self, args: Sequence[str]) -> str | None:
+                return None
+
+            def gate(self, mode: str) -> str | None:
+                if self.due and gated:
+                    self.due = False
+                    self.clock.sleep(hold)
+                    self.waited = True
+                return None
+
+        gated: list[int] = []
+
+        def seen(at: int) -> str:
+            gated.append(at)
+            return serves(at)
+
+        return self.run_checks(seen, log, "--wait=3600", "--head", NEW_HEAD, budget=lambda fclock: Held("", fclock))
+
+    def test_a_quota_hold_waited_out_beside_an_old_head_read_reads_the_head_again(self) -> None:
+        # The log's read waited 20 minutes: the head read before it says nothing about now, even beside a log
+        # that by then shows the branch deleted.
+        for log in (NEW_HEAD, f"{'0' * 40} {NEW_HEAD}"):
+            with self.subTest(log=log):
+                rc, out, clock, _gh = self.held_log(1200, lambda at: NEW_HEAD if at >= 1200 else OLD_HEAD, log)
+                self.assertEqual((rc, clock.sleeps), (0, [1200]), out)
+
+    def test_a_quota_hold_is_waited_out_whole_and_the_next_read_decides(self) -> None:
+        # The two minutes bound the polling, not the hold: their clock runs through it, so what a short hold
+        # leaves of them is still polled, and after a long one a single read decides.
+        for hold, sleeps, waited in ((100, [100, 5, 10, 5], "2m"), (1200, [1200], "20m")):
+            with self.subTest(hold=hold):
+                rc, out, clock, _gh = self.held_log(hold, lambda _at: OLD_HEAD, NEW_HEAD)
+                self.assertEqual((rc, clock.sleeps), (4, sleeps), out)
+                self.assertIn(f"after {waited} of waiting for it", out.splitlines()[-2])
+
+    def test_anything_but_one_full_sha_is_refused(self) -> None:
+        for args, want in (
+            (("--head",), "takes the full 40-character SHA"),
+            (("--head=",), "takes the full 40-character SHA"),
+            (("--head", NEW_HEAD[:12]), "takes the full 40-character SHA"),
+            (("--head", NEW_HEAD.upper()), "takes the full 40-character SHA"),
+            (("--head", NEW_HEAD + "b"), "takes the full 40-character SHA"),
+            (("--head", "HEAD"), "takes the full 40-character SHA"),
+            (("--head", NEW_HEAD, f"--head={NEW_HEAD}"), "--head given twice"),
+        ):
+            with self.subTest(args=args), self.assertRaises(cli.Exit) as raised:
+                self.run_checks(lambda _at: NEW_HEAD, None, *args)
+            self.assertEqual(raised.exception.rc, 2)
+            self.assertIn(want, raised.exception.message)
+
+
 class ChecklessRedBesideRedCheck(unittest.TestCase):
     """#1066: a red check no longer hides a workflow run that concluded red with no check behind it;
     a run whose red the fold's own checks already name is not reported a second time."""

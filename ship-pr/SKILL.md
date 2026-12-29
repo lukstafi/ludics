@@ -831,13 +831,12 @@ starting it. The log of any other job is `gh api repos/<owner>/<repo>/actions/jo
 2.101 refuses the flag and needs none.
 
 **Awaiting CI is `checks --wait`'s job, never `gh run watch`'s.** `checks <pr>` reads the same
-gate without merging, and its last line is `checks: verdict=<v>`. A conflict is exit 4 there
+gate without merging; its last line is `checks: verdict=<v>`. A conflict is exit 4 there
 (`verdict=conflict`), and no wait resolves it: merge the base in and push. Its `--wait` settles on
-the checks `merge` requires, so an advisory job still running does not hold it and no other
-observer is needed beside it. Add
-`--settle` to see every red of a push before fixing them in one push, or `--check '<ERE>'` to wait
-on one job's verdict while a slower one runs. For a single run that is not a PR's, `retry run watch
-<owner>/<repo>#<run-id>` prints one verdict line.
+the checks `merge` requires, so no advisory job holds it and it needs no other observer. After a
+push add `--head <full SHA>`: it waits until GitHub serves it. Add `--settle` to see every red
+before fixing them in one push, or `--check '<ERE>'` to wait on one job while a slower one runs. For
+a run that is no PR's, `retry run watch <owner>/<repo>#<run-id>` prints one verdict line.
 
 **The polling budget** covers every verb but `retry` (only its `run watch` and `--read --budgeted`
 are inside). A PR has one review observer (`watch`) and one

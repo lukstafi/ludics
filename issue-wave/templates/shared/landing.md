@@ -72,9 +72,9 @@ to `@@MAIN@@`.
   --body-file`: it fails on some repositories (Projects-classic GraphQL error), leaving the body
   unchanged. `body` refuses, with nothing sent, a file `scan` finds a closing keyword in: reword
   it, or add `--allow-close` only when every issue it lists is meant to close.
-- CI wait: to wait for a PR's CI, use `pr-review.sh checks @@REPO@@#<pr> --wait` as a long run:
-  it settles on the required checks and leaves the advisory jobs out. Never use `gh run watch`,
-  which waits for the whole workflow, advisory jobs included; use `--check '<ERE>'` only to wait on
+- CI wait: for a PR's CI, use `pr-review.sh checks @@REPO@@#<pr> --wait --head <full pushed SHA>`
+  as a long run: it settles on the required checks and leaves the advisory jobs out. Never use
+  `gh run watch`, which waits for advisory jobs too; use `--check '<ERE>'` only to wait on
   one named job (ludics#1026). Add `--settle` when you will fix every red before re-pushing: it keeps
   waiting past the first red until every required check settles, then reports all reds at once
   (ludics#1039). Never write a polling loop of your own around `gh run view` or `gh pr checks`
