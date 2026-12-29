@@ -1667,6 +1667,7 @@ fleetworker/graces.py
     issue-wave/scripts/test-fleet-worker.sh "execution slot" "execution leg" tip-run board "prs (" "gemini workers" "execution assign" "execution conclude --from-bg-run" "execution run and conclude --from-run" "execution conclude --standing-handback"
     issue-wave/scripts/test-fleet-execution.py
     issue-wave/scripts/test-cache-misses.py
+    ship-pr/scripts/test-pr-review-merge.sh
     lib/ludics/tests/test_prreview_mergebuild.py
     lib/ludics/tests/test_fleetworker_batchlog.py
     lib/ludics/tests/test_fleetworker_graces.py
