@@ -1257,6 +1257,37 @@ test_merge_regates_an_absent_verdict_when_the_base_moved() {
     "the move is named"
   assert_contains "$MERGE_OUTPUT" "creation grace" "the second read, on the new base, waits"
   assert_eq "$MERGE_CALLS" "" "no merge call is made"
+  assert_says_how_to_get_a_run "the refusal"
+  assert_not_contains "$(tail -n 1 <<<"$MERGE_OUTPUT")" "--wait" "and advises no wait for a run GitHub will not start"
+  # The re-run with --wait, and still no run once the grace is over (ludics#552).
+  PUSH_AGE=3600
+  run_merge --wait=30
+  assert_eq "$MERGE_RC" 4 "the --wait re-run does not merge either ($MERGE_OUTPUT)"
+  assert_contains "$(tail -n 1 <<<"$MERGE_OUTPUT")" "for a run or check named above, or for a fresh push's run" \
+    "a wait is advised only for what can come"
+  assert_eq "$MERGE_CALLS" "" "still no merge call"
+  assert_says_how_to_get_a_run "the re-run's refusal"
+  # A re-gate with a verdict of its own needs no run.
+  reset_fixture
+  PUSH_AGE=5
+  WORKFLOW_YAML="$DOCS_IGNORED_YAML"
+  BASE_ADVANCED=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
+  RUNS_SEQ=("$(runs_json '[]')" "$(runs_json '[{"name":"ci","status":"completed","conclusion":"failure","event":"pull_request"}]')")
+  run_merge
+  assert_eq "$MERGE_RC" 1 "a red on the new base is refused as one ($MERGE_OUTPUT)"
+  assert_contains "$(tail -n 1 <<<"$MERGE_OUTPUT")" "(above). Re-run merge." "with no word on getting a run"
+}
+
+# assert_says_how_to_get_a_run <label>: merge's last line names both ways to a run and the fallback where
+# neither gets one. A dispatch is no way: it runs the head's workflow files, which lack the base's.
+assert_says_how_to_get_a_run() {
+  local last
+  last=$(tail -n 1 <<<"$MERGE_OUTPUT")
+  assert_contains "$last" "GitHub starts no run when only the base moves" "$1 says why no run comes"
+  assert_contains "$last" "merge the base in and push, or close and reopen the PR" "$1 says how to get one"
+  assert_contains "$last" "If neither gets a run, verify the head locally" "$1 promises none"
+  assert_contains "$last" "--allow-no-verdict" "$1 names the fallback"
+  assert_not_contains "$last" "dispatch" "$1 does not advise a dispatch"
 }
 
 # A base that moved without touching what the recognition reads is gated again and merged: the

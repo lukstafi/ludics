@@ -228,6 +228,14 @@ _SPACE = " \t\n\r\f\v"
 _REASON = re.compile(f"[^{_SPACE}]+[{_SPACE}]+[^{_SPACE}]+")
 _MAX_BUILD_REFRESHES = 2
 _TURN_WAIT = 7200  # the least a merge waits for its turn: each one ahead may hold it for a build
+# How a head that nothing builds gets a run (ludics#552), for a refusal with no verdict. It judges no workflow
+# of the base's and promises no run. No dispatch: GitHub reads the workflow files at the event's own ref
+# (https://docs.github.com/en/actions/concepts/workflows-and-actions/workflows), and the head's lacks the base's.
+GET_A_RUN = (
+    "GitHub starts no run when only the base moves: where no run or check is named above to wait for, merge the"
+    " base in and push, or close and reopen the PR, then re-run merge. If neither gets a run, verify the head"
+    " locally and have the maintainer merge it with --allow-no-verdict."
+)
 
 
 @dataclass
@@ -1166,8 +1174,8 @@ class Merge:
             fail(
                 rc,
                 f"NOT merged: {repo}#{pr}'s base moved since its ABSENT verdict",
-                f"was read, and the gate read against the new base is {self.gate.verdict} (above). Re-run merge",
-                "(--wait to wait for a run the new base's workflows may create).",
+                f"was read, and the gate read against the new base is {self.gate.verdict} (above).",
+                GET_A_RUN if rc == 4 else "Re-run merge.",
             )
         if self.gate.check_sha != gated:
             fail(
@@ -1320,7 +1328,8 @@ class Merge:
                         4,
                         f"REFUSING to merge {repo}#{pr}: no verdict after {opts.wait_for // 60} min —",
                         "re-run with --allow-no-verdict to merge unread, or wait (--wait holds up to",
-                        f"{self.config.checks_wait // 60} min, SHIP_PR_CHECKS_WAIT).",
+                        f"{self.config.checks_wait // 60} min, SHIP_PR_CHECKS_WAIT) for a run or check named above, or",
+                        f"for a fresh push's run. {GET_A_RUN}",
                     )
             case _:
                 pass
