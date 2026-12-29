@@ -1,14 +1,10 @@
 # Updating a library that a box's checkouts share
 
 Read this when a PR needs a new version of a library in an installation that every checkout on a
-box reads (an opam switch, say), or when a test fails because such a library changed. From the
-update to the merge, one side fails for a reason that is not in its code, so the update comes right
-before the PR's merge. The commands that try, install and restore a version are the project's.
-
-**First ask whether they must meet.** The PR's worker runs the affected tests from a private copy of
-the library: the main branch with the new version, and the PR with the old one. If the main branch
-passes, update each box as in step 3 whenever it suits: nothing fails, so nobody needs a notice. If
-only the PR passes, merge it as usual, then do steps 4 and 5. If both fail, do every step.
+box reads (an opam switch, say), and neither side passes with the other's version: the main branch
+fails with the new one and the PR with the old one. From the update to the merge, one side fails for
+a reason that is not in its code, so the update comes right before the PR's merge. The commands that
+try, install and restore a version are the project's.
 
 ## The steps
 
@@ -30,22 +26,26 @@ only the PR passes, merge it as usual, then do steps 4 and 5. If both fail, do e
        delete this comment afterwards. Post no result for it. If your `merge` refuses because of it,
        end your turn with a status block.
 
-   `merge` reads that first line before every call, at any head, and no option goes over it. One
-   that had already read the comments may still land; the PR then builds once more on the new tip.
-3. **Update the merging box while nothing else runs there**, in a
-   [measurement window](executions.md#exclusivity-and-the-run-time-slots) whose payload has `"kind":
-   "measurement"`:
+   `merge` reads that first line before every call, at any head, and no option goes over it. The
+   holds make this PR's merge the likely next one, not the certain one: a merge that had already
+   read the comments may still land, and so may a PR opened since, before you hold it. Each costs
+   this PR one more build, on the new tip.
+3. **Update the merging box in a
+   [measurement window](executions.md#exclusivity-and-the-run-time-slots)**, whose payload has
+   `"kind": "measurement"`:
 
        fleet-worker.sh execution window --deadline <s> --wait-pending <s> <box> <payload.json>
        fleet-worker.sh execution hold --request <id> --record <new dir> -- <the update command>
        fleet-worker.sh execution conclude --from-run <dir> --request <id> --sha <its HEAD>
 
-   The window opens once the box's assigned and loop runs are concluded. Start the hold only when
-   the window has exited 0, since a hold without one keeps nobody out. It waits for the batches that
-   are going, and runs from a clean checkout; on another box it is a
-   [leg](executions.md#a-leg-on-another-box). Batches and merge builds wait until the window is
-   *concluded*, so do that at once. Then check the installed version and resume the PR's worker to
-   merge.
+   The window opens only once the box's assigned and loop runs are concluded. Start the hold only
+   when the window has exited 0, since a hold without one keeps nobody out. The hold waits for the
+   batches that hold a slot, then keeps every slot until the update has ended. If it prints
+   `WARNING: slot <n> is not held`, a batch may have run beside the update: repeat a run that was
+   going on then and gave a strange result. It runs from a clean checkout; on another box it is a
+   [leg](executions.md#a-leg-on-another-box). Until the window is concluded, a new batch or merge
+   build waits or is refused, so conclude it at once. Then check the installed version and resume
+   the PR's worker to merge.
 4. **When GitHub shows the PR merged, update the other boxes** in the same way.
 5. **Let go.** Send the notice below as a comment on every open PR and as the `note` in
    `reserve/<task>-base.json` of every task that has not landed: each assignment prints it. Delete
@@ -57,11 +57,11 @@ only the PR passes, merge it as usual, then do steps 4 and 5. If both fail, do e
 The notice says it:
 
     <library> went from <old> to <new> on <boxes>, for #<PR>, merged as <sha>. A tree without that
-    commit now fails <tests> there, and nothing else. Bring the main branch in once, before your
-    next run that reaches them; if a run is already assigned at a tree without it, do not start it:
-    bring it in, then ask to rebind the run. The failure is not your change: do not update the
-    expected output, look for a cause or report a flake. If one of these tests fails on a tree that
-    has the commit, tell the coordinator.
+    commit now fails <tests> there. Bring the main branch in once, before your next run that reaches
+    them; if a run is already assigned at a tree without it, do not start it: bring it in, then ask
+    to rebind the run. That failure is not your change: do not update the expected output, look for
+    a cause or report a flake. If one of these tests fails on a tree that has the commit, tell the
+    coordinator.
 
 A worker that reports one of these tests before the merge waits for the notice.
 
