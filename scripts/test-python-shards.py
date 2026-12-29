@@ -838,7 +838,8 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
 
     def test_foreign_env_plants_every_forwarded_name_and_a_linked_tmpdir(self):
         """#2035: the names are transport.FORWARDED's, one added later included, --all hands the
-        flag to its children, and a run without it leaves the environment as it was."""
+        flag to its children, and a run without it leaves the environment as it was. #2338: so are
+        the names it unsets identity.IDENTITY's."""
         with tempfile.TemporaryDirectory(prefix="python-shards-foreign-") as temporary:
             root = Path(temporary).resolve()
             (root / "tmp").mkdir()
@@ -852,11 +853,12 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                 "REGISTRY_PIN = 'FX_PIN'\ndef registry_pin(*where):\n    return ' '.join(where)\n", encoding="utf-8")
             (package / "transport.py").write_text(
                 "FORWARDED = ('FLEET_BOX_GPU_TOKENS', 'FLEET_ADDED_LATER')\n", encoding="utf-8")
+            (package / "identity.py").write_text("IDENTITY = (('FX_SESSION', 'fx-'), ('FX_UNSET', ''))\n", encoding="utf-8")
             (root / "lib" / "test_seen.py").write_text(
                 "import json, os, tempfile, unittest\nclass T(unittest.TestCase):\n    def test_seen(self):\n"
                 "        t = tempfile.gettempdir()\n"
                 "        print('SEEN ' + json.dumps([os.environ.get(n) for n in ('FLEET_BOX_GPU_TOKENS',\n"
-                "            'FLEET_ADDED_LATER', 'FX_PIN')] + [os.environ['TMPDIR'], t, os.path.realpath(t),\n"
+                "            'FLEET_ADDED_LATER', 'FX_PIN', 'FX_SESSION')] + [os.environ['TMPDIR'], t, os.path.realpath(t),\n"
                 "            [n for n in os.listdir(t) if not n.startswith('ludics-tests-bytecode.')]]))\n",
                 encoding="utf-8")
 
@@ -865,7 +867,7 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                     [sys.executable, "-B", str(root / "scripts/run-python-tests.py"), *argv],
                     capture_output=True, text=True, check=False,
                     env={**{k: v for k, v in os.environ.items() if not k.startswith("FLEET_")},
-                         "PYTHON_TEST_CUTS": "", "TMPDIR": str(root / "tmp")})
+                         "PYTHON_TEST_CUTS": "", "TMPDIR": str(root / "tmp"), "FX_SESSION": "borrowed"})
                 self.assertEqual(done.returncode, 0, done.stderr)
                 rows = re.findall(r"^SEEN (.*)$", done.stdout + done.stderr, re.M)
                 self.assertEqual(len(rows), 1, done.stderr)
@@ -875,13 +877,13 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                 with self.subTest(argv=argv):
                     *settings, tmpdir, used, real, inside = seen(*argv, "--foreign-env")
                     box = shards.FOREIGN_BOX
-                    self.assertEqual(settings, [f"{box}=1", box, f"{box} /{box}"])
+                    self.assertEqual(settings, [f"{box}=1", box, f"{box} /{box}", None])
                     self.assertEqual((used, inside), (tmpdir, []))
                     self.assertNotEqual(used, real)
                     self.assertEqual(Path(real).parents[1], root / "tmp")
                     self.assertEqual(os.listdir(root / "tmp"), [])  # removed with the run
                     plain = str(root / "tmp")
-                    self.assertEqual(seen(*argv), [None, None, None, plain, plain, plain, []])
+                    self.assertEqual(seen(*argv), [None, None, None, "borrowed", plain, plain, plain, []])
 
         for argv in (["--shard", "0/1", "--list"], ["--print-jobs"], ["--check-headroom", "--watchdog", "200"]):
             with self.subTest(argv=argv):
@@ -889,6 +891,30 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                 self.assertEqual(rc, 2, stderr)
                 self.assertIn("--foreign-env requires a run", stderr)
                 ran.assert_not_called()
+
+    def test_a_test_that_borrows_the_callers_identity_is_red_under_foreign_env(self):
+        """#2338: such a test passed from a coordinator's session and was red first in CI, which has
+        none. The package is the real one, and each variable it reads an identity from is set."""
+        root = self.modules_tree(test_borrows=(
+            "import os, unittest\nfrom ludics.fleetworker import config, identity\n"
+            "class T(unittest.TestCase):\n    def test_borrows(self):\n"
+            "        identity.check_identity(config.load_config('fleet-worker.sh', os.environ))\n"))
+        shutil.copytree(ROOT / "lib/ludics", root / "lib/ludics", ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        # Not run_tree's own interpreter, which may be too old for the package.
+        names = subprocess.run(
+            [str(ROOT / "scripts/py"), "-c",
+             "from ludics.fleetworker.identity import IDENTITY; print(*(name for name, _ in IDENTITY))"],
+            capture_output=True, text=True, check=True).stdout.split()
+        self.assertIn("FLEET_COORDINATOR", names)
+        for argv in (["--modules", "test_borrows"], ["--all"]):
+            for flag, rc in (([], 0), (["--foreign-env"], 1)):
+                with self.subTest(argv=argv, flag=flag):
+                    done = subprocess.run(
+                        [str(ROOT / "scripts/py"), str(root / "scripts/run-python-tests.py"), *argv, *flag],
+                        capture_output=True, text=True, check=False,
+                        env={**os.environ, **dict.fromkeys(names, "borrowed"), "PYTHON_TEST_CUTS": "", "TMPDIR": str(root / "tmp")})
+                    self.assertEqual(done.returncode, rc, done.stderr)
+                    self.assertEqual("no coordinator identity: " in done.stderr, bool(flag), done.stderr)
 
     def test_a_run_gives_what_its_tests_start_compiled_modules_that_an_edit_outdates(self):
         """#2276: a -B start under each kind of run reads the package's module and the standard library's
@@ -972,14 +998,18 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                 (root / name).mkdir(parents=True)
             (root / "linked" / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
             (root / "link").symlink_to(root / "clone" / "a")
-            for used, checkout in (("clone", "clone"), ("clone/a/b", "clone"), ("linked/tmp", "linked"), ("link", "clone")):
+            for used, checkout, kind in (("clone", "clone", "a directory"), ("clone/a/b", "clone", "a directory"),
+                                         ("linked/tmp", "linked", "a file"), ("link", "clone", "a directory")):
                 for argv in (["--shard", "0/1"], ["--all"], ["--modules", "test_a"], ["--foreign-env", "--shard", "0/1"]):
                     with self.subTest(used=used, argv=argv), mock.patch.object(tempfile, "tempdir", str(root / used)):
                         rc, stderr, ran = _main_over(["test_a"], argv)
                         self.assertEqual(rc, 2, stderr)
-                        self.assertEqual(
-                            stderr, f"run-python-tests.py: the temp directory {named(root / used)} is inside the checkout "
-                            f"{named(root / checkout)}: set TMPDIR to a directory outside every checkout. No test ran\n")
+                        head, tail = (
+                            f"run-python-tests.py: the temp directory {named(root / used)} is inside the checkout "
+                            f"{named(root / checkout)} (its .git: {kind}, owner ",
+                            "): set TMPDIR to a directory outside every checkout. No test ran\n")
+                        self.assertEqual((stderr[:len(head)], stderr[-len(tail):]), (head, tail))
+                        self.assertRegex(stderr[len(head):-len(tail)], r"\A[^,]+, last changed 0:\d\d:\d\d ago\Z")
                         # Counted apart from the escape the expected message shares with the runner.
                         self.assertEqual((stderr.count("\n"), stderr[-1]), (1, "\n"), stderr)
                         ran.assert_not_called()
@@ -988,6 +1018,53 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                 with self.subTest(used=used, argv=argv), mock.patch.object(tempfile, "tempdir", str(root / used)):
                     rc, stderr, _ = _main_over(["test_a"], argv)
                     self.assertEqual((rc, stderr), (0, ""))
+
+    def test_the_refusal_says_what_the_git_entry_was_even_once_it_is_gone(self):
+        """#2338: kind, owner and age come from the look that found the entry, no link followed."""
+        with tempfile.TemporaryDirectory(prefix="python-shards-entry-") as temporary:
+            root = Path(temporary).resolve()
+            entry = root / ".git"
+            made = {
+                "a directory": entry.mkdir,
+                "a file": entry.touch,
+                "a link": lambda: entry.symlink_to("nowhere"),
+                "neither a directory, a file nor a link": lambda: os.mkfifo(entry),
+            }
+            for kind, make in made.items():
+                with self.subTest(kind=kind):
+                    make()
+                    os.utime(entry, (0, 0), follow_symlinks=False)  # as a copy may keep it: not the age
+                    found = shards.checkout_around(str(root))
+                    assert found is not None
+                    checkout, seen = found
+                    self.assertEqual(checkout, root)
+                    with mock.patch.object(shards.time, "time", return_value=seen.st_ctime + 90061), \
+                            mock.patch("pwd.getpwuid", return_value=mock.Mock(pw_name="ann")) as named:
+                        said = f"{kind}, owner ann, last changed 1 day, 1:01:01 ago"
+                        self.assertEqual(shards.entry_words(entry, seen), said)
+                        named.assert_called_with(os.getuid())
+                        with mock.patch("pwd.getpwuid", side_effect=KeyError):
+                            self.assertIn(f", owner uid {os.getuid()}, ", shards.entry_words(entry, seen))
+                        if kind == "a directory":
+                            entry.rmdir()
+                        else:
+                            entry.unlink()
+                        self.assertEqual(shards.entry_words(entry, seen), said + ", gone since")
+
+            # Gone between the look and the line: refused all the same.
+            def passing(directory: str):
+                entry.mkdir()
+                try:
+                    return real(directory)
+                finally:
+                    entry.rmdir()
+
+            real = shards.checkout_around
+            with mock.patch.object(tempfile, "tempdir", str(root)), mock.patch.object(shards, "checkout_around", passing):
+                rc, stderr, ran = _main_over(["test_a"], ["--modules", "test_a"])
+            self.assertEqual(rc, 2, stderr)
+            self.assertRegex(stderr, r"\(its \.git: a directory, owner [^,]+, last changed 0:00:\d\d ago, gone since\): set TMPDIR ")
+            ran.assert_not_called()
 
     def test_modules_names_resolve_or_refuse_before_loading(self):
         """#1733: a bare name runs as its one module; an unknown one exits 2 with nothing loaded,

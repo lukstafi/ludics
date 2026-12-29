@@ -19,6 +19,15 @@ from ludics.fleetworker.config import Config
 
 PROG = "fleet-worker.sh"
 
+# Every variable an identity is read from, the first one set deciding, with what goes before its value.
+# scripts/run-python-tests.py --foreign-env unsets them all, so that no test borrows its caller's.
+IDENTITY = (
+    ("FLEET_COORDINATOR", ""),
+    ("CLAUDE_CODE_SESSION_ID", "session-"),
+    ("CODEX_THREAD_ID", "codex-"),
+    ("ANTIGRAVITY_CONVERSATION_ID", "agy-"),
+)
+
 
 def die(*parts: str) -> NoReturn:
     """``die``: ``fleet-worker.sh: <message>`` on stderr, exit 2."""
@@ -26,16 +35,7 @@ def die(*parts: str) -> NoReturn:
 
 
 def coordinator_id(cfg: Config) -> str:
-    env = cfg.env
-    if env.get("FLEET_COORDINATOR"):
-        return env["FLEET_COORDINATOR"]
-    if env.get("CLAUDE_CODE_SESSION_ID"):
-        return "session-" + env["CLAUDE_CODE_SESSION_ID"]
-    if env.get("CODEX_THREAD_ID"):
-        return "codex-" + env["CODEX_THREAD_ID"]
-    if env.get("ANTIGRAVITY_CONVERSATION_ID"):
-        return "agy-" + env["ANTIGRAVITY_CONVERSATION_ID"]
-    return ""
+    return next((prefix + cfg.env[name] for name, prefix in IDENTITY if cfg.env.get(name)), "")
 
 
 def check_identity(cfg: Config) -> str:
@@ -43,9 +43,10 @@ def check_identity(cfg: Config) -> str:
     folding of characters. Refuses (exit 2) when there is none or it is unsafe."""
     ident = coordinator_id(cfg)
     if not ident:
+        *harness, last = (name for name, _ in IDENTITY[1:])
         die(
-            "no coordinator identity: harness supplied none of CLAUDE_CODE_SESSION_ID,",
-            "CODEX_THREAD_ID or ANTIGRAVITY_CONVERSATION_ID -- set FLEET_COORDINATOR=<name> for this coordinator session",
+            f"no coordinator identity: harness supplied none of {', '.join(harness)} or {last}",
+            "-- set FLEET_COORDINATOR=<name> for this coordinator session",
         )
     if ident in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._-]+", ident):
         die(f"coordinator identity '{ident}' must be [A-Za-z0-9._-]+ (set FLEET_COORDINATOR)")

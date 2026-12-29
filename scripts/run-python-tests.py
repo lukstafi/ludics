@@ -49,19 +49,24 @@ So a child that dies or exits 0 before its tests end is red.
 Every run (--shard without --list, --all, --modules) refuses a temp directory inside a checkout (a
 .git entry in it or above it, links resolved), exit 2 with one line and nothing loaded (#2117):
 `pr-review.sh base --advisory-red` looks for .git above its file by itself, so its fixtures fail
-there whatever GIT_CEILING_DIRECTORIES says. The tests' scratch polling state is ludics.tests' own.
+there whatever GIT_CEILING_DIRECTORIES says. The line gives the entry's kind, owner and the time since
+its last change (#2338), for whoever has to find what made it; it is never opened, nor a link followed.
+The tests' scratch polling state is ludics.tests' own.
 
---foreign-env, with --shard, --all (which passes it to each child) or --modules, runs the tests in
-the two environments a plain Linux run lacks (#2035); CI's shards take it. Without it nothing here
-touches the caller's environment. Closed list of what it changes, for this process and its children:
+--foreign-env, with --shard, --all or --modules (--all and --jobs pass it to each child), runs the
+tests in the two environments a plain Linux run lacks (#2035), and without the coordinator identity
+of the session it is run from (#2338); CI's shards take it. Without it nothing here touches these
+settings of the caller's. Closed list of what it changes, for this process and its children:
   every name in transport.FORWARDED, the settings an execution leg gives its runner, and the leg's
     registry pin: each names FOREIGN_BOX, which no fixture's roster holds, so a fixture that
     inherits one is refused here as it is on a leg. Read from there, so a later name is covered;
     one that takes no bare box name needs its form in FOREIGN_FORMS to be well-formed too.
+  every name in identity.IDENTITY, FLEET_COORDINATOR and the harnesses' session ids: unset, as in CI,
+    so a test that needs an identity and gives itself none is refused here too, and not only there.
   TMPDIR: a link to a fresh directory beside it, both in a new directory under the caller's temp
     directory and removed with it, so an unresolved temp path differs from its resolved one as on
     macOS. A run the watchdog ends leaves them behind.
-A tree whose lib/ has no such list fails at the import, before any test.
+A tree whose lib/ lacks one of these lists fails at the import, before any test.
 
 Every such run also gives the programs its tests start compiled modules (#2276). scripts/py runs
 Python with -B, and a checkout other than ~/ludics keeps none (lib/ludics/bytecode.py), so each start
@@ -123,6 +128,7 @@ from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
+from datetime import timedelta
 from itertools import groupby
 import json
 import math
@@ -131,6 +137,7 @@ from pathlib import Path
 import re
 import secrets
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -622,10 +629,13 @@ def foreign_env() -> Iterator[None]:
     # Imported here: this script also runs over trees with no ludics package, and under a python3
     # too old for it (test-python-shards.py).
     from ludics.fleetworker.config import REGISTRY_PIN, registry_pin
+    from ludics.fleetworker.identity import IDENTITY
     from ludics.fleetworker.transport import FORWARDED
 
     os.environ.update({name: FOREIGN_FORMS.get(name, FOREIGN_BOX) for name in FORWARDED})
     os.environ[REGISTRY_PIN] = registry_pin(FOREIGN_BOX, FOREIGN_FORMS["FLEET_ANCHOR_STATE"])
+    for name, _ in IDENTITY:
+        os.environ.pop(name, None)
     # What a test leaves behind (a directory without write permission, say) is no failure of the run.
     with tempfile.TemporaryDirectory(prefix="lt-", ignore_cleanup_errors=True) as directory:
         link = os.path.join(directory, "l")
@@ -636,10 +646,32 @@ def foreign_env() -> Iterator[None]:
         yield
 
 
-def checkout_around(directory: str) -> Path | None:
-    """The nearest directory at or above ``directory``, links resolved, with a .git entry of any kind."""
+def checkout_around(directory: str) -> tuple[Path, os.stat_result] | None:
+    """The nearest directory at or above ``directory``, links resolved, with a .git entry of any kind,
+    and that entry's own status, from the one look that found it: it may be gone at the next."""
     real = Path(directory).resolve()
-    return next((d for d in (real, *real.parents) if os.path.lexists(d / ".git")), None)
+    for parent in (real, *real.parents):
+        try:
+            return parent, os.lstat(parent / ".git")
+        except (OSError, ValueError):  # as os.path.lexists reads them
+            continue
+    return None
+
+
+def entry_words(entry: Path, seen: os.stat_result) -> str:
+    """What the status ``seen`` says of ``entry``, and whether the entry has gone since."""
+    kinds = {stat.S_IFDIR: "a directory", stat.S_IFREG: "a file", stat.S_IFLNK: "a link"}
+    kind = kinds.get(stat.S_IFMT(seen.st_mode), "neither a directory, a file nor a link")
+    try:
+        import pwd
+
+        owner = pwd.getpwuid(seen.st_uid).pw_name
+    except (ImportError, KeyError):  # Windows; a user this box has no name for
+        owner = f"uid {seen.st_uid}"
+    # st_ctime: a copy or an unpacked archive can carry an older st_mtime along.
+    age = timedelta(seconds=max(0, int(time.time() - seen.st_ctime)))
+    gone = "" if os.path.lexists(entry) else ", gone since"
+    return f"{kind}, owner {owner}, last changed {age} ago{gone}"
 
 
 def _replay(log: BinaryIO, size: int, child: str) -> None:
@@ -832,7 +864,7 @@ def main(argv: list[str] | None = None) -> int:
         "--foreign-env",
         action="store_true",
         help="with --shard, --all or --modules: run under an execution leg's forwarded settings, naming a box of no "
-        "fixture's, and a TMPDIR that is a link, as CI's shards do",
+        "fixture's, a TMPDIR that is a link and no coordinator identity, as CI's shards do",
     )
     parser.add_argument("--list", action="store_true", help="list modules without importing them")
     parser.add_argument(
@@ -875,11 +907,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if not (args.list or args.check_headroom):
-        checkout = checkout_around(tempfile.gettempdir())
-        if checkout is not None:
+        found = checkout_around(tempfile.gettempdir())
+        if found is not None:
+            checkout, seen = found
             print(
                 f"run-python-tests.py: the temp directory {_one_line(shlex.quote(tempfile.gettempdir()))} is inside the "
-                f"checkout {_one_line(shlex.quote(str(checkout)))}: set TMPDIR to a directory outside every checkout. No test ran",
+                f"checkout {_one_line(shlex.quote(str(checkout)))} (its .git: {entry_words(checkout / '.git', seen)}): "
+                "set TMPDIR to a directory outside every checkout. No test ran",
                 file=sys.stderr,
             )
             return 2
