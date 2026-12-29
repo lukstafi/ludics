@@ -43,9 +43,12 @@ brief:
   process. Its conditions, a fail-closed allowlist: the registry was read (else exit 4) and holds ``<id>`` as
   an outstanding measurement WINDOW on this box, so a plain measurement is refused like an unknown id; the
   box's slot count reads; no enclosing hold of ``<id>`` is live, since that one may have gone on without a
-  slot; every slot file and ``measurement.lock`` was locked, the latter against every other live hold of
-  ``<id>``, for the same reason. The opening published just before the command then has the registry confirm
-  the window under its own lock. A refusal leaves the window open, and the ``--record`` directory empty.
+  slot; every slot file and ``measurement.lock`` was locked, the latter EXCLUSIVE until the command's tree
+  has ended, for the same reason: it waits out a hold of ``<id>`` that went on without a slot, and a later one
+  waits for it. The opening published just before the command then has the registry confirm the window under
+  its own lock. Any refusal before THE RUN RECORD's facts are written leaves the ``--record`` directory empty
+  for the next hold; past that, the record stays, unfinished. The limits: a hold that could not lock
+  ``measurement.lock`` either is not seen, and one that carries this hold's marker is taken for nested in it.
 - THE DRAIN (ludics-lite#481): a ``hold --request`` takes every slot of the box before its command
   starts, so no batch runs beside a measurement. Drained, and just before the command, the hold of a
   window publishes its opening and its ``--deadline`` on the anchor, from any box (registry.py's THE
@@ -478,7 +481,7 @@ from ludics.fleetworker.holdrecord import RunRecord
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.registry import WINDOW_START_WAIT, holder_facts, one_line
 from ludics.fleetworker.sshlog import not_reached, unresolved
-from ludics.fleetworker.transport import substitution
+from ludics.fleetworker.transport import bg_run_path, substitution
 from ludics.shellquote import shell_line
 
 HOLD_WAIT = 30  # seconds for systemd-inhibit to answer HELD or refuse; it answers at once
@@ -1512,22 +1515,17 @@ def hold(box: str, inhibitor: Guard | None, why: str, hold_lock: str, marker: st
         except OSError as exc:
             raise cli.Exit(1, f"{HOLD_PREFIX} REFUSED {box}: cannot list drain directory {shlex.quote(directory)}: {exc}; nothing started")
 
-        def refused(why: str) -> cli.Exit:
-            if record is not None:
-                record.withdraw()
-            return cli.Exit(1, f"{HOLD_PREFIX} REFUSED {box}: --exclusive{why}")
-
         def unlocked(what: str, exc: OSError) -> cli.Exit:
-            return refused(f", and {what} cannot be locked: {exc}; nothing started, and the window stays open: hold again,"
-                           f" or `execution conclude {request} --never-started`")
+            return cli.Exit(1, f"{HOLD_PREFIX} REFUSED {box}: --exclusive, and {what} cannot be locked: {exc}; nothing started,"
+                               f" and the window stays open: hold again, or `execution conclude {request} --never-started`")
 
         # A hold nested in a live hold of this same measurement finds the slots held by its
         # enclosing one, and waiting for them would wait for itself.
         nested = os.environ.get("FLEET_MEASUREMENT_HELD") == marker and _is_held(hold_lock) is True
         if nested:
             if exclusive:
-                raise refused(f" inside a live hold of {request}, whose slots this one cannot vouch for: give the option"
-                              " to the outer hold; nothing started")
+                raise cli.Exit(1, f"{HOLD_PREFIX} REFUSED {box}: --exclusive inside a live hold of {request}, whose slots this"
+                                  " one cannot vouch for: give the option to the outer hold; nothing started")
             indices = set[int]()
         for index in sorted(indices):
             try:
@@ -1544,16 +1542,17 @@ def hold(box: str, inhibitor: Guard | None, why: str, hold_lock: str, marker: st
                 errline(f"{HOLD_PREFIX} {box}: WARNING: slot {index} is not held for the measurement, so a batch"
                         f" may run beside it -- {exc}")
         # The measurement's marker and the lock that proves it live: SHARED, so a second hold of the
-        # same measurement is not refused, and inherited by the whole command tree. Fail-open.
+        # same measurement is not refused, and inherited by the whole command tree. Fail-open. THE EXCLUSIVE
+        # HOLD's is not shared: only a hold nested in it goes on without the lock, which its outer one keeps.
         try:
             descriptor = os.open(hold_lock, os.O_CREAT | os.O_RDWR, 0o644)
-            if exclusive:  # a live hold of this measurement may have gone on without a slot this one has now
-                try:
-                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    errline(f"{HOLD_PREFIX} {box}: measurement {request} waits for another live hold of it to end")
-                    fcntl.flock(descriptor, fcntl.LOCK_EX)
-            fcntl.flock(descriptor, fcntl.LOCK_SH)  # shared again: a hold nested in this one takes it too
+            mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+            try:
+                fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if not nested:
+                    errline(f"{HOLD_PREFIX} {box}: measurement {request} waits for {hold_lock}, which another hold has")
+                    fcntl.flock(descriptor, mode)
             os.set_inheritable(descriptor, True)
         except OSError as exc:
             if exclusive:
@@ -2509,7 +2508,7 @@ def bind_run(cfg: Config, box: str, request: str) -> str | None:
     refused = f"{SLOT_PREFIX} REFUSED {box}: --request {request}"
     run_dir = runfacts.own_run_dir(cfg.env)
     if not run_dir:
-        bgrun = shlex.quote(os.path.join(cfg.here, "bg-run.sh"))
+        bgrun = shlex.quote(bg_run_path(cfg))
         return (f"{refused} names a bg-run.sh run's reservation, and this batch is not the direct command of one:"
                 " give it --bg <parent>, or run it as `bg-run.sh spawn <parent> -- <this command>`; no slot taken."
                 f" In the foreground (a turn that may not end on a spawned run): `{bgrun} new <parent>` prints <dir>, then"
@@ -2923,5 +2922,10 @@ def cmd_hold(cfg: Config, args: list[str]) -> int:
     repeat = max(repeat, 0.1) if math.isfinite(repeat) else HOLDER_REPEAT
     # THE RUN RECORD is claimed last, past every refusal, so a refused hold leaves no record behind.
     record = RunRecord.claim(record_dir, f"{HOLD_PREFIX} {box}", request, box=box) if record_dir else None
-    hold(box, inhibitor_path(cfg), why, hold_lock, marker, cap, command, deadline, repeat, opened=opened,
-         record=record, exclusive=exclusive)
+    try:
+        hold(box, inhibitor_path(cfg), why, hold_lock, marker, cap, command, deadline, repeat, opened=opened,
+             record=record, exclusive=exclusive)
+    except cli.Exit:
+        if exclusive and record is not None:
+            record.withdraw()
+        raise

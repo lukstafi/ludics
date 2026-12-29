@@ -505,10 +505,11 @@ class ExclusiveHold(unittest.TestCase):
               "request": {"kind": "measurement", "execution_host": "testbox"}}
 
     def held(self, answer: Done, *options: str, slots: str = "testbox=2", shut: str = "",
-             outer: bool = False) -> tuple[int, str, str, bool]:
+             outer: bool = False, opening: Done = Done(0, ""), command: str = "") -> tuple[int, str, str, bool]:
         """The hold's status, its refusal, its stderr, and whether its command would have started. Each call has a
         slot directory of its own, since this process keeps the locks of a hold that got as far as its command.
-        ``shut`` is a lock file it cannot open, ``outer`` a live hold of the request around it."""
+        ``shut`` is a lock file it cannot open, ``outer`` a live hold of the request around it, ``opening`` the
+        anchor's answer to the hold's opening, ``command`` one for the real ``run_command`` to refuse."""
         self.state = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.state, True)
         self.box = os.path.join(self.state, "testbox")
@@ -523,19 +524,20 @@ class ExclusiveHold(unittest.TestCase):
                           {"FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox", "FLEET_SLOT_STATE": self.state,
                            "FLEET_BOX_CORRECTNESS_SLOTS": slots}, host="testbox")
         out, err = io.StringIO(), io.StringIO()
+        running = slot.run_command if command else cli.Exit(0)
         with mock.patch.object(slot, "listing", return_value=answer), mock.patch.object(slot, "inhibitor_path"), \
-                mock.patch.object(slot, "open_hold", return_value=Done(0, "")), \
-                mock.patch.object(slot, "run_command", side_effect=cli.Exit(0)) as run, mock.patch.dict(os.environ), \
+                mock.patch.object(slot, "open_hold", return_value=opening), \
+                mock.patch.object(slot, "run_command", side_effect=running) as run, mock.patch.dict(os.environ), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             os.environ.pop("FLEET_MEASUREMENT_HELD", None)
             if outer:
                 os.environ["FLEET_MEASUREMENT_HELD"] = "testbox m"
             try:
-                rc = slot.cmd_hold(cfg, [*options, "--request", "m", "--", "true"])
+                rc = slot.cmd_hold(cfg, [*options, "--request", "m", "--", command or "true"])
             except cli.Exit as exc:
                 rc = exc.rc
                 out.write(exc.message)
-        return rc, out.getvalue(), err.getvalue(), run.called
+        return rc, out.getvalue(), err.getvalue(), run.called and not command
 
     def records(self, *records: dict[str, Any]) -> Done:
         return Done(0, json.dumps(records))
@@ -585,39 +587,58 @@ class ExclusiveHold(unittest.TestCase):
         self.assertEqual((rc, started), (1, False))
         self.assertIn("--exclusive inside a live hold of m", said)
 
-    def test_it_waits_out_a_live_hold_that_went_on_without_a_slot(self) -> None:
+    def test_it_waits_out_a_live_hold_that_went_on_without_a_slot_and_lets_none_in_after(self) -> None:
         box = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, box, True)
         path = os.path.join(box, "measurement.lock")
         degraded = open(path, "w")
         self.addCleanup(degraded.close)
         fcntl.flock(degraded, fcntl.LOCK_SH)  # and no slot: it warned of each, and its command runs
-        said: list[str] = []
+        flock, nested = fcntl.flock, False
 
-        def say(line: str) -> None:
-            said.append(line)
-            if "waits for another live hold" in line:
-                run.assert_not_called()
+        def locking(descriptor: Any, mode: int) -> None:
+            if mode == fcntl.LOCK_EX:  # the wait itself: the other hold ends while it blocks
                 degraded.close()
+            flock(descriptor, mode)
 
-        with mock.patch.object(slot, "errline", side_effect=say), mock.patch.dict(os.environ), \
-                mock.patch.object(slot, "run_command", side_effect=cli.Exit(0)) as run, self.assertRaises(cli.Exit):
+        def running(*_args: object, **_kwargs: object) -> None:
+            nonlocal nested
+            if nested:
+                raise cli.Exit(7)
+            self.assertTrue(degraded.closed, "the command started beside the other hold")
+            with open(path) as late, self.assertRaises(BlockingIOError):
+                flock(late, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            nested = True  # a hold nested in this one, with its marker, is let in
+            slot.hold("testbox", None, "w", path, "testbox m", 1, ["true"], None)
+
+        with mock.patch.object(slot, "errline"), mock.patch.dict(os.environ), mock.patch.object(fcntl, "flock", locking), \
+                mock.patch.object(slot, "run_command", side_effect=running), self.assertRaises(cli.Exit) as raised:
             os.environ.pop("FLEET_MEASUREMENT_HELD", None)
             slot.hold("testbox", None, "w", path, "testbox m", 1, ["true"], None, exclusive=True)
-        self.assertEqual(said[0], "EXECUTION HOLD testbox: measurement m waits for another live hold of it to end")
-        run.assert_called_once()
-        with open(path) as nested:  # shared again, so a hold nested in this one is not kept out
-            fcntl.flock(nested, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        self.assertEqual(raised.exception.rc, 7)
 
     def test_a_refusal_leaves_the_record_directory_free_for_the_next_hold(self) -> None:
         record = os.path.join(tempfile.mkdtemp(), "r")
         self.addCleanup(shutil.rmtree, os.path.dirname(record), True)
+        window, options = self.records(self.WINDOW), ("--exclusive", "--record", record)
+
+        def refused(want: int, **kwargs: Any) -> None:
+            rc, said, _, started = self.held(window, *options, **kwargs)
+            self.assertEqual((rc, started, os.listdir(record)), (want, False, []), said)
+
         for shut, outer in (("slot.2", False), ("measurement.lock", False), ("", True)):
             with self.subTest(shut=shut, outer=outer):
-                refused = self.held(self.records(self.WINDOW), "--exclusive", "--record", record, shut=shut, outer=outer)
-                self.assertEqual(refused[::3], (1, False))
-                self.assertEqual(os.listdir(record), [])
-        self.assertEqual(self.held(self.records(self.WINDOW), "--exclusive", "--record", record)[::3], (0, True))
+                refused(1, shut=shut, outer=outer)
+        with self.subTest("the drain directory is unread"), mock.patch.object(slot.os, "listdir", side_effect=[[], OSError(13, "denied")]):
+            rc, said, _, started = self.held(window, *options)
+            self.assertEqual((rc, started), (1, False))
+            self.assertIn("cannot list drain directory", said)
+        self.assertEqual(os.listdir(record), [])
+        with self.subTest("the window ended, or the anchor went, during the drain"):
+            refused(1, opening=Done(1, "refused"))
+        with self.subTest("the command cannot be run"):
+            refused(127, command="/no/such/updater")
+        self.assertEqual(self.held(window, *options)[::3], (0, True))
 
     def test_it_goes_with_a_request_and_no_worktree(self) -> None:
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")

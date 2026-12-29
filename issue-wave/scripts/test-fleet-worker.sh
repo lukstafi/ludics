@@ -10430,8 +10430,26 @@ expect "...while the measurement's own run is admitted inside its hold" 0 "insid
   "${FWS[@]}" execution hold --request win-measure -- "$FW" execution slot -- echo window-own-run
 grep -q "^window-own-run$" <<<"$out" && ok "...and runs" || ko "the window's own run did not run: $out"
 # THE EXCLUSIVE HOLD (ludics#2337). The unlockable slot is the second of two, so the first was taken by then.
-expect "an --exclusive hold runs in its open window" 0 "^exclusive-ran$" -- \
-  "${FWS[@]}" execution hold --exclusive --request win-measure -- echo exclusive-ran
+expect "an --exclusive hold runs in its open window" 0 "measurement win-measure held" -- \
+  "${FWS[@]}" execution hold --exclusive --request win-measure --record "$TMP/hold-ex-rec" -- sh -c 'echo exclusive-ran; exit 0'
+[ "$(cat "$TMP/hold-ex-rec/log" "$TMP/hold-ex-rec/exit" 2>&1)" = "$(printf 'exclusive-ran\n0')" ] &&
+  ok "...and its record stays" || ko "the exclusive hold's record: $(ls "$TMP/hold-ex-rec" 2>&1)"
+expect "...and so do a hold and a slot nested in it" 0 "^exclusive-ran$" -- \
+  "${FWS[@]}" execution hold --exclusive --request win-measure -- "$FW" execution hold --request win-measure -- "$FW" execution slot -- echo exclusive-ran
+# One that comes later, and cannot lock a slot, warns as ever but does not run beside it.
+FWLATE=(env FLEET_SLOT_STATE="$TMP/slot-late" "${FWS[@]}")
+"${FWLATE[@]}" execution hold --exclusive --request win-measure -- sleep 30 > "$TMP/hold-ex.log" 2>&1 &
+ex=$!
+if held "$TMP/hold-ex.log" "measurement win-measure held"; then
+  mv "$TMP/slot-late/testbox/slot.1" "$TMP/slot-late/testbox/moved" && mkdir "$TMP/slot-late/testbox/slot.1"
+  "${FWLATE[@]}" execution hold --request win-measure -- echo late-ran > "$TMP/hold-late.log" 2>&1 &
+  late=$!
+  held "$TMP/hold-late.log" "win-measure waits for .*measurement.lock, which another hold has" && ! grep -q "^late-ran$" "$TMP/hold-late.log" &&
+    ok "a later hold with no slot waits for the exclusive one" || ko "the later hold: $(cat "$TMP/hold-late.log")"
+  kill "$ex" 2>/dev/null; wait "$ex" 2>/dev/null
+  wait "$late" && grep -q "^late-ran$" "$TMP/hold-late.log" && ok "...and runs once it has ended" || ko "the later hold never ran: $(cat "$TMP/hold-late.log")"
+fi
+kill "$ex" 2>/dev/null; wait "$ex" 2>/dev/null
 mkdir -p "$TMP/slot-shut/testbox/slot.2"
 FWE=(env FLEET_SLOT_STATE="$TMP/slot-shut" FLEET_BOX_CORRECTNESS_SLOTS="testbox=2" "${FWS[@]}")
 expect "...and is refused where a slot file cannot be locked" 1 "EXECUTION HOLD REFUSED testbox: --exclusive, and slot 2 cannot be locked" -- \
