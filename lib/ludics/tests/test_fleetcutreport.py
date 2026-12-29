@@ -438,9 +438,11 @@ class Report(unittest.TestCase):
         self.assertIn("HTTP 403", out)
 
     def test_the_jobs_of_every_page_are_read(self) -> None:
-        self.green(1)  # row 0 is on the first page, row 1 on the second
+        # Row 0 is on the first page, row 1 on the second. Neither takes its recorded time, which is what
+        # a row whose page was dropped would be charged.
+        self.green(1, {"wave": 220, "slot": 130})
         self.assertEqual(self.rows("skill-scripts.yml", "1"),
-                         (0, ["p90 310 s, max 310 s (1 runs)", "p90 210 s, max 210 s (1 runs)"]))
+                         (0, ["p90 330 s, max 330 s (1 runs)", "p90 240 s, max 240 s (1 runs)"]))
         self.cut_at = -1
         status, out = self.cli("skill-scripts.yml", "1")
         self.assertEqual(status, 2, out)
