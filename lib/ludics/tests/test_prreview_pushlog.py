@@ -88,10 +88,13 @@ class ReadStand(unittest.TestCase):
                 self.assertEqual(asked, ["repos/o/r/activity?ref=refs/heads/a%23b/c&per_page=100"], "one read")
 
     def test_a_log_that_does_not_answer_is_unread_and_says_why(self) -> None:
-        self.assertEqual(self.read(err="gh: HTTP 503\n")[0], Stand("unread", why="gh: HTTP 503"))
+        for err, failed in (("gh: Not Found (HTTP 404)\n", GhFailed), ("gh: HTTP 503\n", GhUnanswered)):
+            stand, _ = self.read(err=err)
+            self.assertEqual((stand.kind, stand.why), ("unread", err.strip()))
+            self.assertIsInstance(stand.failed, failed)
         for repo, branch in (("", "topic"), ("o/r", "")):
             stand, asked = self.read(repo=repo, branch=branch)
-            self.assertEqual((stand.kind, asked), ("unread", []))
+            self.assertEqual((stand.kind, stand.failed, asked), ("unread", None, []))
             self.assertIn("names no head repository and branch", stand.why)
 
 

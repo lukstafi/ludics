@@ -1625,22 +1625,32 @@ class Gate:
             return True
         return False
 
-    def _other_head(self, pr: str, sha: str, head_ref: str, head_repo: str, deadline: int) -> Literal[4, 5] | None:
+    def _other_head(self, pr: str, sha: str, head_ref: str, head_repo: str, deadline: int) -> Literal[3, 4, 5] | None:
         """The PR's head reads ``sha``, not the ``expect`` the caller gave (ludics#2341): the wait's
         exit code with nothing judged, or None, having paused, to read the head again.
 
         The PR read alone does not tell a head GitHub does not serve yet from one that was replaced, so
         each round asks the branch's activity log (``read_stand``). An older update that left the
         branch at ``expect`` is a head pushed and then replaced: superseded, 5. Otherwise the PR is read
-        again, for HEAD_SERVED_WITHIN seconds from the first read that answered another head and never
-        past the wait; then 4, ``not_served`` naming both heads and what the log said, which covers both
-        causes where the log told neither. A PR read that did not answer is ``_unread``'s, ridden out within
-        the whole wait: an outage is no word on which head the PR has."""
+        again, for HEAD_SERVED_WITHIN seconds from the first read that answered another head, a quota
+        hold waited out since then included, and never past the wait; then 4, ``not_served`` naming both
+        heads. The log can lag as the PR does, so that line says what the log showed and concludes nothing
+        from it. A log read the polling budget stopped is 3, as any of the gate's own. A PR read that did
+        not answer is ``_unread``'s, ridden out within the whole wait: an outage is no word on which head
+        the PR has."""
         where = f"{self.repo}#{pr}"
         budget = self.session.budget
+        since = self._other_since = self.clock.now() if self._other_since is None else self._other_since
+        ends = min(deadline, since + HEAD_SERVED_WITHIN)
         if budget is not None:
             budget.waited = False
         stand = read_stand(self.session, head_repo, head_ref, self.expect)
+        if stand.failed is not None and self._failure_of(stand.failed) == "held":
+            self._unread(
+                "held", deadline, f"read the activity log of {where}'s branch", stand.why,
+                f"Whether {self.expect} is still to be served or was replaced is UNKNOWN; nothing was judged.",
+            )
+            return 3
         # A quota hold waited out inside that read makes the head read before it old: read it again.
         if budget is not None and budget.waited:
             return None
@@ -1648,36 +1658,27 @@ class Gate:
             self.verdict = "superseded"
             cli.say(
                 f"build signal {where}: SUPERSEDED — {self.expect}, given with --head, was pushed and then"
-                f" replaced: the branch's newest update left it at {stand.newest}, and the PR's head is {sha};"
-                " re-run for the new head"
+                f" replaced: the branch's newest update in its activity log left it at {stand.newest}, and the"
+                f" PR's head is {sha}; re-run for the new head"
             )
             return 5
         now = self.clock.now()
-        since = self._other_since = now if self._other_since is None else self._other_since
-        ends = min(deadline, since + HEAD_SERVED_WITHIN)
         if now >= ends:
             self.verdict = "unjudged"
-            again = f"run checks with --head {self.expect} again"
             match stand.kind:
                 case "tip":
-                    then = (
-                        "The branch stands at the head you gave and the PR has not followed:"
-                        f" {again}; a lag that stands has been cleared by a new push"
-                    )
+                    log = "shows it as the branch's newest push"
                 case "unlisted":
-                    then = (
-                        "The branch's activity log shows no push of it: push it, or give the head you did push;"
-                        f" if you just pushed it, {again}"
-                    )
+                    log = "shows no push of it"
                 case "unread":
-                    then = (
-                        f"The branch's activity log did not say why ({stand.why}): GitHub may not serve it yet,"
-                        " or a later push replaced it. Compare it with the branch's tip (git ls-remote), then"
-                        f" {again} if it is the tip, or with the tip in its place"
-                    )
+                    log = f"did not answer ({stand.why})"
             waited = f"after {fmt_age(now - since)} of waiting for it" if deadline > since else "on the one read made"
             self.not_served = (
-                f"checks: --head: {where}'s head is {sha}, not {self.expect}, {waited}; nothing was judged. {then}"
+                f"checks: --head: {where}'s head is {sha}, not {self.expect}, {waited}; nothing was judged. The"
+                f" branch's activity log {log}, and it can lag too: GitHub may not serve this head yet, or a later"
+                " push replaced it. Read the branch's tip (git ls-remote) before you push anything. If it is the"
+                f" head you gave, run checks with --head {self.expect} again; a lag that stands has been cleared"
+                " by a new push. If a later push replaced it, give that tip. If it never reached the branch, push it"
             )
             return 4
         if self._other_pause is None:
@@ -1783,7 +1784,6 @@ class Gate:
             if kind == "ok" and sha:
                 if not self.expect or sha == self.expect:
                     break
-                self.check_sha = self.expect
                 ended = self._other_head(pr, sha, head_ref, head_repo, deadline)
                 if ended is not None:
                     return ended

@@ -65,11 +65,13 @@ STAND_JQ = 'map(.after // "-") | join(" ")'
 class Stand:
     """Where a branch stands on a head. ``tip``: its newest update left it there. ``replaced``: an older
     one did, and ``newest`` is what the newest left it at (all zeros: the branch was deleted).
-    ``unlisted``: none of the updates read did. ``unread``: the log did not answer, and ``why``."""
+    ``unlisted``: none of the updates read did. ``unread``: the log did not answer: ``why``, and
+    ``failed`` as ``Push``'s."""
 
     kind: Literal["tip", "replaced", "unlisted", "unread"]
     newest: str = ""
     why: str = ""
+    failed: GhFailed | GhUnanswered | None = None
 
 
 def read_stand(session: GhSession, repo: str, branch: str, sha: str) -> Stand:
@@ -77,14 +79,15 @@ def read_stand(session: GhSession, repo: str, branch: str, sha: str) -> Stand:
 
     BOUNDARY. The newest 100 updates, by the commit each left the branch at. A commit that was never
     a tip (one below the top of a push), and an older update, are ``unlisted``. The log follows a
-    push after a moment too, so a head pushed again after it was replaced can read ``replaced``."""
+    push after a moment, as the PR does, so each answer is about the updates it lists: a ``tip`` or an
+    ``unlisted`` head may have been replaced since, and one pushed again can still read ``replaced``."""
     if not branch or not repo:
         return Stand("unread", why="the PR names no head repository and branch to read it from")
     result = session.retry("read", [
         "api", f"repos/{repo}/activity?ref=refs/heads/{encode_ref(branch)}&per_page=100", "--jq", STAND_JQ,
     ])
     if not isinstance(result, GhOk):
-        return Stand("unread", why=session.err_line() or "the activity log did not answer")
+        return Stand("unread", why=session.err_line() or "the activity log did not answer", failed=result)
     updates = result.stdout.split()
     if sha not in updates:
         return Stand("unlisted")

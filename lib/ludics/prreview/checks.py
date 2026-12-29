@@ -13,6 +13,7 @@ in that order, comma-joined (ludics#753): only on exit 4, the verdict's vocabula
 
 The final field is always ``branch=current|behind|unread`` (#1011): current means both reads
 agree on the gated SHA; disagreeing reads or agreement on another SHA means behind. No gated SHA
+(a ``--head`` the PR never showed among them, whose comparison is skipped)
 or no compared tip (including a closed PR, Gone, Unread or a skipped comparison) means unread.
 Right above the trailer, ``checks: held: <why>`` when the polling budget stopped a read, whatever the
 exit: the build can read green and the branch comparison after it be the read that was held (#1628).
@@ -82,8 +83,9 @@ judges the head as without the option. Never judged: another head. A head that w
 replaced is superseded, exit 5, at once: an older update in the branch's activity log left the
 branch at it (``pushlog.read_stand``, whose boundary says what that log cannot tell). A head that does
 not show in time is exit 4, ``verdict=unjudged``, the last line before the trailer (and before
-``checks: held:``) naming both heads and what to do. Without ``--wait`` the head is read once, and
-another head there is the same 5 or 4 at once. Boundary: ``--head`` binds the first read alone; once
+``checks: held:``) naming both heads and what to do. Either way no head was judged, so there is no
+branch comparison and the PR is not read again. Without ``--wait`` the head is read once, and
+another head there is the same 5 or 4 at once. A log read the polling budget stopped is 3. Boundary: ``--head`` binds the first read alone; once
 that head shows, a later move off it is the ordinary 5. The 120 seconds count from the first read that
 shows another head, and a PR read that does not answer is ridden out within the whole wait, as without
 the option, so an outage can make it longer.
@@ -231,7 +233,7 @@ def run(session: GhSession, args: list[str]) -> int:
     if verdict not in VERDICTS:
         verdict = "unknown"
     branch = "unread"
-    if policy == 0 and rc != 3:
+    if policy == 0 and rc != 3 and (gate.check_sha or not head):
         tip = branchtip.read_tip(session, target.repo, target.num)
         if gate.check_sha:
             if isinstance(tip, branchtip.Clear) and tip.head:
