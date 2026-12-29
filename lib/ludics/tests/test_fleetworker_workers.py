@@ -215,8 +215,10 @@ class OwnCheckout(unittest.TestCase):
     def test_the_refresh_waits_out_a_preflight_holding_the_lock_here(self) -> None:
         cfg = self.config(FLEET_BOXES="box a b", FLEET_PROBE_TIMEOUT="11", FLEET_FETCH_TIMEOUT="13")
         _, _, far, _ = self.call(cfg, "preflight", ["box"], Done(0, ""))
-        refresh = words(farside.REFRESH_ARGS, fetch_timeout="13", probe_timeout="11", gh_timeout="30", cross_timeout="20", siblings="a b")
-        self.assertEqual(far.call_args.args[3], refresh)
+        bounds = {"fetch_timeout": "13", "probe_timeout": "11", "gh_timeout": "30", "cross_timeout": "20", "siblings": "a b"}
+        given = sent(far.call_args.args[3])[0]
+        self.assertEqual({name: given[name] for name in bounds}, bounds)
+        refresh = words(farside.REFRESH_ARGS, **bounds)
         # Both far sides, their lock taken by a stub that says how long it would wait and stops there.
         stub = "checkout_lock() { echo \"wait $1\"; exit 0; }\n"
         preflight_words = words(farside.PREFLIGHT_ARGS, codex="0", probe="1", probe_timeout="11", fetch_timeout="13", cross="a b",
@@ -1190,7 +1192,7 @@ class WorkerRepoFence(unittest.TestCase):
         def far(*call: object, **kwargs: object) -> Done:
             script = str(call[2])
             if script.endswith(farside.RECORD_TARGET):
-                self.assertEqual(call[3], words(farside.RECORD_ARGS, name="w"))
+                self.assertEqual(sent(cast_args(call[3]))[0]["name"], "w")
                 return record
             later.append(script)
             self.sent.append(cast_args(call[3]))

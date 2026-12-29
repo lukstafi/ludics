@@ -20,8 +20,6 @@ WITH_REST = NamedArgs("with-rest", "co n", rest=True)
 TEXTS = {f"{module.__name__.rpartition('.')[2]}.{name}": (args, {key: text.replace(leg.GATE, "") for key, text in vars(module).items()
                                                                 if key.isupper() and isinstance(text, str) and args.take in text})
          for module in (farside, leg, tiprun) for name, args in vars(module).items() if isinstance(args, NamedArgs)}
-# ... and with the longest alone (LAUNCH, of the launch's parts).
-SCRIPTS = {key: (args, max(texts.values(), key=len)) for key, (args, texts) in TEXTS.items()}
 # What the near side puts before each script: the prelude, and these.
 BEFORE = {"farside.PREFLIGHT_ARGS": farside.FRESHNESS + farside.GHPROBE + farside.FLEET_PYTHON, "farside.REFRESH_ARGS": farside.FRESHNESS,
           "farside.LAUNCH_ARGS": farside.GHPROBE, "farside.UNSTICK_ARGS": farside.GHPROBE, "farside.ATTACH_ARGS": farside.VERDICT,
@@ -72,9 +70,9 @@ def assigned_again(args: NamedArgs, text: str, before: str = "") -> set[str]:
 
 
 class NamedArguments(unittest.TestCase):
-    def take(self, args: NamedArgs, argv: list[str], show: str = 'printf "%s\\0" "$co" "$n" "$@"') -> subprocess.CompletedProcess[bytes]:
+    def take(self, args: NamedArgs, argv: list[str], show: str = 'printf "%s\\0" "$co" "$n" "$@"', before: str = "") -> subprocess.CompletedProcess[bytes]:
         """A script that takes ``args`` and prints them, under each bash of this box, which must agree."""
-        done = [subprocess.run([bash, "-s", "--", *argv], input=("set -uo pipefail\nBOX=box\n" + NAMED_ARGS + args.take + show).encode(),
+        done = [subprocess.run([bash, "-s", "--", *argv], input=("set -uo pipefail\nBOX=box\n" + NAMED_ARGS + before + args.take + show).encode(),
                                env={"PATH": "/usr/bin:/bin", "n": "the caller's"}, capture_output=True, check=False) for bash in BASHES]
         self.assertEqual(len({(d.returncode, d.stdout, d.stderr) for d in done}), 1, done)
         return done[0]
@@ -89,6 +87,16 @@ class NamedArguments(unittest.TestCase):
                     self.assertEqual(done.stdout.decode(), "\0".join([value, "1", "--", "", "co=late", ""]))
         self.assertEqual(self.take(PLAIN, words(PLAIN, co="c"), 'printf "%s|%s" "$co" "$n"').stdout, b"c|", "over the environment's")
         self.assertEqual(self.take(WITH_REST, words(WITH_REST, co="c"), 'printf "%s" "$#"').stdout, b"0")
+
+    def test_the_parser_sets_no_variable_but_the_arguments(self) -> None:
+        """An argument of any name is the script's, and what the caller exports reaches the runner as it was."""
+        for args, rest in ((PLAIN, []), (WITH_REST, ["x", "y"])):
+            show = 'after=$(compgen -v | sort)\ndiff <(printf "%s" "$before") <(printf "%s" "$after") | grep "^[<>]" | grep -v "BASH\\|PIPESTATUS\\|LINENO\\|_$"\ntrue\n'
+            with self.subTest(script=args.script):
+                done = self.take(args, words(args, *rest, co="c", n="1"), show, before="before= after=\nco=0 n=0\nbefore=$(compgen -v | sort)\n")
+                self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b"", b""))
+        kept = NamedArgs("kept", "named_shift", rest=True)
+        self.assertEqual(self.take(kept, words(kept, "a", named_shift="keep"), 'printf "%s|%s" "$named_shift" "$*"').stdout, b"keep|a")
 
     def test_a_missing_unknown_or_repeated_name_ends_the_script_before_its_first_line(self) -> None:
         for args, argv, why in (
@@ -121,7 +129,7 @@ class EveryScript(unittest.TestCase):
 
     def test_each_script_refuses_a_list_short_of_any_one_argument(self) -> None:
         """The script itself, not its declaration alone: it stops where it takes them, before anything it does."""
-        self.assertGreater(len(SCRIPTS), 20)
+        self.assertGreater(len(TEXTS), 20)
         self.assertEqual(set(TEXTS["farside.STATUS_ARGS"][1]), {"STATUS", "STATUS_TREE", "STATUS_SLOTS"})
         for args, key, text in [(args, key, text) for args, texts in TEXTS.values() for key, text in texts.items()]:
             for name in (args.names[0], args.names[-1]):
@@ -133,19 +141,29 @@ class EveryScript(unittest.TestCase):
                                      (2, "", f"FAR SIDE REFUSED box {args.script}: missing argument {name}\n"))
 
     def test_no_script_reads_a_position(self) -> None:
-        for key, (args, text) in SCRIPTS.items():
-            top = FUNCTION.sub("", script_of(args, text))
+        for args, key, text in [(args, key, text) for args, texts in TEXTS.values() for key, text in texts.items()]:
+            top = FUNCTION.sub("", script_of(args, text)).replace(args.take, "\n")
             self.assertEqual(re.findall(r'\w+="?\$\{?[0-9]\S*|\bshift [0-9]+', re.sub(r"(?m)^\s+shift 4; exec.*$|^\s*#.*$", "", top)), [], key)
 
+    def every_script_s(self, key: str, args: NamedArgs | None = None) -> set[str]:
+        """The arguments assigned again by any script that takes the declaration ``key``, or ``args`` in its place."""
+        declared, texts = TEXTS[key]
+        args = args or declared
+        before = "" if key in ALONE else farside.HELPERS + BEFORE.get(key, "")
+        return {name for text in texts.values() for name in assigned_again(args, text.replace(declared.take, args.take), before)}
+
     def test_no_argument_shares_its_name_with_another_value_of_its_script(self) -> None:
-        got = {key: assigned_again(args, text, "" if key in ALONE else farside.HELPERS + BEFORE.get(key, ""))
-               for key, (args, text) in SCRIPTS.items()}
+        got = {key: self.every_script_s(key) for key in TEXTS}
         self.assertEqual({key: names for key, names in got.items() if names}, ASSIGNED_AGAIN)
 
     def test_the_name_that_pr_1720_lost_is_caught(self) -> None:
-        """The negative control: the leg with its record's kind called ``kind``, which the slot plan's answer sets."""
+        """The negative controls: the leg with its record's kind called ``kind``, which the slot plan's answer sets, and an
+        argument of the log's that the shorter of its two readers alone sets."""
         lost = NamedArgs("leg", leg.LEG_ARGS.declared.replace("rkind", "kind"), rest=True)
         self.assertIn("kind", assigned_again(lost, leg.LEG.replace(leg.LEG_ARGS.take, lost.take)))
+        both = NamedArgs("log-turns", "name sent")
+        self.assertEqual(self.every_script_s("farside.LOG_TURNS_ARGS", both), {"sent"})
+        self.assertEqual(assigned_again(both, farside.LOG_LAST_RESULT.replace(farside.LOG_TURNS_ARGS.take, both.take)), set())
         helper = "f() {\n  local other\n  co=$1\n}\n"
         self.assertEqual(assigned_again(PLAIN, helper + PLAIN.take), {"co"}, "a helper's too")
         self.assertEqual(assigned_again(PLAIN, helper.replace("other", 'co="$2"') + PLAIN.take + 'x co="$co"\n'), set())

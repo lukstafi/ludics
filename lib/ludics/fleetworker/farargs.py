@@ -32,15 +32,15 @@ from dataclasses import dataclass
 # named_args <script> <declared names, then -- when words may follow> "$@". ``exit`` and not a status: a
 # caller that went on would run with variables unset, or set from the environment.
 NAMED_ARGS = r"""named_args() {
-  local _na_script="$1" _na_want=" $2 " _na_got=" " _na_bad="" _na_name _na_total; shift 2; _na_total=$#
+  local _na_script="$1" _na_want=" $2 " _na_got=" " _na_bad="" _na_name _na_word=1; shift 2
   while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
     _na_name=${1%%=*}
     [ "$_na_name" != "$1" ] || _na_name=""
-    case "$_na_name" in ''|*[!a-z0-9_]*) _na_bad="word $((_na_total - $# + 1)) is not <name>=<value>"; break ;; esac
+    case "$_na_name" in ''|*[!a-z0-9_]*) _na_bad="word $_na_word is not <name>=<value>"; break ;; esac
     case "$_na_want" in *" $_na_name "*) ;; *) _na_bad="unknown argument $_na_name"; break ;; esac
     case "$_na_got" in *" $_na_name "*) _na_bad="argument $_na_name given twice"; break ;; esac
     eval "$_na_name=\"\${1#*=}\""
-    _na_got="$_na_got$_na_name "; shift
+    _na_got="$_na_got$_na_name "; _na_word=$((_na_word + 1)); shift
   done
   if [ -z "$_na_bad" ]; then
     case "$_na_want$#" in *" -- 0") _na_bad="no -- after the named arguments" ;; *" -- "*|*" 0") ;; *) _na_bad="takes named arguments alone, not --" ;; esac
@@ -49,7 +49,6 @@ NAMED_ARGS = r"""named_args() {
     done
   fi
   [ -z "$_na_bad" ] || { printf 'FAR SIDE REFUSED %s %s: %s\n' "${BOX:-}" "$_na_script" "$_na_bad" >&2; exit 2; }
-  named_shift=$((_na_total - $# + 1))
 }
 """
 
@@ -76,9 +75,10 @@ class NamedArgs:
 
     @property
     def take(self) -> str:
-        """The script's line that takes them; NAMED_ARGS must be defined before it (HELPERS has it)."""
+        """The script's line that takes them; NAMED_ARGS must be defined before it (HELPERS has it).
+        The shift is of the names and their ``--``: the parser took each name once, and leaves no variable of its own."""
         line = f"named_args {self.script} '{' '.join(self.names)}{' --' if self.rest else ''}' \"$@\""
-        return line + ('; shift "$named_shift"\n' if self.rest else "\n")
+        return line + (f"; shift {len(self.names) + 1}\n" if self.rest else "\n")
 
     def words(self, /, **values: str) -> list[str]:
         """The words that give them, in the declared order, up to and with the ``--`` of a ``rest``."""

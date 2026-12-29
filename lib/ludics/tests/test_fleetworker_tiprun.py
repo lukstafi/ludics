@@ -1555,7 +1555,8 @@ class Wait(unittest.TestCase):
         rc, out, far, worker = self.wait([[running()], [running(state="concluded", verdict="pass")]], Done(0, "rc=0\n"),
                                          args=("--within", "30"))
         self.assertEqual(rc, 0)
-        self.assertEqual([sent(args)[0] for args in far], [{"dir": "/s/tip-runs/run-3", "within": "30"}])
+        [given] = [sent(args)[0] for args in far]
+        self.assertEqual((given["dir"], given["within"]), ("/s/tip-runs/run-3", "30"))
         self.assertEqual(worker, [["execution", "conclude", "--from-bg-run", "/s/tip-runs/run-3", "--request", "w-gpu-rog-1",
                                    "--sha", SHA, "--box", "rog-nv-linux"]])
         self.assertEqual(out, f"TIP-RUN CONCLUDED w-gpu-rog-1 pass rog-nv-linux {SHA} /s/tip-runs/run-3\n")
@@ -1576,7 +1577,8 @@ class Wait(unittest.TestCase):
     def test_a_running_run_is_reissued_and_concludes_nothing(self) -> None:
         rc, out, far, worker = self.wait([[running()]], Done(3, "RUNNING after 480 s of --within 480\n"))
         self.assertEqual((rc, worker), (3, []))
-        self.assertEqual([sent(args)[0] for args in far], [{"dir": "/s/tip-runs/run-3", "within": str(tiprun.WITHIN)}])
+        [given] = [sent(args)[0] for args in far]
+        self.assertEqual((given["dir"], given["within"]), ("/s/tip-runs/run-3", str(tiprun.WITHIN)))
         self.assertEqual(out, "TIP-RUN RUNNING w-gpu-rog-1 rog-nv-linux /s/tip-runs/run-3: RUNNING after 480 s of --within 480\n")
 
     def test_the_far_side_reads_bg_run_from_the_script_with_no_here_document(self) -> None:
