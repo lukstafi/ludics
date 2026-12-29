@@ -1321,6 +1321,85 @@ class Queue(DriveCase):
         self.assertEqual(len(self.attention()), 1)
         self.assertIn(f"{checkout} is not at main, and the box was not asked: REFRESH FAILED mac: main does not fast-forward", self.attention()[0])
 
+    def records(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        """The last ledger line and the last attention record, each read as one line of its file."""
+        lines: list[dict[str, Any]] = []
+        for name in ("drive.jsonl", "attention.jsonl"):
+            with open(os.path.join(self.wavedir, "logs", name)) as f:
+                lines.append(json.loads(f.read().splitlines()[-1]))
+        return lines[0], lines[1]
+
+    def test_a_refused_launch_keeps_every_joined_refusal_and_its_repair(self) -> None:
+        """A WHOLE REFUSAL (ludics#2334): preflight joins what its checks found, over several lines where a tool said several."""
+        notes = "; ".join(f"check {n} found /srv/{'deep/' * 20}{n} stale\n  (git said so)" for n in range(12))
+        text = f"LAUNCH REFUSED far/w1-50: PREFLIGHT REFUSED far: {notes}; repair it: `tmux set-environment -gu GH_TOKEN`"
+        whole = " ".join(text.split("\n"))
+        self.assertGreater(len(whole), wavedrive.LINE_WIDTH)
+        self.queue({"task": "t50", "profile": "sol", "host": "far"})
+        self.rc["wave launch"], self.out["wave launch"], self.launch_status = 1, "preparing\n" + text + "\n", {"outcome": "pre-start"}
+        with self.world():
+            out = self.once()[1]
+        ledger, told = self.records()
+        self.assertEqual((ledger["status"], ledger["note"]), ("retry", whole))
+        self.assertEqual(told["why"], f"the queued launch was refused and is tried again every {wavedrive.RETRY} s: {whole}")
+        self.assertIn(f"DRIVE ATTENTION t50 launch: {told['why']}\n", out)
+        self.assertIn(f"DRIVE t50 launch: launch retry: {whole[:wavedrive.LINE_WIDTH]} ... (whole in {self.wavedir}/logs/drive.jsonl)\n", out)
+        # The heartbeat, which can be newer or older than the driver, prints one line per record.
+        own, lines = wave.driver_lines(wave.load_wave(self.path, "drive"))
+        self.assertEqual(lines, [f"HEARTBEAT attention t50 launch: {told['why']}"])
+        self.assertNotIn("\n", own[0])
+
+    def test_a_launch_refused_past_its_reservation_is_final_and_told_from_its_refusal_on(self) -> None:
+        """A retry would find the reservation concluded: only a ``pre-start`` status makes an earlier line a retry."""
+        said = ["LAUNCH REFUSED far/w1-50: launches are halted", "LAUNCH NOT STARTED wv-t50-far-iterate: the post-reservation launch gate refused"]
+        self.rc["wave launch"], self.out["wave launch"] = 1, "\n".join(said) + "\n"
+        for status in ({"outcome": "not-started"}, {"outcome": "pre-start", "launch_id": "another"}, None):
+            with self.subTest(status=status), self.world():
+                self.queue({"task": "t50", "profile": "sol", "host": "far"})
+                self.launch_status = status
+                self.once()
+                ledger, told = self.records()
+                self.assertEqual((ledger["status"], ledger["holds"]), ("attention", "far"))
+                self.assertEqual(told["why"], f"wave launch exit 1: {' '.join(said)}; the task is yours from here")
+                os.remove(os.path.join(self.wavedir, "logs", "drive.jsonl"))
+
+    def test_a_refused_prep_or_unprep_is_told_from_its_reason_on(self) -> None:
+        """A WHOLE REFUSAL (ludics#2334): a prep that failed midway says why first, and what it had made after."""
+        why = "WAVE PREP FAILED t50: " + "/deep" * 80 + ": No space left on device"
+        self.queue({"task": "t50", "profile": "sol", "host": "far"})
+        self.rc["wave prep"], self.out["wave prep"] = 1, f"WAVE PREP t50: project part x\n{why}\nWAVE PREP MADE t50: nothing\n"
+        self.rc["refresh"], self.out["refresh"] = 1, "REFRESH FAILED mac: " + "x" * 400 + " end\n"
+        with self.world():
+            self.once()
+            self.assertIn(f"was not prepared: {why} WAVE PREP MADE t50: nothing; launch it by hand (the refresh of mac's skills checkout"
+                          f" before it: REFRESH FAILED mac: {'x' * 400} end)", self.attention()[0])
+            self.queue({"task": "t51", "profile": "sol", "host": "far"})
+            self.manifest("t51", "far", A)
+            self.rows = [row("t51", state="pending")]
+            why = "WAVE UNPREP FAILED t51 at branch: " + "/deep" * 80 + ": in use"
+            self.rc["wave unprep"], self.out["wave unprep"] = 1, f"{why}\nWAVE UNPREP t51: nothing removed\n"
+            self.once()
+        ledger, told = self.records()
+        self.assertIn(f"its un-prepare refused: {why} WAVE UNPREP t51: nothing removed; it is yours", told["why"])
+        self.assertEqual(ledger["note"], told["why"])
+
+    def test_a_runaway_text_is_cut_where_it_says_and_kept_whole_in_a_file(self) -> None:
+        said = "WAVE PREP REFUSED t50: " + "".join(f"{n} " for n in range(2 * wavedrive.TEXT_BOUND)) + "end"
+        self.queue({"task": "t50", "profile": "sol", "host": "far"})
+        self.rc["wave prep"], self.out["wave prep"] = 1, said + "\n"
+        with self.world():
+            self.once()
+        ledger, told = self.records()
+        self.assertEqual(ledger["note"], told["why"])
+        kept = os.listdir(os.path.join(self.wavedir, "logs", "drive-texts"))
+        self.assertEqual(len(kept), 1, "the attention record and the ledger line name one file")
+        path = os.path.join(self.wavedir, "logs", "drive-texts", kept[0])
+        self.assertIn(f"the whole text is {path} ...]", told["why"])
+        self.assertTrue(told["why"].endswith(" end; launch it by hand"), "what to do is at the end, and is kept")
+        self.assertLess(len(told["why"]), wavedrive.TEXT_BOUND + 500)
+        with open(path) as f:
+            self.assertEqual(f.read(), f"the queued task was not prepared: {said}; launch it by hand")
+
     def refused_preparation(self) -> None:
         self.queue({"task": "t50", "profile": "sol"})
         self.rc["wave launch"] = 1
@@ -2420,6 +2499,56 @@ class Queue(DriveCase):
                                                      for status in ["launching", "answered"] * 2],
                                      "no final line: the drift never took a task from the driver")
 
+    def test_a_box_the_wave_file_gained_since_the_start_is_refused_with_the_restart_that_takes_it(self) -> None:
+        """A BOX ADDED SINCE (wavedrive.py, ludics#2349): the driver keeps its copy, and only the refusal's words change."""
+        for made in ("logs", "msgs"):
+            os.makedirs(os.path.join(self.wavedir, made), exist_ok=True)
+        with open(self.path) as f:
+            before = f.read()
+        named, unnamed = {"task": "t50", "profile": "sol", "hosts": ["rog"]}, {"task": "t50", "profile": "sol"}
+        today = {"hosts": "hosts names 'rog', which is neither the wave file's agent host nor one of its hosts (it has: far)",
+                 "none": "names no host, and no box with a capacity is open to it"}
+        stop = os.path.join(self.wavedir, "drive.stop")
+        restart = ("which the wave file has now and had not when this driver started: restart the driver to take it"
+                   f" (touch {stop}, and once the driver has exited, remove that file and start wave drive again)")
+        added = {"hosts": f"hosts names 'rog', {restart}", "none": f"names no host, and the only box open to it is 'rog', {restart}"}
+
+        def add(data: dict[str, Any]) -> None:
+            data["hosts"]["rog"] = data["hosts"]["far"]
+
+        with self.world():
+            for kind, entry in (("hosts", named), ("none", unnamed)):
+                with self.subTest(kind=kind):
+                    with open(self.path, "w") as f:
+                        f.write(before)
+                    driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+                    self.queue(entry, capacity={"rog": 1})
+                    out = self.tick(driver)
+                    self.assertIn(today[kind], out)
+                    self.assertNotIn("restart the driver", out, "a box neither copy has")
+                    self.edit_wave(add)
+                    self.assertIn(f"DRIVE QUEUE REFUSED wv: {self.wavedir}/queue.json: task \"t50\"", out := self.tick(driver))
+                    self.assertIn(added[kind], out)
+                    self.assertIn(added[kind], self.attention()[-1])
+                    self.assertEqual((self.tick(driver), self.launched()), ("", []), "said once, and the copy it started with stands")
+                    with open(self.path, "w") as f:
+                        f.write("{")
+                    out = self.tick(driver)
+                    self.assertIn(today[kind], out)
+                    self.assertNotIn("restart the driver", out, "a file that does not read names no box")
+            # A single host refuses no queue: THE DRIVER'S CONFIG tells its box, with the restart.
+            with open(self.path, "w") as f:
+                f.write(before)
+            driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+            self.edit_wave(add)
+            self.queue({"task": "t50", "profile": "sol", "host": "rog"}, capacity={"rog": 1})
+            self.assertIn("restart the driver to take it", self.tick(driver))
+            self.assertEqual(self.launched(), [])
+            # The restarted driver takes the box.
+            self.queue(named, capacity={"rog": 1})
+            self.tick(wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive")))
+            self.assertEqual(self.placed(), ["rog"])
+
     def test_a_wave_file_that_no_longer_parses_mid_drive_is_one_non_final_line(self) -> None:
         self.queue({"task": "t50", "profile": "sol", "host": "far"}, {"task": "t51", "profile": "sol", "host": "far"})
         for made in ("logs", "msgs"):
@@ -2916,6 +3045,36 @@ class Queue(DriveCase):
             self.rows = [row("t42", worker="w1-9", state="merged")]
             self.assertNotIn("its worker would be", self.tick(driver))
             self.assertEqual([c[3] for c in self.launched() if c[1] == "prep"], ["r9"])
+
+    def test_an_entry_prep_cannot_resolve_is_held_and_told_at_once_and_the_rest_goes_on(self) -> None:
+        """AN UNRESOLVED ENTRY (wavedrive.py, ludics#2334): told when it is queued, not at its launch."""
+        def entry(task: str, **more: Any) -> dict[str, Any]:
+            return {"task": task, "profile": "sol", "host": "far", **more}
+
+        def prepared() -> list[str]:
+            return [c[3] for c in self.launched() if c[1] == "prep"]
+
+        self.state = "RUNNING"
+        for made in ("logs", "msgs"):
+            os.makedirs(os.path.join(self.wavedir, made), exist_ok=True)
+        driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+        with self.world():
+            for bad, why in ((entry("g1"), "task g1 is no t<N>"), (entry("g1", issue="#9"), "an issue number is digits, not '#9'"),
+                             (entry("g1", source="o/up#9"), "an issue number is digits, not 'o/up#9'")):
+                with self.subTest(why=why):
+                    self.rows = [row("t42", state="launched")]
+                    # Not due itself: it is told all the same.
+                    self.queue({**bad, "after": ["t42"]}, entry("t52", after=["g1"]), entry("t51"), capacity={"far": 9})
+                    out = self.tick(driver)
+                    self.assertIn(f"DRIVE ATTENTION g1 launch: wave prep cannot tell what its entry is about: {why}", out)
+                    self.assertEqual((out.count("ATTENTION"), prepared()), (1, ["t51"]), "what does not wait for it goes on")
+                    self.rows.append(row("t51"))
+                    self.assertEqual((self.tick(driver), prepared()), ("", []), "told once, and not final")
+                    os.remove(os.path.join(self.wavedir, "logs", "drive.jsonl"))
+            self.rows = [row("t42", state="merged"), row("t51")]
+            self.queue(entry("g1", source="9", after=["t42"]), entry("t52", after=["g1"]), capacity={"far": 9})
+            self.assertNotIn("ATTENTION", self.tick(driver))
+            self.assertEqual(prepared(), ["g1"], "a corrected entry is prepared on the next tick, and t52 waits for its merge")
 
     def test_an_issue_the_tasks_id_does_not_name_is_told_once_and_launched(self) -> None:
         self.state = "RUNNING"

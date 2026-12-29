@@ -1162,7 +1162,11 @@ class Drive(DriveCase):
             self.assertIn("names no request_id, absolute run and 40-hex observed_sha", self.once()[1])
             self.resumes, self.rc = 4, {"unstick": 1}
             self.message = f"{line}\n"
-            self.assertIn("and the worker is not confirmed resumed (unstick exit 1", self.once()[1])
+            # A WHOLE REFUSAL (ludics#2334): the repair a long unstick refusal names is not cut, wherever it stands.
+            refusal = f"UNSTICK REFUSED far/w1-42: `repair it` first; {'/deep' * 100} has no room"
+            self.out["unstick"], self.out["unstick stderr"] = f"sending\n{refusal}\n", "an aside\n"
+            self.assertIn(f"and the worker is not confirmed resumed (unstick exit 1: {refusal}); resume it with", self.once()[1])
+            self.assertIn(refusal, self.attention()[-1])
 
     def test_an_unreachable_leg_that_observed_nothing_is_concluded_not_launched(self) -> None:
         # THE RECOVERY BOUNDARY (ludics#1530): exit 4 with a null observed_sha goes to --unreached-leg,
@@ -1314,7 +1318,7 @@ class Drive(DriveCase):
         self.assertIn("(--from-run exit 0: its answer names no verdict)", out)
         self.assertNotIn("report that record's directory as run", out)
 
-    def test_a_refusal_is_one_bounded_line_of_the_readers_own(self) -> None:
+    def test_a_refusal_is_one_whole_line_of_the_readers_own(self) -> None:
         of = wavedrive.refusal_of
         self.assertEqual(of("FROM-RUN REFUSED: /r/head holds 'a\nb', no\n\n", "noise\n"), "FROM-RUN REFUSED: /r/head holds 'a b', no")
         self.assertEqual(of("", f"warned\nEXECUTION REFUSED: assignment already concluded\n{execution.NO_RECORD}\n"),
@@ -1325,17 +1329,12 @@ class Drive(DriveCase):
         lost = "EXECUTION UNREACHABLE rog: outcome unknown; reconcile before retrying dispatch"
         self.assertEqual(of(partial + lost + "\n", ""), lost)
         self.assertEqual(of(partial, f"noise\n{lost}\n"), lost)
-        # A long path stands before the reason in one refusal and after it in another.
+        # Whole, whichever side of the reason a long path stands on.
         where = "/s" + "/long" * 800
         dirty = execution.from_run_refusal(run_record(dirty="1", launched=A), where, "rog", A)
         assert dirty is not None
-        for text, reason in ((dirty.text, f"lists 1 uncommitted path(s) at launch: the run tested {A} plus those edits"),
-                             (f"FROM-BG-RUN UNREACHABLE rog: nothing concluded (no --box: {where} is looked for on rog and mac)",
-                              "FROM-BG-RUN UNREACHABLE rog: nothing concluded")):
-            cut = of(text, "")
-            self.assertEqual(len(cut), wavedrive.REFUSAL_WIDTH)
-            self.assertIn(reason, cut)
-            self.assertTrue(text.startswith(cut.partition(" ... ")[0]) and text.endswith(cut.partition(" ... ")[2]), cut)
+        for text in (dirty.text, f"FROM-BG-RUN UNREACHABLE rog: nothing concluded (no --box: {where} is looked for on rog and mac)"):
+            self.assertEqual(of(text, ""), text)
         self.assertEqual(of("a\tb", ""), "a\\u0009b")
 
     def test_a_plain_result_directory_tells_the_coordinator_what_to_relay(self) -> None:
