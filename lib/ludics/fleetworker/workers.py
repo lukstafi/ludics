@@ -453,8 +453,8 @@ def launch_preflight(cfg: Config, spec: Spec, label: str) -> int | None:
 
     The Codex probe runs with the worker's own args, so a model this box's codex cannot serve is
     refused now rather than found as a worker that died at launch (ludics#539). --no-cross skips the
-    sibling reach probes, for a wave with no cross-box legs: sleeping siblings cost every preflight
-    up to one FLEET_CROSS_TIMEOUT, together."""
+    sibling reach probes, for a wave with no cross-box legs: each sleeping sibling costs one
+    FLEET_CROSS_TIMEOUT, serially, on every preflight."""
     box = spec.box
     _, mode, cli_args, no_cross = preflight_key(spec)
     cross = "" if no_cross else siblings_of(cfg, box)

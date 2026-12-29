@@ -2290,33 +2290,6 @@ expect "a sibling whose name ssh refuses is noted as a name to check, not as asl
 expect "a reachable sibling adds nothing to the OK line" 0 "PREFLIGHT OK testbox skills=[0-9a-f]*$" -- env FLEET_BOXES="testbox otherbox" "$FW" preflight testbox --no-probe
 expect "--no-cross skips the reach probe" 0 "PREFLIGHT OK" -- env FLEET_BOXES="testbox otherbox" SHIM_SSH_DENY=otherbox "$FW" preflight testbox --no-probe --no-cross
 expect "a sibling whose login never returns is bounded and noted, not hung" 0 "PREFLIGHT OK.*otherbox(no answer in 2s)" -- env FLEET_BOXES="testbox otherbox" SHIM_SSH_HANG=otherbox FLEET_CROSS_TIMEOUT=2 "$FW" preflight testbox --no-probe
-# The probes run at once (ludics#2236): the first sibling answers only when the second one's has started, and
-# the OK line keeps the roster's order whichever answered first.
-mkdir "$TMP/bin-reach"
-cat > "$TMP/bin-reach/ssh" <<'SH'
-#!/usr/bin/env bash
-case " $* " in
-  *" first exit 0 ") until [ -e "$REACHED" ]; do sleep 0.1; done ;;
-  *" second exit 0 ") : > "$REACHED" ;;
-esac
-echo "ssh: connect to host: Connection timed out" >&2; exit 255
-SH
-chmod +x "$TMP/bin-reach/ssh"
-expect "siblings are probed at once and noted in the roster's order" 0 "PREFLIGHT OK.*cross-box unreachable, asleep or off the network: first second)" -- \
-  env PATH="$TMP/bin-reach:$PATH" REACHED="$TMP/reached" FLEET_BOXES="testbox first second" FLEET_CROSS_TIMEOUT=10 "$FW" preflight testbox --no-probe
-# A result that could not be kept is asked for again: a refused credential never passes as no answer.
-rm "$TMP/bin-reach/ssh"
-cat > "$TMP/bin-reach/mktemp" <<'SH'
-#!/usr/bin/env bash
-case "$*" in *fw-reach*) [ -n "$REACH_DIR" ] && echo "$REACH_DIR"; exit "$?" ;; esac
-exec "$REAL_MKTEMP" "$@"
-SH
-chmod +x "$TMP/bin-reach/mktemp"
-for reach_case in "no scratch directory|" "a scratch directory nothing can be written in|$TMP/reach-ro"; do
-  [ -z "${reach_case#*|}" ] || { mkdir "${reach_case#*|}" && chmod 500 "${reach_case#*|}"; }
-  expect "a refused credential still refuses with ${reach_case%%|*}" 1 "no non-interactive ssh to otherbox from testbox" -- \
-    env PATH="$TMP/bin-reach:$PATH" REAL_MKTEMP="$(command -v mktemp)" REACH_DIR="${reach_case#*|}" FLEET_BOXES="testbox otherbox" SHIM_SSH_DENY=otherbox "$FW" preflight testbox --no-probe
-done
 # The same through the DEFAULT roster (ludics-lite#320): tuf-amd-linux has no Wake-on-LAN and is woken by
 # hand, so from mac-studio it is often the one sibling asleep. Its silence is a note naming it
 # alone, never a refusal, and rog and minix answering add nothing (the `$` anchor says so).

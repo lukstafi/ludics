@@ -330,12 +330,14 @@ take_lock() {
     sleep 1; waited=$((waited + 1))
   done
 }
-# nap <interval> <bound>, in ms: the sleep between two looks of a wait that polls. <bound> is a multiple
-# of <interval>. The first sleep is a twentieth of <interval> and the next ones double, so what happens
-# soon is seen soon. The looks that takes are saved later, by sleeps of up to 5/4 <interval>: a wait that
-# runs out has slept as long, and looked as often, as one that slept <interval> each time, so it ends at
-# the same moment whatever a look costs. A bound of 3 intervals or fewer has no look to spare, and sleeps
-# <interval>. The caller sets waited=0 and looks=0 (`local` in a function), and naps while waited is below <bound>.
+# nap <interval> <bound>, in ms: the sleep between two looks of a wait that polls and looks once more at its
+# bound. <bound> is a multiple of <interval>. The first sleep is a twentieth of <interval> and the next ones
+# double, so what happens soon is seen soon. The looks that takes are saved later, by sleeps of up to 5/4
+# <interval>: a wait that runs out has slept as long, and looked as often, as one that slept <interval> each
+# time, so its last look comes at the same moment whatever a look costs. A loop whose last look comes before
+# its last sleep has no such guarantee and keeps a fixed sleep. A bound of 3 intervals or fewer has no look to
+# spare, and sleeps <interval>. The caller sets waited=0 and looks=0 (`local` in a function), and naps while
+# waited is below <bound>.
 nap() {
   local left=$(($2 / $1 - looks)) rest=$(($2 - waited)) soon=$((waited + $1 / 20)) ms s
   ms=$((rest / left))
@@ -790,7 +792,7 @@ tmux_restart_advice() {
 # and plock and arms the release; prints the refusal and returns 1 on timeout, 2 with no checkout.
 FRESHNESS = WHOLE_STATUS + FETCH_ORIGIN + r"""# preflight_lock_wait <fetch> <probe> <gh> <cross-box> <siblings>: the seconds to wait for the lock where
 # its holder may be a preflight. It covers everything one may legitimately spend: the fetch, the live probe, one
-# cross-box timeout per sibling, since a holder of an older version probes them one by one under this lock, and every
+# cross-box timeout per sibling, since the reach probes run serially under this lock, and every
 # bounded gh call: gh's stored token, the probe (3) and the tmux server's probe (3).
 preflight_lock_wait() {
   local n=0 _s
@@ -1373,36 +1375,13 @@ cross_down=""; cross_unnamed=""
 if [ -n "$cross" ] && ! command -v ssh >/dev/null 2>&1; then
   note "no ssh client on $BOX for the cross-box legs (ludics-lite#57)"; cross=""
 fi
-# reach_probe <sibling>: under `bounded`, which gives the probe /dev/null as stdin (the far-side program
-# arrives on stdin through `bash -s`, and an ssh that inherited it would read the rest of this script as
-# its own input, ending it early with status 0 - Codex P1 on #67; `-n` says the same thing to
-# ssh itself) and a whole-process deadline: ConnectTimeout bounds the handshake only, not a
-# login shell that never returns, and these probes hold the preflight lock.
-reach_probe() {
-  bounded "$cross_timeout" ssh -n -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o """ + LEVEL + r""" "$1" exit 0
-}
-# All at once, each result a file (its status, what ssh said, `end`), read below in the roster's order: what
-# one prints never depends on which answered first, and siblings that hang cost one bound together. A result
-# that is not whole (no scratch directory, a full disk) is asked for again, alone: a refused credential must
-# not pass as a sibling that did not answer.
-reach=""; reach_pids=""; i=0; nl=$'\n'
-[ -z "$cross" ] || reach=$(mktemp -d "${TMPDIR:-/tmp}/fw-reach.XXXXXX") || reach=""
 for sibling in $cross; do
-  [ -n "$reach" ] || break
-  i=$((i + 1))
-  { err=$(reach_probe "$sibling"); crc=$?; printf '%s\n' "$crc" "$err" end > "$reach/$i"; } &
-  reach_pids="$reach_pids $!"
-done
-# shellcheck disable=SC2086 # pids
-[ -z "$reach_pids" ] || wait $reach_pids
-i=0
-for sibling in $cross; do
-  i=$((i + 1)); said=""
-  [ -z "$reach" ] || said=$(cat "$reach/$i" 2>/dev/null)
-  case "$said" in
-    *"${nl}end") crc=${said%%"$nl"*}; err=${said#*"$nl"}; err=${err%"${nl}end"} ;;
-    *) err=$(reach_probe "$sibling"); crc=$? ;;
-  esac
+  # Under `bounded`, which gives the probe /dev/null as stdin (the far-side program arrives on
+  # stdin through `bash -s`, and an ssh that inherited it would read the rest of this script as
+  # its own input, ending it early with status 0 - Codex P1 on #67; `-n` says the same thing to
+  # ssh itself) and a whole-process deadline: ConnectTimeout bounds the handshake only, not a
+  # login shell that never returns, and this loop holds the preflight lock.
+  err=$(bounded "$cross_timeout" ssh -n -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o """ + LEVEL + r""" "$sibling" exit 0); crc=$?
   [ "$crc" -eq 0 ] && continue
   if [ "$crc" -eq 124 ]; then cross_down="$cross_down $sibling(no answer in ${cross_timeout}s)"; continue; fi
   if said=$(ssh_refused "$crc" "$err"); then cross_unnamed="$cross_unnamed $sibling(ssh: $said)"; continue; fi
@@ -1415,7 +1394,6 @@ for sibling in $cross; do
     note "no non-interactive ssh to $sibling from $BOX: $(printf '%s' "$said" | cut -c1-100) ($advice, ludics-lite#57)"
   else cross_down="$cross_down $sibling"; fi
 done
-[ -z "$reach" ] || rm -rf "$reach"
 # GitHub credential (ludics-lite#360): a worker on this box pushes and opens its PR with this
 # box's `gh` (git's credential helper here too), and on 2026-09-23 a dead keyring token surfaced
 # an hour into a worker's task, and another worker routed around it with a copied token. Since
@@ -1818,12 +1796,11 @@ release_lock "$blaunch"; blaunch=""
 if [ "$kind" = codex ] || [ "$kind" = gemini ]; then
   # The thread (agy: conversation) id is the resume address; it is the first event, but the exec
   # takes a moment. If this connection drops before it is recorded, session_of recovers it later.
-  waited=0; looks=0
-  while [ "$waited" -lt 60000 ]; do
+  for i in $(seq 1 60); do
     sid=$(jq -Rr 'fromjson? | select(.type=="thread.started" or .event=="init") | .thread_id // .conversation_id // empty' "$d/stream.jsonl" 2>/dev/null | head -n1)
     [ -n "$sid" ] && break
     [ -f "$d/exit" ] && break
-    nap 1000 60000
+    sleep 1
   done
   [ -n "$sid" ] && echo "session=$sid" >> "$d/meta"
 fi
