@@ -1349,19 +1349,55 @@ class Queue(DriveCase):
         self.assertEqual(lines, [f"HEARTBEAT attention t50 launch: {told['why']}"])
         self.assertNotIn("\n", own[0])
 
-    def test_a_launch_refused_past_its_reservation_is_final_and_told_from_its_refusal_on(self) -> None:
-        """A retry would find the reservation concluded: only a ``pre-start`` status makes an earlier line a retry."""
-        said = ["LAUNCH REFUSED far/w1-50: launches are halted", "LAUNCH NOT STARTED wv-t50-far-iterate: the post-reservation launch gate refused"]
-        self.rc["wave launch"], self.out["wave launch"] = 1, "\n".join(said) + "\n"
-        for status in ({"outcome": "not-started"}, {"outcome": "pre-start", "launch_id": "another"}, None):
-            with self.subTest(status=status), self.world():
-                self.queue({"task": "t50", "profile": "sol", "host": "far"})
-                self.launch_status = status
-                self.once()
-                ledger, told = self.records()
-                self.assertEqual((ledger["status"], ledger["holds"]), ("attention", "far"))
-                self.assertEqual(told["why"], f"wave launch exit 1: {' '.join(said)}; the task is yours from here")
-                os.remove(os.path.join(self.wavedir, "logs", "drive.jsonl"))
+    def end_of_launch(self, rc: int, status: dict[str, Any] | None, out: str, err: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """The records one tick leaves of a launch that ended so."""
+        self.queue({"task": "t50", "profile": "sol", "host": "far"})
+        self.rc["wave launch"], self.out["wave launch"], self.out["wave launch stderr"], self.launch_status = rc, out, err, status
+        with self.world():
+            self.once()
+        records = self.records()
+        os.remove(os.path.join(self.wavedir, "logs", "drive.jsonl"))
+        return records
+
+    def test_a_launch_refused_past_its_reservation_is_final_whatever_its_lines_say(self) -> None:
+        """Each layout is a producer's in workers.py: a retry would find the reservation spent, so THE STATUS vetoes it. The
+        attention has the cause, which is on stderr, and the outcome, which is on stdout."""
+        record = json.dumps({"state": "concluded", "request_id": "wv-t50-far-iterate", "request": {"wave": "wv"}}, indent=2) + "\n"
+        halted = "LAUNCH REFUSED far/w1-50: launches are halted"
+        tmux = "LAUNCH REFUSED far/w1-50: tmux on far has a stale environment -- `fleet-worker.sh preflight far` names the repair"
+        unstarted = "LAUNCH NOT STARTED wv-t50-far-iterate: far-side startup refused before starting anything"
+        spent = "EXECUTION REFUSED: assignment already dispatched (state dispatched); reconcile, never run twice"
+        kept = "LAUNCH REFUSED far/w1-50: standing reservation failed; worktree kept"
+        ran = "LAUNCH REFUSED far/w1-50: tmux failed after the worker's run.sh had started: `fleet-worker.sh status far w1-50` reads what ran"
+        unknown = "LAUNCH UNKNOWN far/w1-50: reservation wv-t50-far-iterate remains dispatched"
+        for name, rc, status, out, err, why in (
+                ("the gate past the reservation", 1, {"outcome": "not-started"}, f"{halted}\n{unstarted}\n", record, f"{halted} {unstarted}"),
+                ("the far side's start", 1, {"outcome": "not-started"}, unstarted + "\n", f"{tmux}\n{record}", f"{tmux} {unstarted}"),
+                ("the reservation itself", 1, {"outcome": "uncertain"}, kept + "\n", spent + "\n", f"{spent} {kept}"),
+                ("a worker that may run", 4, {"outcome": "uncertain"}, unknown + "\n", ran + "\n", f"{ran} {unknown}"),
+                ("another launch's status", 1, {"outcome": "pre-start", "launch_id": "another"}, f"{halted}\n{unstarted}\n", "",
+                 f"{halted} {unstarted}"),
+                ("no status", 1, None, f"{halted}\n{unstarted}\n", "", f"{halted} {unstarted}")):
+            with self.subTest(name):
+                ledger, told = self.end_of_launch(rc, status, out, err)
+                self.assertEqual((ledger["status"], ledger.get("holds")), ("attention", "far"))
+                self.assertEqual(told["why"], f"wave launch exit {rc}: {why}; the task is yours from here")
+                self.assertEqual(ledger["note"], told["why"])
+
+    def test_a_launch_refused_on_stderr_before_its_reservation_is_retried_with_its_own_reason(self) -> None:
+        """workers.fetch_base's refusal, behind the harmless NOTE of waveprep.check_rivals on stdout."""
+        fetch = "LAUNCH REFUSED: fetch failed in /srv/repo"
+        ledger, told = self.end_of_launch(1, {"outcome": "pre-start"}, "WAVE LAUNCH NOTE t50: open PR #9 mentions issue number #50\n",
+                                          f"reading\n{fetch}\n")
+        self.assertEqual((ledger["status"], ledger["note"], ledger["shut"]), ("retry", fetch, "far"))
+        self.assertEqual(told["why"], f"the queued launch was refused and is tried again every {wavedrive.RETRY} s: {fetch}")
+
+    def test_a_started_worker_with_notes_is_told_with_them(self) -> None:
+        lines = ["WAVE LAUNCH NOTE t50: the row is not confirmed set (board set exit 4)", "WAVE LAUNCH t50: launched far/w1-50 worktree /w standing x"]
+        lost = "BOARD SET UNREACHABLE wv: the anchor did not answer"
+        ledger, told = self.end_of_launch(3, {"outcome": "started"}, "\n".join(lines) + "\n", f"writing\n{lost}\n")
+        self.assertEqual((ledger["status"], ledger["holds"]), ("attention", "far"))
+        self.assertEqual(told["why"], f"wave launch exit 3: {lost} {' '.join(lines)}; the task is yours from here")
 
     def test_a_refused_prep_or_unprep_is_told_from_its_reason_on(self) -> None:
         """A WHOLE REFUSAL (ludics#2334): a prep that failed midway says why first, and what it had made after."""
@@ -3070,11 +3106,15 @@ class Queue(DriveCase):
                     self.assertEqual((out.count("ATTENTION"), prepared()), (1, ["t51"]), "what does not wait for it goes on")
                     self.rows.append(row("t51"))
                     self.assertEqual((self.tick(driver), prepared()), ("", []), "told once, and not final")
+                    # Due now, and as wrong as before: no prep is asked, and an independent task due with it goes on.
+                    self.rows = [row("t42", state="merged"), row("t51")]
+                    self.queue({**bad, "after": ["t42"]}, entry("t52", after=["g1"]), entry("t53", after=["t42"]), capacity={"far": 9})
+                    self.assertNotIn("ATTENTION", self.tick(driver))
+                    self.assertEqual(prepared(), ["t53"], "neither the held entry nor the task after it reaches prep")
+                    self.queue(entry("g1", source="9", after=["t42"]), entry("t52", after=["g1"]), capacity={"far": 9})
+                    self.assertNotIn("ATTENTION", self.tick(driver))
+                    self.assertEqual(prepared(), ["g1"], "a corrected entry is prepared on the next tick, and t52 waits for its merge")
                     os.remove(os.path.join(self.wavedir, "logs", "drive.jsonl"))
-            self.rows = [row("t42", state="merged"), row("t51")]
-            self.queue(entry("g1", source="9", after=["t42"]), entry("t52", after=["g1"]), capacity={"far": 9})
-            self.assertNotIn("ATTENTION", self.tick(driver))
-            self.assertEqual(prepared(), ["g1"], "a corrected entry is prepared on the next tick, and t52 waits for its merge")
 
     def test_an_issue_the_tasks_id_does_not_name_is_told_once_and_launched(self) -> None:
         self.state = "RUNNING"

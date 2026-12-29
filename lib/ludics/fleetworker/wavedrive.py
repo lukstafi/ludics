@@ -224,10 +224,7 @@ THE ANSWERS:
             safe). The worker is resumed with one ``EXECUTION_CONCLUDED <id> <verdict>`` line per
             result. A line that cannot be read or concluded is attention, and the worker waits.
             Where neither read concludes, the attention's ``why`` carries each one's exit status and
-            own refusal: from the first line that opens with a refusal's heading (``REFUSAL``) to the
-            end, on stdout, else on stderr (the registry's), and where neither has one the last line
-            said; so a registry's cut-off reply before it is not the reason. It is kept whole (A WHOLE
-            REFUSAL). It advises on which directory to
+            own refusal (A WHOLE REFUSAL); so a registry's cut-off reply before it is not the reason. It advises on which directory to
             report only when both say the path is no record of theirs (execution.py's NO RUN
             RECORD); any other refusal is of the record, not the path (ludics#2299).
             One shape is read otherwise: an integer ``exit`` 4 with ``observed_sha`` absent or null
@@ -840,9 +837,10 @@ for each refusal it
 has not been told (kept in memory: a restarted driver tells it again), and the gate is read again
 after ``RETRY`` seconds.
 A WHOLE REFUSAL (ludics#2334). What a verb said when it refused goes into the ledger line and the
-attention record whole: from the first line that opens with a refusal's heading (``REFUSAL``) to the end
-of its answer, or its last line where none does, with its lines joined into one, since every reader
-takes one line per item. So nothing in ``preflight``'s refusals, which it joins in the order its checks
+attention record whole: of each of its streams, from the first line that opens with a refusal's heading
+(``REFUSAL``) to its end, stderr's first, since a cause is there and the outcome on stdout; or its last
+line where none does. The lines are joined into one, since every reader takes one line per item. What
+stands before a heading (a NOTE, progress) is no part of it, nor is a registry record behind one. So nothing in ``preflight``'s refusals, which it joins in the order its checks
 run, hides a later one, and that order decides nothing. Two bounds: a text past ``TEXT_BOUND``
 characters is cut in the middle, says so there, and names the file under ``logs/drive-texts/`` that has
 it whole; and the ``DRIVE <task>`` progress line, a display of the ledger's line, shows ``LINE_WIDTH``
@@ -879,8 +877,10 @@ edit between this read and prep's is refused by prep with its own status (wavepr
 ``CONFIG_CHANGED``). The driver tells that as the same non-final line, with prep's difference, and
 reads the file no further for it; any other prep refusal is final, whatever the file says by then.
 A pending row is launched from its manifest and is not compared. A launch its own gates refuse started no worker and
-may clear: ``LAUNCH REFUSED`` as its last line, or on any line where THE STATUS (below) says ``pre-start`` (a preflight, a halt) or the base gate's ``BASE
-REFUSED:`` on its stderr (a base that turned red after THE GATE read it), with exit 1. It is told
+may clear: exit 1 with a ``LAUNCH REFUSED`` line (a preflight, a halt, a fetch) or the base gate's ``BASE
+REFUSED:`` (a base that turned red after THE GATE read it), and THE STATUS (below) saying ``pre-start``.
+Any other outcome is no retry, whatever the lines say: the reservation is spent or may be. Where the status
+does not read, ``LAUNCH REFUSED`` counts as stdout's last line or on stderr alone. It is told
 once and retried each ``RETRY`` seconds unless A MOVE or a stale base intervenes. Any other
 end of ``wave launch`` (its own refusal, exit 3 with a NOTE, exit 4) is attention, final.
 A SLOT HELD: such an end may have started a worker whose row still says ``pending`` (exit 3 with
@@ -965,8 +965,10 @@ sleep: Callable[[float], None] = time.sleep  # the tests' seam, as waveloop's
 now: Callable[[], float] = time.time
 
 
-# How a verb's refusal opens: ``LAUNCH REFUSED``, ``WAVE PREP FAILED``, ``FROM-RUN UNREACHABLE``.
-REFUSAL = re.compile(r"(?:[A-Z][A-Z-]* )+(?:REFUSED|UNREACHABLE|UNRESOLVED|UNKNOWN|FAILED)\b")
+# How a verb's refusal opens: ``LAUNCH REFUSED``, ``WAVE PREP FAILED``, ``LAUNCH NOT STARTED``.
+REFUSAL = re.compile(r"(?:[A-Z][A-Z-]* )+(?:REFUSED|UNREACHABLE|UNRESOLVED|UNKNOWN|FAILED|NOT STARTED)\b")
+# A registry record as the registry prints it: a launch that concludes its reservation relays one behind its refusal.
+RECORD = re.compile(r'^\{\n(?=(?:  .*\n)*?  "request_id": )(?:  .*\n)+\}\n?', re.M)
 TEXT_BOUND, TEXT_TAIL = 20000, 5000  # characters a record keeps of one text, many times the longest refusal, and of its end
 LINE_WIDTH = 1000  # characters a ``DRIVE <task>`` progress line shows of its ledger line's note
 
@@ -976,11 +978,21 @@ def flat(text: str) -> str:
     return one_line(" ".join(line for line in text.splitlines() if line.strip()))
 
 
+def said_lines(text: str) -> list[str]:
+    return [line for line in RECORD.sub("", text).splitlines() if line.strip() and line != NO_RECORD]
+
+
+def refused(text: str) -> str:
+    """One stream's refusal: from its first heading to its end, "" when no line has one."""
+    lines = said_lines(text)
+    at = next((at for at, line in enumerate(lines) if REFUSAL.match(line)), len(lines))
+    return flat("\n".join(lines[at:]))
+
+
 def refusal_of(out: str, err: str, silent: str = "it said nothing") -> str:
     """What a verb that refused said (A WHOLE REFUSAL, the header); ``silent`` when that is nothing."""
-    streams = [[line for line in text.splitlines() if line.strip() and line != NO_RECORD] for text in (out, err)]
-    found = next((lines[at:] for lines in streams for at, line in enumerate(lines) if REFUSAL.match(line)), None)
-    return flat("\n".join(found if found is not None else (streams[0] or streams[1])[-1:])) or silent
+    both = " ".join(filter(None, (refused(err), refused(out))))
+    return both or flat("\n".join((said_lines(out) or said_lines(err))[-1:])) or silent
 
 
 def execute(argv: Sequence[str], timeout: float | None = None) -> tuple[int, str, str]:
@@ -1116,8 +1128,8 @@ def read_text(path: str) -> str:
 
 LANDED = ("merged", "done")  # the row states of an ``after`` task that let its dependents start
 # A launch its own gates refused before anything started, which may clear (THE QUEUE): the launch
-# verb's refusal, on stdout, or the base gate's, which it writes to stderr.
-PRESTART = re.compile(r"^(?:LAUNCH REFUSED |BASE REFUSED: ).*$", re.M)
+# verb's refusal, or the base gate's, which is on stderr.
+PRESTART = re.compile(r"^(?:LAUNCH REFUSED[ :]|BASE REFUSED: ).*$", re.M)
 QUEUE_KEYS, QUEUED_REQUIRED = ("capacity", "tasks"), ("task", "profile")
 QUEUED_OPTIONAL = ("host", "hosts", "legs", "mode", "after", "issue", "source", "tier", "acceptance", "reassignment_reason", "stage",
                    "triage", "triage_boxes", "inputs", "evidence")
@@ -1902,8 +1914,8 @@ class Driver:
         return Done(rc, out)
 
     def answer(self, done: Done, silent: str = "it said nothing") -> str:
-        """The last call's refusal: off its stdout, or its stderr where stdout is blank, whose lines are otherwise asides."""
-        return refusal_of(done.out, "" if done.out.strip() else self.err, silent)
+        """The last call's refusal, off both its streams."""
+        return refusal_of(done.out, self.err, silent)
 
     # --- one worker, one tick ---------------------------------------------------------------------
 
@@ -3266,7 +3278,7 @@ class Driver:
             if host == self.wave.agent_host:
                 return host
             done = self.call("refresh", host)
-            why = self.answer(done, f"refresh exit {done.rc}")
+            why = refusal_of(done.out, "", f"refresh exit {done.rc}")  # its answer is one line of stdout
             refused = done.rc == 4 and why.startswith(f"REFRESH UNRESOLVED {host}:")
             self.asleep.discard(host)
             if done.rc == 4 and not refused:
@@ -3720,7 +3732,7 @@ class Driver:
         if row is None:
             # THE REFRESH (the header): the served checkout's prep code, brought to its origin first.
             refreshed = self.call("refresh", self.wave.agent_host)
-            fresh = "" if refreshed.rc == 0 else self.answer(refreshed, f"refresh exit {refreshed.rc}")
+            fresh = "" if refreshed.rc == 0 else refusal_of(refreshed.out, "", f"refresh exit {refreshed.rc}")
             manual = ["--reassignment-reason", queued.reassignment_reason] if queued.reassignment_reason else []
             done = self.call("wave", "prep", self.wave.path, queued.task, "--base", sha.strip(), "--profile", queued.profile,
                              *(["--host", host] if host != self.wave.agent_host else []),
@@ -3772,15 +3784,15 @@ class Driver:
             mode = row.get("planning", "") if row is not None else queued.mode
             planner = self.start_planner(slot, queued, mode, record.base if record is not None else sha.strip()) if mode in PAIRED else ""
             return self.note(slot, LAUNCH, "launch", "answered", said + planner, launch_id=launch_id)
-        # A refusal of several lines ends on another one, as does a launch refused past its reservation, which a
-        # retry would find spent: the status alone tells them apart.
-        prestart = status is not None and status["outcome"] == "pre-start"
-        gate = PRESTART.search(done.out if prestart else said) or PRESTART.search(self.err)
+        # A launch refused past its reservation opens as one refused before it does, on either stream, and a retry
+        # would find the reservation spent: the status decides. With none, only stdout's last line is a refusal's.
+        outcome = status["outcome"] if status is not None else ""
+        gate = PRESTART.search(done.out if outcome else said) or PRESTART.search(self.err) if outcome in ("", "pre-start") else None
         if done.rc == 1 and gate:
-            said = flat(gate.string[gate.start():])
+            said = self.answer(done)
             until = now() + RETRY
-            refusal = said.startswith("LAUNCH REFUSED ")
-            why = said.partition(": ")[2] if refusal else ""  # past the label, which names the task's worker
+            refusal = gate.group(0).startswith("LAUNCH REFUSED")
+            why = flat(gate.string[gate.start():]).partition(": ")[2] if refusal else ""  # past the label, which names the task's worker
             if why.startswith(OWN_CHECKOUT):
                 if why != own_told:
                     self.tell(slot, LAUNCH, f"every queued launch is refused until this checkout is repaired, and no box is shut for it"
@@ -3798,7 +3810,9 @@ class Driver:
                              **({"shut": host} if refusal else {}))
         # A SLOT HELD (the header): only wave launch's own refusal is known to have started nothing.
         started_nothing = done.rc == 1 and said.startswith("WAVE LAUNCH REFUSED ")
-        self.attention(slot, LAUNCH, "launch", f"wave launch exit {done.rc}: {self.answer(done, said)}; the task is yours from here",
+        # Exit 3 is a worker started: stdout says so, and each NOTE why the rest is not confirmed.
+        told = " ".join(filter(None, (refused(self.err), flat(done.out)))) if done.rc == 3 else self.answer(done, said)
+        self.attention(slot, LAUNCH, "launch", f"wave launch exit {done.rc}: {told}; the task is yours from here",
                        launch_id=launch_id, **({} if started_nothing else {"holds": host}))
 
     # --- the loop -----------------------------------------------------------------------------------
