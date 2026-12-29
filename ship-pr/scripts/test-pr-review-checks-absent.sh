@@ -56,6 +56,9 @@ BRANCH_TIP=""
 HEAD_SEQ=()
 CHECK_RUNS_SEQ=()
 RUNS_SEQ=()
+# The commits the branch's updates left it at, newest first, blank-separated, as `checks --head` reads
+# them from the activity log (ludics#2341).
+ACTIVITY_LOG=""
 # The head's push, as the activity log dates it. PUSH_LOG is how the log answers instead: `down` (a
 # 503), `gone` (the branch was deleted since), `fork` (the PR's head repository reads null).
 PUSH_AGE=""
@@ -121,6 +124,8 @@ FILES_JSON=""
 # a workflow, docs-check.yml, whose `paths:` cover this head's docs-only diff; the head lacks it.
 BASE_ADVANCED=""
 ADVANCE_ADDS_WORKFLOW=""
+# Nonempty = the advanced base conflicts with the head (ludics#2341): the PR reads `dirty` from then on.
+ADVANCE_CONFLICTS=""
 DOCS_PATHS_YAML='name: docs-check
 on:
   pull_request:
@@ -286,6 +291,8 @@ reset_fixture() {
   FILES_JSON='[{"filename":"docs/notes.md"}]'
   BASE_ADVANCED=""
   ADVANCE_ADDS_WORKFLOW=""
+  ADVANCE_CONFLICTS=""
+  ACTIVITY_LOG="$HEAD_SHA"
   rm -f "$TEST_ROOT/base-advanced" "$TEST_ROOT/merged"
   : >"$MERGE_LOG"
   rm -f "$TEST_ROOT/pulls.calls" "$TEST_ROOT/CHECK_RUNS_SEQ.calls" "$TEST_ROOT/RUNS_SEQ.calls" "$TEST_ROOT/HEAD_SEQ.calls"
@@ -375,6 +382,9 @@ gh() {
           mergeable:true, mergeable_state:"clean"}
          + (if $base == "" then {base:{ref:"main"}} else {base:{sha:$base, ref:"main"}} end)')
     fi
+    if [ -n "$ADVANCE_CONFLICTS" ] && [ -e "$TEST_ROOT/base-advanced" ]; then
+      response=$(jq -c '.mergeable = false | .mergeable_state = "dirty"' <<<"$response")
+    fi
     [ "$PUSH_LOG" = fork ] || response=$(jq -c --arg r "$REPO" '.head.repo = {full_name:$r}' <<<"$response")
     [ -z "$PR_CLOSED_AGE" ] ||
       response=$(jq -c --arg at "$(iso_ago "$PR_CLOSED_AGE")" '.closed_at = $at | .state = "closed"' <<<"$response")
@@ -398,6 +408,9 @@ gh() {
     gone) response="[{\"after\":\"0000000000000000000000000000000000000000\",\"timestamp\":\"$(iso_ago 60)\"}]" ;;
     *) response=$(jq -cn --arg s "$HEAD_SHA" --arg at "$(iso_ago "$PUSH_AGE")" '[{after:$s, timestamp:$at}]') ;;
     esac
+    ;;
+  "repos/$REPO/activity?ref=refs/heads/"*"&per_page=100")
+    response=$(jq -cn --arg log "$ACTIVITY_LOG" '[$log | split(" ")[] | {after:.}]')
     ;;
   # --- the recognition's feeds ---------------------------------------------------------------
   "repos/$REPO/actions/workflows?per_page=100")
@@ -1276,6 +1289,26 @@ test_merge_regates_an_absent_verdict_when_the_base_moved() {
   run_merge
   assert_eq "$MERGE_RC" 1 "a red on the new base is refused as one ($MERGE_OUTPUT)"
   assert_contains "$(tail -n 1 <<<"$MERGE_OUTPUT")" "(above). Re-run merge." "with no word on getting a run"
+}
+
+# The moved base conflicts with the head (ludics#2341): no run, reopened PR or waiver clears that, so the
+# refusal says to bring the base in, and names none of them.
+test_merge_says_to_resolve_a_conflict_the_moved_base_brings() {
+  local last
+  reset_fixture
+  PUSH_AGE=5
+  WORKFLOW_YAML="$DOCS_IGNORED_YAML"
+  BASE_ADVANCED=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
+  ADVANCE_CONFLICTS=1
+  run_merge
+  assert_eq "$MERGE_RC" 4 "a conflict the moved base brings is refused as before ($MERGE_OUTPUT)"
+  assert_eq "$MERGE_CALLS" "" "no merge call is made"
+  last=$(tail -n 1 <<<"$MERGE_OUTPUT")
+  assert_contains "$last" "the gate read against the new base is conflict (above)" "the verdict is named"
+  assert_contains "$last" "Merge or rebase the base in, resolve, push, then run merge again for the new head." \
+    "what clears it is said"
+  assert_not_contains "$last" "GitHub starts no run" "a run is not advised"
+  assert_not_contains "$last" "--allow-no-verdict" "nor a waiver"
 }
 
 # assert_says_how_to_get_a_run <label>: merge's last line names both ways to a run and the fallback where
@@ -2696,6 +2729,39 @@ test_wait_superseded_head() {
   done
 }
 
+# `checks --head` (ludics#2341), a wait started right after a push: the old head's checks are never read,
+# and the head given is judged once the PR shows it. On the test clock, which only the wait's sleeps advance.
+test_a_named_head_is_waited_for_and_judged() {
+  local old=feedbeeffeedbeeffeedbeeffeedbeeffeedbeef
+  export SHIP_PR_TEST_CLOCK="$TEST_ROOT/clock"
+  date +%s >"$SHIP_PR_TEST_CLOCK"
+  sleep() { printf '%s\n' "$(($(cat "$SHIP_PR_TEST_CLOCK") + $1))" >"$SHIP_PR_TEST_CLOCK"; }
+  reset_fixture
+  HEAD_SEQ=("$old" "$old" "$HEAD_SHA")
+  ACTIVITY_LOG="$HEAD_SHA $old"
+  CHECK_RUNS_SEQ=("$(check_runs_json '[{"name":"ci","conclusion":"success"}]')")
+  RUNS_SEQ=("$(runs_json '[{"name":"ci","status":"completed","conclusion":"success"}]')")
+  run_checks --wait=60 --head "$HEAD_SHA"
+  assert_eq "$GATE_RC" 0 "the head given is judged once it shows ($GATE_OUTPUT)"
+  assert_contains "$GATE_OUTPUT" "waiting for GitHub to serve $HEAD_SHA" "the wait says what it waits for"
+  assert_contains "$GATE_OUTPUT" "checks: verdict=green branch=current" "the trailer is the head's"
+  # Never shown: both heads on the last line before the trailer.
+  reset_fixture
+  HEAD_SEQ=("$old")
+  run_checks --wait=60 --head "$HEAD_SHA"
+  assert_eq "$GATE_RC" 4 "a head that never shows is no verdict ($GATE_OUTPUT)"
+  assert_contains "$(tail -n 2 <<<"$GATE_OUTPUT" | sed -n 1p)" \
+    "head is $old, not $HEAD_SHA, after 1m of waiting for it" "both heads are named"
+  # Pushed and then replaced.
+  reset_fixture
+  HEAD_SEQ=("$old")
+  ACTIVITY_LOG="$old $HEAD_SHA"
+  run_checks --head "$HEAD_SHA"
+  assert_eq "$GATE_RC" 5 "a replaced head is superseded ($GATE_OUTPUT)"
+  assert_contains "$GATE_OUTPUT" "SUPERSEDED — $HEAD_SHA, given with --head, was pushed and then replaced" "and says so"
+  assert_not_contains "$(cat "$REQUEST_LOG")" "check-runs" "no check of either head was read"
+}
+
 test_wait_unchanged_head_turns_green() {
   reset_fixture
   CHECK_RUNS_SEQ=(
@@ -3082,6 +3148,7 @@ tests=(
   test_checks_options
   test_an_escaped_backslash_before_a_digit_is_refused_too
   test_wait_superseded_head
+  test_a_named_head_is_waited_for_and_judged
   test_wait_unchanged_head_turns_green
   test_head_reread_unknown
   test_inflight_run_is_not_absent
@@ -3198,6 +3265,7 @@ tests=(
   test_a_selection_waits_on_an_advisory_check_it_names
   test_a_selection_with_a_doubled_backslash_reaches_grep_whole
   test_merge_regates_an_absent_verdict_when_the_base_moved
+  test_merge_says_to_resolve_a_conflict_the_moved_base_brings
   test_merge_lands_an_absent_verdict_the_moved_base_still_settles
 )
 
