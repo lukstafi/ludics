@@ -16,6 +16,7 @@ substituting gate, build, lease and API outcomes.
 import contextlib
 import io
 import os
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -1033,6 +1034,19 @@ class Production(MergeCase):
                 self.assertIn(f"gh pr merge failed AMBIGUOUSLY: {unknown.strip()}", done.stderr)
                 self.assertNotIn("mergeable | tostring", str(self.calls()), "never read as a conflict")
                 self.assertEqual(len([c for c in self.calls() if c[:2] == ["pr", "merge"]]), 1)
+
+    def test_a_second_before_gh_replaces_the_first(self) -> None:
+        """The harness's own (ludics#2308): the second call used to leave a gh that exec'd itself for ever."""
+        def answer() -> str:
+            return subprocess.run([os.path.join(self.dir, "gh"), "x"], capture_output=True, text=True, check=True, timeout=30).stdout
+
+        self.route([(["x"], 0, "answer\n", "")])
+        self.before_gh("print('first', flush=True)\n")
+        self.assertEqual(answer(), "first\nanswer\n")
+        self.before_gh("print('second', flush=True)\n")
+        self.assertEqual(answer(), "second\nanswer\n")
+        self.plain_gh()
+        self.assertEqual(answer(), "answer\n")
 
     def test_merge_requests_plain_gh_output_even_when_color_is_forced(self) -> None:
         refusal = "X Pull request o/r#7 is not mergeable: the merge commit cannot be cleanly created.\n"
