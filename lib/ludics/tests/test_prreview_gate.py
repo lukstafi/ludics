@@ -2400,7 +2400,8 @@ class ChecksHead(unittest.TestCase):
         self.assertEqual(self.reads(plain[3], "activity?"), 0)
 
     def test_a_quota_hold_waited_out_beside_an_old_head_read_reads_the_head_again(self) -> None:
-        # The log's read waited 20 minutes: the head read before it says nothing about now.
+        # The log's read waited 20 minutes: the head read before it says nothing about now, even beside a log
+        # that by then shows the branch deleted.
         class Held(Budget):
             held = False
 
@@ -2421,8 +2422,12 @@ class ChecksHead(unittest.TestCase):
             made[0].held = at == 0
             return NEW_HEAD if at >= 1200 else OLD_HEAD
 
-        rc, out, clock, _gh = self.run_checks(serves, NEW_HEAD, "--wait=3600", "--head", NEW_HEAD, budget=budget)
-        self.assertEqual((rc, clock.sleeps), (0, [1200]), out)
+        for log in (NEW_HEAD, f"{'0' * 40} {NEW_HEAD}"):
+            made.clear()
+            with self.subTest(log=log):
+                rc, out, clock, _gh = self.run_checks(
+                    serves, log, "--wait=3600", "--head", NEW_HEAD, budget=budget)
+                self.assertEqual((rc, clock.sleeps), (0, [1200]), out)
 
     def test_anything_but_one_full_sha_is_refused(self) -> None:
         for args, want in (

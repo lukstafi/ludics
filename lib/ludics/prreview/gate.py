@@ -1634,12 +1634,16 @@ class Gate:
         branch at ``expect`` is a head pushed and then replaced: superseded, 5. Otherwise the PR is read
         again, for HEAD_SERVED_WITHIN seconds from the first read that answered another head and never
         past the wait; then 4, ``not_served`` naming both heads and what the log said, which covers both
-        causes where the log told neither."""
+        causes where the log told neither. A PR read that did not answer is ``_unread``'s, ridden out within
+        the whole wait: an outage is no word on which head the PR has."""
         where = f"{self.repo}#{pr}"
         budget = self.session.budget
         if budget is not None:
             budget.waited = False
         stand = read_stand(self.session, head_repo, head_ref, self.expect)
+        # A quota hold waited out inside that read makes the head read before it old: read it again.
+        if budget is not None and budget.waited:
+            return None
         if stand.kind == "replaced":
             self.verdict = "superseded"
             cli.say(
@@ -1648,9 +1652,6 @@ class Gate:
                 " re-run for the new head"
             )
             return 5
-        # A quota hold waited out inside that read makes the head read before it old: read it again.
-        if budget is not None and budget.waited:
-            return None
         now = self.clock.now()
         since = self._other_since = now if self._other_since is None else self._other_since
         ends = min(deadline, since + HEAD_SERVED_WITHIN)
