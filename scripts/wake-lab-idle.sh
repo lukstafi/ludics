@@ -106,7 +106,8 @@
 #     does a `--hold` that found the holder running, since that renews the text's `since`.
 # A dashboard's short connections come and go, so the ssh count and the guest are looked at again a
 # few times before they count as busy; one look that finds nobody is as good a reading as a first.
-# A reading that failed is not looked at again, nor is what a command printed before it failed used.
+# A reading that failed is not looked at again. Nothing that a command printed before it failed is
+# used anywhere here: a run whose first endpoint map fails looks at no box.
 # Once the period is over, all of that is read again, and the box is left alone unless it is quiet
 # under the same hold. Then the run asks `unhold` to end that hold and no other, waits up to
 # WAKE_LAB_IDLE_STOP_WAIT seconds (default 180) for the guest to stop, takes the ordinary reading of
@@ -114,7 +115,8 @@
 #   - work that starts in the guest in the seconds between the last guest probe and `unhold`, with
 #     no reservation, lane lock or hold of its own, loses the guest, which stops within a minute. A
 #     reservation or lane lock on the box is read once more after that probe. A hold taken or
-#     renewed at any moment is kept: `unhold` refuses it. What shows up later, by the reading before
+#     renewed at any moment is kept: `unhold` refuses it, as it does one whose release it cannot
+#     mark. What shows up later, by the reading before
 #     `down`, keeps the box up;
 #   - a sweep that takes its first lane lock, on another box, in the seconds after the last look at
 #     the whole lab;
@@ -204,12 +206,21 @@ done
 declare -F idle_sleep_after_of >/dev/null ||
   { echo "wake-lab-idle.sh: $HOSTS_FILE has no idle_sleep_after_of; no box is put to sleep" >&2; exit 2; }
 
+# lab <argument>...: what wake-lab.sh prints, once it has exited 0. A failure prints nothing, so
+# nothing it had said by then is used. Every read of wake-lab.sh here goes through this.
+lab() {
+  local out
+  out=$("$WAKE_LAB" "$@" 2>/dev/null) || return 1
+  printf '%s\n' "$out"
+}
+
 say() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 
 if [ "${#boxes[@]}" -eq 0 ]; then
+  rows=$(lab endpoint-map) || { say "the endpoint map did not read; no box looked at"; exit 0; }
   while read -r b _; do
     [ -n "$b" ] && idle_sleep_after_of "$b" >/dev/null 2>&1 && boxes+=("$b")
-  done < <("$WAKE_LAB" endpoint-map 2>/dev/null)
+  done <<<"$rows"
   [ "${#boxes[@]}" -gt 0 ] || { say "no box has an idle_sleep_after_of row; nothing to do"; exit 0; }
 fi
 
@@ -442,7 +453,7 @@ SH
 
 alias_of() { # alias_of <box> <role> -- the box's ssh alias for that endpoint role, empty if it has none
   local rows
-  rows=$("$WAKE_LAB" endpoint-map --roles 2>/dev/null) || return 1
+  rows=$(lab endpoint-map --roles) || return 1
   awk -v b="$1" -v r="$2=" '$1 == b { for (i = 2; i <= NF; i++) if (index($i, r) == 1) { print substr($i, length(r) + 1); exit } }' <<<"$rows"
 }
 
@@ -549,8 +560,8 @@ held_busy() {
     windows_busy "$box" "$line" 1 1 || break
     [ -n "$passing" ] && [ "$look" -lt 3 ] || return 0
   done
-  all=$("$WAKE_LAB" status 2>/dev/null) || { printf -v reason 'the status of the whole lab did not read'; return 0; }
-  map=$("$WAKE_LAB" endpoint-map 2>/dev/null) && map=$(awk '{ print $1 }' <<<"$map") && [ -n "$map" ] || { printf -v reason 'the endpoint map did not read'; return 0; }
+  all=$(lab status) || { printf -v reason 'the status of the whole lab did not read'; return 0; }
+  map=$(lab endpoint-map) && map=$(awk '{ print $1 }' <<<"$map") && [ -n "$map" ] || { printf -v reason 'the endpoint map did not read'; return 0; }
   for b in $map; do
     off_field "$(status_line "$b" "$all")" lane-lock=free && { reason="$reason on $b"; return 0; }
   done
@@ -563,7 +574,7 @@ held_busy() {
     'IDLE_PROBE guest=unread '?*) printf -v reason 'a process in the guest did not read: %s' "${probe#* guest=unread }"; return 0 ;;
     *) printf -v reason 'probe over %s unanswered or unreadable' "$b"; return 0 ;;
   esac
-  all=$("$WAKE_LAB" status "$box" 2>/dev/null) || { printf -v reason 'its status did not read again'; return 0; }
+  all=$(lab status "$box") || { printf -v reason 'its status did not read again'; return 0; }
   off_field "$(status_line "$box" "$all")" os=wsl lane-lock=free hold-lock=held reservations=0 && return 0
   text=$(printf '%s\n' "$all" | awk -v b="$box" '/^[^ ]/ { on = ($1 == b) }
     on && sub(/^ +hold lock: held by /, "") && sub(/ \(line written [^()]* ago\)$/, "")')
@@ -583,7 +594,7 @@ status_line() { printf '%s\n' "$2" | awk -v b="$1" '$1 == b { $1 = ""; print; ex
 busy_reason() {
   local box=$1 kind=$2 line alias probe="" load sessions blockers
   hold="" passing=""
-  line=$("$WAKE_LAB" status "$box" 2>/dev/null) || { reason="wake-lab.sh status failed"; return 0; }
+  line=$(lab status "$box") || { reason="wake-lab.sh status failed"; return 0; }
   line=$(status_line "$box" "$line")
   if [ "$kind" = wsl ]; then
     case " $line " in *" os=windows "*|*" os=wsl "*) ;; *) printf -v reason '%s' "${line:-status said nothing about it}"; return 2 ;; esac
@@ -627,7 +638,7 @@ release_hold() {
   fi
   out=$("$WAKE_LAB" unhold --if-held-by="$was" "$1" 2>&1); rc=$?
   if [ "$rc" -eq 4 ]; then
-    reason="its hold was renewed or replaced just before the release"
+    reason="unhold ended nothing: $(printf '%s\n' "$out" | tail -1 | sed 's/^ *//')"
     publish busy "$reason"
     say "$1: quiet for ${age}s, but $reason; quiet clock cleared"
     return 1
@@ -666,7 +677,11 @@ for box in "${boxes[@]}"; do
     ''|*[!0-9]*|0) say "$box: idle_sleep_after_of gave '$quiet', not a positive number of seconds; skipped"; continue ;;
   esac
   kind="" verb=sleep parks=sleeps parked="put to sleep" os="native Linux"
-  declare -F kind_of >/dev/null && kind=$(kind_of "$box" 2>/dev/null)
+  # No row prints nothing: a native Linux box.
+  if declare -F kind_of >/dev/null && ! kind=$(kind_of "$box" 2>/dev/null) && [ -n "$kind" ]; then
+    say "$box: kind_of failed after it gave '$kind'; skipped"
+    continue
+  fi
   [ "$kind" = wsl ] && { verb=down parks="goes down" parked="powered down" os=Windows; }
   reason="" sessions_json=null
   busy_reason "$box" "$kind"; st=$?

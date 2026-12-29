@@ -1648,6 +1648,20 @@ out=$(if_held "$(head -1 "$WAKE_LAB_LOCK_DIR/rog.hold.lock")"); rc=$?
 [ "$rc" -eq 0 ] && ! alive "$lane_pid" && [ ! -e "$TMP/state/hold-rog.pid" ] \
   && ok "unhold --if-held-by ends the hold it names (rc=$rc)" \
   || ko "unhold --if-held-by did not end its hold (rc=$rc) -- $out"
+# A release that cannot leave its marker: a link into no directory is not there and cannot be
+# written, for root either.
+reset_hold_state
+held_kick "rog-lan rog-nv-wsl" "$HOLDER_ANSWERS" >/dev/null 2>&1
+lane_pid=$(cut -d' ' -f1 "$TMP/state/hold-rog.pid" 2>/dev/null)
+ln -s "$TMP/nowhere/marker" "$TMP/state/hold-rog.releasing"
+out=$(if_held "$(head -1 "$WAKE_LAB_LOCK_DIR/rog.hold.lock")"); rc=$?
+[ "$rc" -eq 4 ] && grep -q 'its release could not be marked' <<<"$out" && alive "$lane_pid" && [ -s "$TMP/state/hold-rog.pid" ] \
+  && ok "unhold --if-held-by that cannot mark its release ends nothing (rc=$rc)" \
+  || ko "unhold --if-held-by went on unmarked (rc=$rc) -- $out"
+out=$(unhold 2>&1); rc=$?
+[ "$rc" -eq 0 ] && ! alive "$lane_pid" \
+  && ok "...and a plain unhold goes on without the marker (rc=$rc)" || ko "a plain unhold needed its marker (rc=$rc) -- $out"
+rm -f "$TMP/state/hold-rog.releasing"
 # A renewal that a whole release overtakes, after its handshake and before its look at the record:
 # the perl that takes the holder mutex stands in for the pause. The second time a new holder has
 # taken the box by then, and its line must stay its own.

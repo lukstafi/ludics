@@ -1113,7 +1113,12 @@ release_hold() { # release_hold <box> — end the recorded holder; always rc 0 (
     HOLD_OTHER=1; return 0
   fi
   if [ "$was_live" = 1 ]; then
-    : > "$rel" 2>/dev/null
+    # Without its marker, a release that is interrupted reads as a holder the lane lost.
+    if ! : 2>/dev/null > "$rel" && [ -n "${UNHOLD_IF:-}" ]; then
+      hold_mutex_drop
+      echo "  wsl holder on $1 NOT released: its release could not be marked at $rel"
+      HOLD_OTHER=1; return 0
+    fi
     kill "$p" 2>/dev/null
   fi
   hold_mutex_drop

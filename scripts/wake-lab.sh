@@ -29,8 +29,8 @@
 #   wake-lab.sh unhold box                end that holder (a lane ends by unhold, never by expiry);
 #                                         wake-lab-idle.sh does it for a hold that nothing uses.
 #                                         --if-held-by=TEXT: only the hold whose lock line, as
-#                                         status shows it, is TEXT; for any other, exit 4 and
-#                                         nothing is ended
+#                                         status shows it, is TEXT; for any other, or when the
+#                                         release cannot be marked, exit 4 and nothing is ended
 #   wake-lab.sh lock-path box             where that box's LANE lock lives, for a harness taking one;
 #                                         refused (exit 1, no path) unless this machine, FLEET_LOCAL_BOX,
 #                                         is the lab host, FLEET_LAB_HOST (default mac-studio)
@@ -1973,7 +1973,7 @@ if [ "$VERB" = unhold ]; then
   # the job up where this one left it rather than starting from no identity at all.
   # The anomaly is checked first: of the two, it is the one that says the results cannot be
   # trusted, and a caller reacting to only one status should react to that one.
-  # rc 4 is neither: --if-held-by met another hold than it names, and nothing was ended.
+  # rc 4 is neither: --if-held-by met another hold than it names, or could not mark its release; nothing was ended.
   [ "${HOLD_OTHER:-0}" = 1 ] && exit 4
   [ "${HOLD_ANOMALY:-0}" = 1 ] && exit 2
   [ "${HOLD_LEAK:-0}" = 1 ] && exit 3

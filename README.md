@@ -261,7 +261,7 @@ free: a holder of ours survived both its channel and a kill by pid, or the box n
 unverified release keeps its record, because the guest pid and token in it are the only things a
 later `unhold` could finish the job with; run it again when the box answers. `unhold
 --if-held-by=<text>` ends only the hold whose lock line reads so, and exits 4 with nothing ended for
-any other: a second `--hold` over a running holder renews the line's `since`, so a caller that judged
+any other, or when it cannot mark the release: a second `--hold` over a running holder renews the line's `since`, so a caller that judged
 a hold unused cannot end one that somebody has asked for since (ludics#1727).
 
 `restart-wsl` and the power verbs take **both** and refuse the box if either is held, until the

@@ -80,7 +80,7 @@ idle_sleep_after_of() { case "$1" in elite) echo 1800 ;; *) return 1 ;; esac; }
 HOSTS
 # The fake wake-lab: `status` prints FAKE_STATUS as the box's line, `endpoint-map` the rows below
 # (FAKE_NO_ALIAS drops rog's linux alias and elite's lan alias, FAKE_NO_WSL elite's wsl alias,
-# FAKE_NO_MAP every row from the second reading of the plain map on), `sleep` exits FAKE_SLEEP_RC and `down` FAKE_DOWN_RC. Every call is logged.
+# FAKE_NO_MAP every row of the plain map's second reading, or of its FAKE_MAP_NTH), `sleep` exits FAKE_SLEEP_RC and `down` FAKE_DOWN_RC. Every call is logged.
 # FAKE_STATUS_LATER is elite's line from its second status on. With FAKE_HOLD, the text of a hold on elite, `status` names it under the line (FAKE_HOLD_LATER from
 # the second whole-lab status on), a status of no box gives every box's line, rog's as FAKE_ROG, and
 # `unhold` exits FAKE_UNHOLD_RC, after which elite's line is FAKE_STATUS_AFTER and its hold's text
@@ -105,7 +105,7 @@ case "$1" in
     [ "$(grep -c '^status' "$FAKE_CALLS")" != "${FAKE_STATUS_FAILS:-0}" ] || exit 1 ;;
   unhold) echo "  wsl holder released on ${*: -1} (pid 2005 killed)"; exit "${FAKE_UNHOLD_RC:-0}" ;;
   endpoint-map)
-    [ -z "${FAKE_NO_MAP:-}" ] || [ -n "${2:-}" ] || [ "$(grep -cx endpoint-map "$FAKE_CALLS")" -lt 2 ] || { [ "$FAKE_NO_MAP" != cut ] || echo 'elite elite-nv-win elite-nv-wsl elite-lan'; exit 3; }
+    [ -z "${FAKE_NO_MAP:-}" ] || [ -n "${2:-}" ] || [ "$(grep -cx endpoint-map "$FAKE_CALLS")" != "${FAKE_MAP_NTH:-2}" ] || { [ "$FAKE_NO_MAP" != cut ] || echo 'elite elite-nv-win elite-nv-wsl elite-lan'; exit 3; }
     if [ "${2:-}" = --roles ]; then
       if [ -n "${FAKE_NO_ALIAS:-}" ]; then echo 'rog win=rog-nv-win'; else echo 'rog linux=rog-nv-linux win=rog-nv-win'; fi
       echo 'minix linux=minix-amd-linux'
@@ -831,6 +831,16 @@ hbusy_case "a guest whose /proc hides other users' processes" "probe over elite-
 mv "$tmp/hidden" "$FAKE_GUEST/1"
 hbusy_case "a guest whose processes do not list" "probe over elite-nv-wsl unanswered or unreadable" SHELLOPTS=noglob
 
+# The first map picks the boxes of a run that names none.
+printf '%s\n' "$T0 $((T0 + 9000)) $HOLD" >"$state/elite"
+hrun WAKE_LAB_IDLE_NOW=$((T0 + 9500)) FAKE_NO_MAP=cut FAKE_MAP_NTH=1 --
+contains "$out" 'the endpoint map did not read; no box looked at' && [ "$rc" -eq 0 ] && [ -z "$(acts)" ] && ! grep -q '^status' "$FAKE_CALLS" \
+  && ok "a first endpoint map that failed after elite's row: no box is looked at, nothing released" || ko "failed first map: rc=$rc acts=$(acts) -- $out"
+{ cat "$tmp/hosts-wsl.sh"; echo 'kind_of() { echo wsl; return 1; }'; } >"$tmp/hosts-badkind.sh"
+hrun WAKE_LAB_IDLE_NOW=$((T0 + 9500)) WAKE_LAB_HOSTS="$tmp/hosts-badkind.sh" --
+contains "$out" "elite: kind_of failed after it gave 'wsl'; skipped" && [ -z "$(acts)" ] && ! grep -q '^status' "$FAKE_CALLS" \
+  && ok "a kind_of that failed after its answer: the box is skipped" || ko "failed kind_of: acts=$(acts) -- $out"
+
 # What comes and goes is not somebody using the box: one look that finds nobody is a reading.
 hquiet() { # hquiet <label> [env assignments...]
   printf '%s\n' "$T0 $T0 $HOLD" >"$state/elite"
@@ -856,7 +866,7 @@ FAKE_GUEST=$tmp/guest-later gproc 700 1000 1 $tmux claude claude -p
 hend "a worker that came in before the release" "busy on the reading before the release (in the guest: claude)" "" "FAKE_GUEST_LATER=$tmp/guest-later"
 hend "a hold that changed before the release" "before the release (its hold is now ${HOLD/2005/2006})" "" "FAKE_HOLD_LATER=${HOLD/2005/2006}"
 [ "$(field 'd["verdict"]' elite)" = busy ] && ok "...which its state file calls busy" || ko "changed hold state file: $(field d elite)"
-hend "a hold renewed as unhold looked at it" "but its hold was renewed or replaced just before the release; quiet clock cleared" "unhold elite;" FAKE_UNHOLD_RC=4
+hend "a hold renewed as unhold looked at it" "but unhold ended nothing: wsl holder released on elite (pid 2005 killed); quiet clock cleared" "unhold elite;" FAKE_UNHOLD_RC=4
 hend "an unhold that failed" "wake-lab.sh unhold elite exited 1: wsl holder released on elite (pid 2005 killed); left up" "unhold elite;" FAKE_UNHOLD_RC=1
 hend "a holder that had already exited" "unhold elite exited 2: the holder had already exited; left up" "unhold elite;" FAKE_UNHOLD_RC=2
 hend "a holder that outlived the release" "unhold elite exited 3: its holder may still be running in the guest; run unhold again; left up" "unhold elite;" FAKE_UNHOLD_RC=3
