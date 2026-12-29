@@ -57,12 +57,13 @@ is not covered.
 THE HALT'S SCOPE (ludics#807). A halt of either scope refuses new workers (``launch``, ``gate``, ``wave
 prep``, the driver's queue). ``all`` also refuses runs, as registry.py's WHAT A HALT ADMITS says;
 ``launches`` refuses none, for a red no run depends on, which the reason must explain (``halt`` cannot
-check that it does). A marker is ``<stamp> id=<id> <reason>``, and only the exact word ``scope=launches``
-between the id and the reason makes it ``launches``: a marker with no id, no scope word or another word
-there is ``all``. So an older copy, which takes the word for the reason's first, reads a full halt, and
-an older copy's update, which drops it, widens the halt. ``halt`` writes no word for ``all``, except
-``scope=all`` before a reason that itself begins with ``scope=``. The boundary: a reason that an
-older copy writes beginning with the exact word ``scope=launches`` is read as that scope.
+check that it does). A marker is ``<stamp> id=<id> <reason>``, and only the exact word
+``scope=launches@<id>``, that same id, between the id and the reason makes it ``launches``: a marker with
+no id, no scope word or another word there is ``all``. The id is minted when the halt is set, so no reason
+an older copy writes, ``scope=launches ...`` included, is taken for a scope unless it copies this halt's own
+word. An older copy takes the word for the reason's first, so it reads a full halt, and its update, which
+drops the word, widens the halt. ``halt`` writes no word for ``all``, except ``scope=all@<id>`` before a
+reason that itself begins with a word of this halt's.
   - Over a standing halt, ``halt`` keeps the id and the wider scope, whichever was asked first; only
     ``resume-launches`` and a new halt narrow it.
   - Where the fleet-wide halt and the wave's own both stand, the wider is the one read, the
@@ -247,7 +248,7 @@ HALT_STATE = r"""read_halt() {
   halt_present=1
 }
 launches_only() {
-  [ -n "$(printf '%s\n' "$halt_text" | sed -n '1s/^[^ ][^ ]* id=[^ ][^ ]* scope=launches .*$/yes/p')" ]
+  [ -n "$(printf '%s\n' "$halt_text" | sed -n '1s/^[^ ][^ ]* id=\([^ ][^ ]*\) scope=launches@\1 .*$/yes/p')" ]
 }
 standing_halt() {
   halt_scope=" fleet-wide" halt_passed=
@@ -530,8 +531,8 @@ if [ "$halt_present" = 1 ]; then
 fi
 word=
 case "$scope:$2" in
-  launches:*) word="scope=launches "; note="scope launches: this halt refuses new workers only, no reservation and no window -- its reason must say why no run depends on the red" ;;
-  all:scope=*) word="scope=all " ;;
+  launches:*) word="scope=launches@$halt_id "; note="scope launches: this halt refuses new workers only, no reservation and no window -- its reason must say why no run depends on the red" ;;
+  "all:scope="*"@$halt_id "*) word="scope=all@$halt_id " ;;
 esac
 if ! printf '%s id=%s %s%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$halt_id" "$word" "$2" > "$halt" 2>/dev/null || ! read_halt "$dir" || [ "$halt_present" != 1 ]; then
   echo "HALT FAILED: cannot write $halt on $BOX -- NOT halted"; exit 1
@@ -997,15 +998,16 @@ def _fleet_or_wave(verb: str, args: list[str]) -> tuple[str, list[str]]:
 def cmd_halt(cfg: Config, args: list[str]) -> int:
     whose, scope, words = "wave", "", list(args)
     while words and words[0].startswith("--"):
-        option = words.pop(0)
-        if option == "--fleet" and whose == "wave":
-            whose = "fleet"
-        elif option == "--scope" and not scope:
-            scope = words.pop(0) if words else ""
-            if scope not in ("launches", "all"):
-                die("halt: --scope is launches (new workers only) or all (runs too, the default)")
+        if words[0] == "--fleet" and whose == "wave":
+            whose, words = "fleet", words[1:]
+        elif words[0] == "--scope":
+            if scope or words[1:2] not in (["launches"], ["all"]):
+                die("halt: one --scope, launches (new workers only) or all (runs too, the default)")
+            scope, words = words[1], words[2:]
+        elif whose == "fleet":
+            break  # after --fleet any other word begins the reason, as before --scope
         else:
-            die(f"halt: unknown or repeated option {option}")
+            die(f"halt: unknown option {words[0]}")
     reason = " ".join(words)
     if not reason:
         die("halt: give the reason (what regressed, who owns the fix)")

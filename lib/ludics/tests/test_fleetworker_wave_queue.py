@@ -1798,7 +1798,7 @@ class Queue(DriveCase):
     def test_a_launches_halt_holds_the_queue_and_cues_its_triage_owner(self) -> None:
         self.triage_queue()
         self.state = "RUNNING"
-        self.rc["halted"], self.out["halted"] = 1, self.HALT.replace("id=H1 ", "id=H1 scope=launches ")
+        self.rc["halted"], self.out["halted"] = 1, self.HALT.replace("id=H1 ", "id=H1 scope=launches@H1 ")
         with self.world():
             self.once()
         self.assertEqual(self.launched(), [])

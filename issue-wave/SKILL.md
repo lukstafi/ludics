@@ -908,7 +908,7 @@ Two of its rules hold before any red:
   next one runs at the current tip, and its verdict covers every merge since the last one as a
   span.
 - **On a red at the tip, halt launches at once** (`fleet-worker.sh halt "<red at <sha>, rerun
-  pending>"`). Merges are not frozen. Two reds skip the halt, and the reference says which: one
+  pending>"`, with `--scope launches` when no run depends on the red). Merges are not frozen. Two reds skip the halt, and the reference says which: one
   that a later merge already fixed, checked before the halt, and one that gates nothing.
 
 The rest is [integration-loop.md](references/integration-loop.md), read when it applies:

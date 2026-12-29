@@ -112,7 +112,7 @@ class HaltScope(unittest.TestCase):
     """lease.py's THE HALT'S SCOPE (ludics#807), on the far side's own scripts: what ``halt`` writes, which of
     two halts is read, and that a scope moves neither ``halted``'s form nor a launch's refusal."""
 
-    LAUNCHES = "2026-12-29T00:00:00Z id=w1 scope=launches scan red at abc, no run reads it\n"
+    LAUNCHES = "2026-12-29T00:00:00Z id=w1 scope=launches@w1 scan red at abc, no run reads it\n"
     ALL = "2026-12-29T00:00:00Z id=w1 cc red at abc\n"
 
     def setUp(self) -> None:
@@ -151,13 +151,15 @@ class HaltScope(unittest.TestCase):
 
     def test_both_readers_take_the_one_exact_form_for_launches(self) -> None:
         stamp = "2026-12-29T00:00:00Z"
-        cases = ((f"{stamp} id=h1 scope=launches scan red\n", True), (f"{stamp} id=h1 scope=launches \nsecond line\n", True),
-                 (f"{stamp} id=h1 scan red\n", False), (f"{stamp} id=h1 scope=all scan red\n", False),
+        cases = ((f"{stamp} id=h1 scope=launches@h1 scan red\n", True), (f"{stamp} id=h1 scope=launches@h1 \nsecond line\n", True),
+                 (f"{stamp} id=h1 scan red\n", False), (f"{stamp} id=h1 scope=all@h1 scan red\n", False),
+                 (f"{stamp} id=h1 scope=launches broke dispatch, owner t807\n", False), (f"{stamp} id=h1 scope=launches@h2 red\n", False),
+                 (f"{stamp} id=h1 scope=launches@ red\n", False),
                  (f"{stamp} id=h1 launches are broken\n", False), (f"{stamp} id=h1 all red\n", False),
-                 (f"{stamp} id=h1 scope=launchesx red\n", False), (f"{stamp} id=h1 scope=some red\n", False),
-                 (f"{stamp} id=h1  scope=launches red\n", False), (f"{stamp} id=h1 red scope=launches x\n", False),
-                 (f"{stamp} id=h1 scope=all scope=launches is a word\n", False), (f"{stamp} id= scope=launches red\n", False),
-                 (f"{stamp} scope=launches red\n", False), (f"{stamp} legacy\nupdate {stamp} id=h1 scope=launches x\n", False), ("", False))
+                 (f"{stamp} id=h1 scope=launches@h1x red\n", False), (f"{stamp} id=h1 scope=some@h1 red\n", False),
+                 (f"{stamp} id=h1  scope=launches@h1 red\n", False), (f"{stamp} id=h1 red scope=launches@h1 x\n", False),
+                 (f"{stamp} id=h1 scope=all@h1 scope=launches@h1 is a word\n", False), (f"{stamp} id= scope=launches@ red\n", False),
+                 (f"{stamp} scope=launches@h1 red\n", False), (f"{stamp} legacy\nupdate {stamp} id=h1 scope=launches@h1 x\n", False), ("", False))
         for text, launches in cases:
             with self.subTest(text=text):
                 self.write(self.fleet_halt, text)
@@ -172,12 +174,13 @@ class HaltScope(unittest.TestCase):
         self.write(self.wave_halt, None)
         self.assertIn("\nscope launches: this halt refuses new workers only", self.halt("scan red", "h3", "launches"))
         self.halt("scan red, owner t1", "h4", "launches")
-        self.assertEqual(self.marker(), "id=h3 scope=launches scan red, owner t1\n", "repeated, it stays")
+        self.assertEqual(self.marker(), "id=h3 scope=launches@h3 scan red, owner t1\n", "repeated, it stays")
         self.assertIn("\nscope all: widened from launches", self.halt("not only a scan", "h5", "all"))
         self.assertEqual(self.marker(), "id=h3 not only a scan\n", "the same halt, wider")
-        for reason in ("scope=launches is a word", "scope=foo"):
+        for reason, word in (("scope=launches is a word", ""), ("scope=all is one too", ""),
+                             ("scope=launches@h3 copied", "scope=all@h3 "), ("scope=all@h3 copied", "scope=all@h3 ")):
             self.halt(reason, "h6", "all")
-            self.assertEqual(self.marker(), f"id=h3 scope=all {reason}\n")
+            self.assertEqual(self.marker(), f"id=h3 {word}{reason}\n")
             with open(self.wave_halt, encoding="utf-8") as f:
                 self.assertEqual(registry.halt_reason(f.read()), reason, "the reason read back is the one given")
         self.write(self.wave_halt, "2026-01-01T00:00:00Z legacy reason\n")
@@ -203,7 +206,7 @@ class HaltScope(unittest.TestCase):
                 self.write(path, None)
 
     def test_the_wider_of_two_halts_is_read_the_fleet_wide_one_on_a_tie(self) -> None:
-        fleet_launches, fleet_all = (text.replace("id=w1", "id=f1") for text in (self.LAUNCHES, self.ALL))
+        fleet_launches, fleet_all = (text.replace("w1", "f1") for text in (self.LAUNCHES, self.ALL))
         for fleet, wave, read in ((fleet_launches, self.ALL, "HALTED " + self.ALL + "HALTED fleet-wide " + fleet_launches), (fleet_launches, self.LAUNCHES, "HALTED fleet-wide " + fleet_launches),
                                   (fleet_all, self.LAUNCHES, "HALTED fleet-wide " + fleet_all), (fleet_all, self.ALL, "HALTED fleet-wide " + fleet_all),
                                   (fleet_launches, None, "HALTED fleet-wide " + fleet_launches)):
@@ -217,7 +220,7 @@ class HaltScope(unittest.TestCase):
         self.assertEqual(self.anchor(lease.HALTED, "nobody"), (1, "HALTED fleet-wide " + fleet_launches))
 
     def test_a_wave_s_triage_owner_is_not_launched_past_a_fleet_wide_halt(self) -> None:
-        self.write(self.fleet_halt, self.LAUNCHES.replace("id=w1", "id=f1"))
+        self.write(self.fleet_halt, self.LAUNCHES.replace("w1", "f1"))
         self.write(self.wave_halt, self.ALL)
         for pin, why in (("w1", "halted fleet-wide, and the triage was appointed under halt w1, not this one -- 2026-12-29T00:00:00Z id=f1"),
                          ("f1", "halted, and the triage was appointed under halt f1, not this one -- 2026-12-29T00:00:00Z id=w1")):
@@ -240,11 +243,15 @@ class HaltScope(unittest.TestCase):
                                (["--scope", "launches", "scan", "red"], ["wave", "scan red", "launches"]),
                                (["--scope", "all", "red"], ["wave", "red", "all"]),
                                (["--fleet", "--scope", "launches", "r"], ["fleet", "r", "launches"]),
-                               (["--scope", "launches", "--fleet", "r"], ["fleet", "r", "launches"])):
+                               (["--scope", "launches", "--fleet", "r"], ["fleet", "r", "launches"]),
+                               # After --fleet the rest was always the reason, one that begins with -- included.
+                               (["--fleet", "--wait is broken on every box"], ["fleet", "--wait is broken on every box", "all"]),
+                               (["--fleet", "--wait", "is", "broken"], ["fleet", "--wait is broken", "all"])):
                 self.assertEqual((lease.cmd_halt(cfg, args), sent.pop()), (0, want))
-            for args, why in ((["--scope", "runs", "r"], "halt: --scope is launches"), (["--scope"], "halt: --scope is launches"),
-                              (["--scope", "all", "--scope", "launches", "r"], "unknown or repeated option --scope"),
-                              (["--wide", "r"], "unknown or repeated option --wide"), (["--scope", "launches"], "halt: give the reason"),
+            for args, why in ((["--scope", "runs", "r"], "halt: one --scope, launches"), (["--scope"], "halt: one --scope, launches"),
+                              (["--scope", "all", "--scope", "launches", "r"], "halt: one --scope, launches"),
+                              (["--fleet", "--scope", "launches", "--scope", "all", "r"], "halt: one --scope, launches"),
+                              (["--wide", "r"], "unknown option --wide"), (["--scope", "launches"], "halt: give the reason"),
                               (["--scope", "launches", " "], "a reason that says why no run depends on the red")):
                 with self.subTest(args=args), self.assertRaises(cli.Exit) as died:
                     lease.cmd_halt(cfg, args)

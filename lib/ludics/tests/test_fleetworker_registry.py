@@ -1152,7 +1152,7 @@ class LoopCredit(RegistryCase):
         self.assertEqual(rc, 1)
         self.assertIn("outside a halt", why)
         with open(os.path.join(self.root, "HALT"), "w") as halt:
-            halt.write("2026-12-29T00:00:00Z id=h1 scope=launches scan red\n")
+            halt.write("2026-12-29T00:00:00Z id=h1 scope=launches@h1 scan red\n")
         self.assertIn("outside a halt", self.credit(2, "host:/runs/one")[2], "a narrow halt waits for an executed run too")
 
 
@@ -2814,7 +2814,9 @@ class LoopRunUnderHalt(RegistryCase):
         legacy = "2026-09-01T00:00:00Z legacy reason\nupdate 2026-09-02T00:00:00Z newer reason\n"
         self.assertEqual(registry.halt_reason(legacy), "newer reason")
         self.assertEqual(registry.halt_reason("2026-09-01T00:00:00Z legacy reason\n"), "2026-09-01T00:00:00Z legacy reason")
-        self.assertEqual(registry.halt_reason("2026-12-29T00:00:00Z id=h1 scope=launches cuda red at abc\n"), "cuda red at abc")
+        self.assertEqual(registry.halt_reason("2026-12-29T00:00:00Z id=h1 scope=launches@h1 cuda red at abc\n"), "cuda red at abc")
+        for reason in ("scope=launches broke dispatch", "scope=all of it"):  # as an older copy writes them
+            self.assertEqual(registry.halt_reason(f"2026-12-29T00:00:00Z id=h1 {reason}\n"), reason)
 
 
 class OwedRun(RegistryCase):
@@ -3010,9 +3012,9 @@ class LaunchesHalt(RegistryCase):
     BOXES = "mac rog"
     PLAIN = "reserved and dispatched in one step (execution run)"
 
-    def halt(self, scope: str = "scope=launches ", generation: str = "h1", where: str = "") -> None:
+    def halt(self, scope: str = "scope=launches@{} ", generation: str = "h1", where: str = "") -> None:
         with open(os.path.join(self.root, where, "HALT"), "w") as f:
-            f.write(f"2026-12-29T00:00:00Z id={generation} {scope}scan red at abc, no run reads it\n")
+            f.write(f"2026-12-29T00:00:00Z id={generation} {scope.format(generation)}scan red at abc, no run reads it\n")
 
     def run_it(self, payload: dict[str, object], action: str = "run") -> tuple[int, Any, str]:
         return self.call(action, {"box": payload["execution_host"], "request": payload} if action == "window" else payload,
@@ -3044,7 +3046,7 @@ class LaunchesHalt(RegistryCase):
         self.assertEqual(self.run_it(request("held"), "reserve")[0], 0)
         asked: list[dict[str, object]] = [request("a"), request("held"), request("m", kind="measurement")]
         self.assertEqual(self.call("halted", {"requests": asked}, boxes=self.BOXES)[:2], (0, {}))
-        for scope in ("", "scope=all ", "scope=some ", "launches "):
+        for scope in ("", "scope=all@h1 ", "scope=some@h1 ", "launches ", "scope=launches ", "scope=launches@h2 "):
             with self.subTest(scope):
                 self.halt(scope)
                 self.assertEqual(list(self.call("halted", {"requests": asked}, boxes=self.BOXES)[1]), ["a", "held", "m"])
@@ -3084,8 +3086,8 @@ class LaunchesHalt(RegistryCase):
     def test_the_wider_of_two_halts_decides(self) -> None:
         own = os.path.join("leases", "mine")
         os.makedirs(os.path.join(self.root, own))
-        for n, (fleet, wave, owner) in enumerate((("scope=launches ", "", "w1"), ("", "scope=launches ", "f1"), ("", "", "f1"),
-                                                  ("scope=launches ", "scope=launches ", None))):
+        for n, (fleet, wave, owner) in enumerate((("scope=launches@{} ", "", "w1"), ("", "scope=launches@{} ", "f1"), ("", "", "f1"),
+                                                  ("scope=launches@{} ", "scope=launches@{} ", None))):
             with self.subTest(fleet=fleet, wave=wave), as_lease(os.path.join(self.root, own), "live\tmine\tme\t2026-12-29\to/r"):
                 self.halt(fleet, "f1")
                 self.halt(wave, "w1", own)
@@ -3094,7 +3096,7 @@ class LaunchesHalt(RegistryCase):
                 if owner is not None:   # the halt that refuses runs is the one an admitted run's record names
                     rc, out, err = self.run_it(request(f"owed-{n}") | {"owed_run": True})
                     self.assertEqual((rc, out and out["owed_halt"]), (0, owner), err)
-        self.halt("scope=launches ", "f1")
+        self.halt("scope=launches@{} ", "f1")
         self.halt("", "w1", own)
         with as_lease(os.path.join(self.root, own), "live\tmine\tme\t2026-12-29\to/r"):
             rc, out, err = self.run_it(self.appointed("t1-rog", "w1", execution_host="rog"))

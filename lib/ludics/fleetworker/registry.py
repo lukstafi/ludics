@@ -1181,7 +1181,7 @@ def other_wave(repository: str) -> str | None:
     return None
 
 
-LAUNCHES_ONLY = re.compile(r"[^ \n]+ id=[^ \n]+ scope=launches ")
+LAUNCHES_ONLY = re.compile(r"[^ \n]+ id=([^ \n]+) scope=launches@\1 ")
 """A marker whose scope is `launches` (lease.py's THE HALT'S SCOPE, its `launches_only`); every other is `all`."""
 
 
@@ -1197,7 +1197,7 @@ def halt_reason(marker: str) -> str:
     """The reason a HALT marker states now, whole: all the text after the stamp, id and scope, which each
     `halt` rewrites (lease.py). A legacy marker, with no id, has its updates appended: its last line's
     text after the stamp, or the line itself when it has no such shape."""
-    if found := re.match(r"^\S+ id=\S+ (?:scope=(?:launches|all) )?", marker):
+    if found := re.match(r"^\S+ id=(\S+) (?:scope=(?:launches|all)@\1 )?", marker):
         return marker[found.end():].rstrip("\n")
     lines = [line for line in marker.splitlines() if line.strip()]
     last = lines[-1] if lines else ""

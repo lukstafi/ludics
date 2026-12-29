@@ -1296,7 +1296,7 @@ class Heartbeat(unittest.TestCase):
                              wave.halt_signature((form.format("2026-11-23T12:05:00Z"),)), form)
         self.assertNotEqual(wave.halt_signature((wave_s.format("2026-11-23T12:00:00Z"),)),
                             wave.halt_signature((fleet.format("2026-11-23T12:00:00Z"),)), "the scope is part of the halt")
-        narrow = "HALTED {} id=1 scope=launches red at aaa"
+        narrow = "HALTED {} id=1 scope=launches@1 red at aaa"
         self.assertNotEqual(wave.halt_signature((wave_s.format("2026-11-23T12:00:00Z"),)),
                             wave.halt_signature((narrow.format("2026-11-23T12:00:00Z"),)), "widening a launches halt wakes")
 
