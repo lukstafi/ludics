@@ -1083,7 +1083,7 @@ release_hold() { # release_hold <box> — end the recorded holder; always rc 0 (
                  # holder is reported by setting HOLD_ANOMALY, which the caller turns into rc 2,
                  # and a holder that outlived its channel by setting HOLD_LEAK, which becomes
                  # rc 3), always says what it did and never claims more than it observed
-  local f=$HOLD_STATE_DIR/hold-$1.pid rec p d t sc tok gp prot rel fifo out sargs i cleanup_locked=0 was_live=0 mutexed=1
+  local f=$HOLD_STATE_DIR/hold-$1.pid rec p d t sc tok gp prot rel fifo out sargs i cleanup_locked=0 was_live=0 mutexed=1 had_rel=0
   # Per box: `unhold rog minix` releases them in one process, and a verdict carried over from the
   # first box would decide what is kept or removed for the second.
   HOLD_CONFIRM=""
@@ -1112,13 +1112,20 @@ release_hold() { # release_hold <box> — end the recorded holder; always rc 0 (
     echo "  wsl holder on $1 NOT released: its hold is now $(lock_holder "$(hold_lock_path "$1")"), or another unhold is ending it"
     HOLD_OTHER=1; return 0
   fi
-  if [ "$was_live" = 1 ]; then
-    # Without its marker, a release that is interrupted reads as a holder the lane lost.
-    if ! : 2>/dev/null > "$rel" && [ -n "${UNHOLD_IF:-}" ]; then
+  # The marker, before anything is signalled: the client here, and below the sidecar and a guest shell
+  # that outlived its client. Without it an interrupted release reads as a holder the lane lost, so a
+  # conditional release that cannot write it ends nothing. Over a client that was already dead that
+  # is all it is for: it goes again unless it was there before, since that holder WAS lost.
+  if [ -n "${UNHOLD_IF:-}" ]; then
+    [ ! -e "$rel" ] || had_rel=1
+    if ! : 2>/dev/null > "$rel" || { [ "$was_live$had_rel" = 00 ] && ! rm -f "$rel" 2>/dev/null; }; then
       hold_mutex_drop
       echo "  wsl holder on $1 NOT released: its release could not be marked at $rel"
       HOLD_OTHER=1; return 0
     fi
+  fi
+  if [ "$was_live" = 1 ]; then
+    : > "$rel" 2>/dev/null
     kill "$p" 2>/dev/null
   fi
   hold_mutex_drop

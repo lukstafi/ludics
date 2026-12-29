@@ -1662,6 +1662,30 @@ out=$(unhold 2>&1); rc=$?
 [ "$rc" -eq 0 ] && ! alive "$lane_pid" \
   && ok "...and a plain unhold goes on without the marker (rc=$rc)" || ko "a plain unhold needed its marker (rc=$rc) -- $out"
 rm -f "$TMP/state/hold-rog.releasing"
+# ...nor does it touch the guest shell of a client that died on its own (#192), the one other thing
+# a release ends. With a marker to be had, the same release does end that shell, as the anomaly.
+for mark in no yes; do
+  reset_hold_state
+  env WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_WSL_WAIT_SECONDS=1 WAKE_LAB_HOLD_WAIT_SECONDS=5 \
+      WAKE_LAB_STATE_DIR="$TMP/state" SSH_UP="rog-lan rog-nv-wsl" SSH_HOLD_ANSWERS="$HOLDER_ANSWERS" \
+      SSH_REMOTE_LEAKS=1 "$WL" kick-wsl --hold rog >/dev/null 2>&1
+  lane_pid=$(cut -d' ' -f1 "$TMP/state/hold-rog.pid" 2>/dev/null)
+  kill "$lane_pid" 2>/dev/null
+  for _ in 1 2 3 4 5; do alive "$lane_pid" || break; sleep 1; done
+  [ "$mark" = yes ] || ln -s "$TMP/nowhere/marker" "$TMP/state/hold-rog.releasing"
+  : > "$SSH_LOG"
+  out=$(WAKE_LAB_HOLD_TEARDOWN_SECONDS=2 if_held "$(head -1 "$WAKE_LAB_LOCK_DIR/rog.hold.lock")"); rc=$?
+  if [ "$mark" = no ]; then
+    [ "$rc" -eq 4 ] && [ ! -s "$SSH_LOG" ] && [ -s "$TMP/state/hold-rog.pid" ] \
+      && ok "unhold --if-held-by that cannot mark its release leaves a dead client's guest shell alone (rc=$rc)" \
+      || ko "an unmarked release reached a dead client's guest shell (rc=$rc) -- $out; $(cat "$SSH_LOG")"
+  else
+    [ "$rc" -eq 2 ] && grep -q -- '-e pkill -x -f' "$SSH_LOG" \
+      && ok "control: marked, it ends that shell and is the anomaly (rc=$rc)" \
+      || ko "the dead client's guest shell was not ended (rc=$rc) -- $out; $(cat "$SSH_LOG")"
+  fi
+  rm -f "$TMP/state/hold-rog.releasing"
+done
 # A renewal that a whole release overtakes, after its handshake and before its look at the record:
 # the perl that takes the holder mutex stands in for the pause. The second time a new holder has
 # taken the box by then, and its line must stay its own.
