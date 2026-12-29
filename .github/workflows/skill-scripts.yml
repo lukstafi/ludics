@@ -600,10 +600,17 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' python ') }}
     runs-on: ubuntu-latest
-    # The former combined job spent 38s in pyright in run 43549924107; the 5-minute floor.
-    timeout-minutes: 5
+    # The last step traces the unit modules a pull request changes (ludics#2255). It is here because
+    # each such pull request runs this job already, so it takes no runner of its own: most pull
+    # requests change a unit module. THE CAPS ask for 5 minutes: pyright and the setup took 54-92s,
+    # and the step takes about 25s at the median and 90s at the p90 of the merges of 2026-12-18 to 29.
+    # The cap is 20 so that a pull request that edits every unit module gets a verdict too, at about
+    # 14 minutes of tracing by the times of run 52083068906.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2 # as the `changes` job: the base is the merge ref's first parent
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -611,6 +618,20 @@ jobs:
         run: npx --yes pyright@1.1.414
       - name: Type-check the package's macOS branches (pyright, --pythonplatform Darwin)
         run: npx --yes pyright@1.1.414 --pythonplatform Darwin
+      - name: Trace the unit modules this pull request changes, as suite-map-weekly.yml will
+        # Red when a module fails under the trace or shows a missing job; a LEFT OUT line is only printed.
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          TRACES: ${{ runner.temp }}/traces
+        run: |
+          rc=0
+          scripts/py -m ludics.suitetrace run "$TRACES" --changed HEAD^1 --jobs 2 || rc=$?
+          scripts/py -m ludics.suitetrace judge "$TRACES" --changed HEAD^1 || rc=$?
+          if [ "$rc" != 0 ]; then
+            echo '::error title=trace failed::a unit module this pull request changes is red under lib/ludics/suitetrace.py'
+            tail -n 100 "$TRACES"/*.log
+            exit 1
+          fi
 
   python-unit:
     name: python unit tests, shard ${{ strategy.job-index }} of ${{ strategy.job-total }} (ubuntu)

@@ -10,6 +10,8 @@ name: suite map
 # when every suite was traced to a pass and no line misses a job.
 #
 # It also runs on a pull request that changes the tracer or this file, whose only full test it is.
+# A pull request that changes a unit module traces that module alone, in the `python` job of
+# skill-scripts.yml (ludics#2255).
 # It is no push run, so `pr-review.sh base` does not read it; the `report` job is what a red weekly
 # run has for a reader, and a green one that names gaps, which no exit status counts.
 #

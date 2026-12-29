@@ -387,6 +387,72 @@ class OneSuite(UnitModules):
             self.assertIn("is not the path of a traced suite", end.exception.message)
 
 
+class ChangedModules(Checkout):
+    """The report on a pull request's own unit modules (#2255): one edited, one added, one renamed, one removed and
+    one left as it was."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        names = ("added", "imports", "renamed", "gone", "old", "same")
+        self.added, self.imports, self.renamed, gone, old, same = (f"lib/ludics/tests/test_{name}.py" for name in names)
+        write(self.tree, {self.imports: "from ludics.a import go\n", old: "from ludics import b\n", gone: "", same: ""})
+        commit(self.tree)
+        (self.tree / old).rename(self.tree / self.renamed)
+        (self.tree / gone).unlink()
+        write(self.tree, {self.imports: "from ludics.a import go, stop\n", self.added: "import os\n",
+                          "lib/ludics/tests/some_harness.py": "import os\n", ONE: "#!/bin/sh\n:\n"})
+        commit(self.tree)
+        for path in self.out.iterdir():
+            path.unlink()  # so another run's trace is asked for in vain
+        self.trace(self.imports, {"a.py": ["stop"]})
+        self.trace(self.added, {"a.py": ["stop"]})
+        self.trace(self.renamed, {"b.py": ["never"]})
+
+    def changed(self, base: str = "HEAD^") -> tuple[int, list[str]]:
+        rc, printed = called(["judge", "--changed", base], self.out, self.tree)
+        return rc, printed.splitlines()
+
+    def test_run_traces_the_unit_modules_of_the_diff_and_nothing_else(self) -> None:
+        with patch.object(suitetrace, "run_items", return_value=1) as traced:
+            self.assertEqual(called(["run", "--changed", "HEAD^", "--jobs", "2"], self.out, self.tree)[0], 1)
+        chosen, _, jobs = traced.call_args.args
+        self.assertEqual(([item.suite for item in chosen], jobs), ([self.added, self.imports, self.renamed], 2))
+
+    def test_a_line_that_leaves_one_out_is_printed_and_fails_nothing(self) -> None:
+        # Two reach `stop`, one more than may stand for a line, so only the one that imports a.py is left out.
+        want = [f"LEFT OUT a.py: {self.imports} (reached by stop)", f"LEFT OUT b.py: {self.renamed} (reached by never)", NO_INPUTS,
+                "2 runs left out by 2 lines of the suite map", "0 missing jobs in the suite map, 3 of 3 runs traced"]
+        self.assertEqual(self.changed(), (0, want))
+        # `go`, and b.py's constant by it, are reached by one of these, and by how many of the rest is unknown.
+        self.trace(self.added, {"a.py": ["go"]})
+        want.insert(2, "MAYBE LEFT OUT, by how many other runs reach the same: a.py, b.py")
+        self.assertEqual(self.changed(), (0, want))
+
+    def test_a_failed_trace_a_missing_trace_and_a_missing_job_are_red(self) -> None:
+        self.trace(self.added, {"a.py": ["stop"]}, rc=1)
+        rc, lines = self.changed()
+        self.assertEqual((rc, lines[0]), (2, f"NOT JUDGED {self.added}: it exited 1, so its trace may be short"))
+        (self.out / (suitetrace.Item(self.added).stem + ".json")).unlink()
+        rc, lines = self.changed()
+        self.assertEqual((rc, lines[0].split(": ")[:2]), (2, [f"NOT JUDGED {self.added}", "no trace"]))
+        self.trace(self.added, {"a.py": ["stop"]})
+        # No job of the live workflow that can be skipped names a unit module. Here one does.
+        write(self.tree, {SKILL_SCRIPTS: workflow().replace(TWO, f"{TWO} {self.added}")})
+        self.map(f"a.py\nb.py\n    {ONE}\n")
+        commit(self.tree)
+        rc, lines = self.changed("HEAD~2")
+        self.assertEqual((rc, lines[0]), (1, f"a.py: its line misses two, which runs stop (in {self.added})"))
+
+    def test_a_diff_without_one_is_green_at_once(self) -> None:
+        (self.tree / self.renamed).unlink()
+        write(self.tree, {"lib/ludics/a.py": "def go():\n    pass\n"})
+        commit(self.tree)
+        with patch.object(suitetrace, "trace", side_effect=AssertionError):
+            for command in ("run", "judge"):
+                self.assertEqual(called([command, "--changed", "HEAD^"], self.out, self.tree),
+                                 (0, "no unit module differs from HEAD\\^, so there is nothing to trace\n"))
+
+
 class Files(Checkout):
     def test_a_file_that_would_not_void_the_green_is_named(self) -> None:
         self.map(f"a.py\nb.py\n    {ONE}\n    {TWO}\n\nREADME.md\n    {ONE}\n")
@@ -609,7 +675,8 @@ class Runs(unittest.TestCase):
 
     def test_usage(self) -> None:
         for args in ([], ["judge"], ["run"], ["run", "x", "--row"], ["run", "x", "--row", "2/2"], ["run", "x", "--jobs", "0"],
-                     ["run", "x", "--other", "1"], ["run", "x", "--only", ONE, "--row", "0/1"], ["judge", "x", "--only"], ["judge", "x", "--row", "0/1"]):
+                     ["run", "x", "--other", "1"], ["run", "x", "--only", ONE, "--row", "0/1"], ["run", "x", "--changed", "HEAD", "--row", "0/1"],
+                     ["run", "x", "--changed", "HEAD", "--only", ONE], ["judge", "x", "--only"], ["judge", "x", "--changed"], ["judge", "x", "--row", "0/1"]):
             with self.subTest(args), self.assertRaises(cli.Exit) as end:
                 suitetrace.run(args)
             self.assertEqual(end.exception.rc, 2)

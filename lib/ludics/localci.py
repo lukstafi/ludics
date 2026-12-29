@@ -13,7 +13,8 @@ anything else is refused (exit 2) before anything runs, with its line:
 - a value on its key's line: plain (cut at `` #``), or quoted with no escape inside; a ``run: |``
   block; ``matrix: part: [...]``; one level of ``env``/``with`` entries. No other flow, anchor, folded
   or continued value, and no key twice;
-- the ``if`` texts of ALWAYS, and none; cijobs.CONDITION beside ``needs: changes`` on a job (the
+- the ``if`` texts of ALWAYS, of PULL_REQUEST (that step is a pull request's, so the leg notes it and
+  does not run it), and none; cijobs.CONDITION beside ``needs: changes`` on a job (the
   classification is a pull request's, so a leg runs every job, as a push does);
 - the expressions strategy.job-index, strategy.job-total and runner.temp, and no ``GITHUB_`` or
   ``RUNNER_`` name in a command: the runner sets none;
@@ -103,6 +104,7 @@ TOP = frozenset(("name", "on", "permissions", "concurrency", "jobs"))
 JOB_KEYS = frozenset(("name", "needs", "if", "runs-on", "timeout-minutes", "strategy", "env", "steps"))
 STEP_KEYS = frozenset(("name", "if", "uses", "with", "env", "run", "timeout-minutes"))
 ALWAYS = "${{ !cancelled() }}"
+PULL_REQUEST = "${{ !cancelled() && github.event_name == 'pull_request' }}"
 AFTER_FAILURE = "failure() || cancelled()"
 KEY = re.compile(r"([A-Za-z_][A-Za-z0-9_-]*):(?: +(.*))?")
 PLAIN = re.compile(r"[^\s\[\]{}&*!|>%@`'\"#,?:-].*")
@@ -304,6 +306,9 @@ def read_step(plan: Plan, lines: Lines, workflow: str, job: str, raw: dict[str, 
 
     if (run is None) == (uses is None) or not isinstance(run or uses, str):
         raise refuse("exactly one of run and uses")
+    if condition == PULL_REQUEST and uses is None:
+        plan.hosted.append(f"{job}: {name} (pull requests only)")
+        return None
     if condition not in (None, ALWAYS) and not (condition == AFTER_FAILURE and uses == UPLOAD):
         raise refuse(f"an if outside the grammar: {condition}")
     if isinstance(uses, str):

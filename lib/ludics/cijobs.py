@@ -23,7 +23,8 @@ UNDECIDED, which skips nothing at all, whatever else the diff holds:
   that run a suite of its line, and the package jobs, whose unit modules may read any of them. A
   Markdown file that a unit module reads is one (#2110);
 - any other Markdown file: none (the ``prompts`` job, never skipped, reads those).
-Of the package jobs, ``python`` runs pyright and nothing else, so a path in one of these lines runs it only
+Of the package jobs, ``python`` runs pyright, and traces the unit modules a pull request changes (suitetrace.py,
+THE CHANGED MODULES), which pyright reads too. So a path in one of these lines runs it only
 when ``owed.INPUTS`` says that pyright reads the path: a file below lib/ that is no Markdown, say, and no script.
 An empty diff is undecided too. A deleted or renamed-away module or suite is on no list, so it is
 undecided. The map is its author's reading of the call paths, and a job skipped on a line that is
