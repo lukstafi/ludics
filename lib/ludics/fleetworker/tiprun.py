@@ -50,7 +50,9 @@ In order, each step yielding rather than waiting:
     out detached at the commit, and checked again (HEAD is the SHA, the tree clean). The command then starts in it under ``execution slot --bg
     <runs> --wait 0``: one GPU token unless ``--cpu``, taken only if one is free at once, never
     queued behind or among the workers' batches, and with no ``--wait-window``. An enclosing
-    slot's or measurement's marker is dropped first: a loop run is never part of another batch.
+    slot's or measurement's marker is dropped first: a loop run is never part of another batch. A stop grace
+    settled around this call is dropped too (``farside.HELPERS``): the slot settles its own here, from the
+    tested commit (graces.py, THE SETTLEMENT).
     The slot is told the run's request id and checkout as a leg tells its own (batchlog.py,
     ``LEG_ENV``), so its records say whose batch it is.
     That ``fleet-worker.sh`` is the box's own, run under the coordinator's fleet configuration

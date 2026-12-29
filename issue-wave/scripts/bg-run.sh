@@ -82,14 +82,20 @@
 #
 # THE GRACES (ludics#827, lib/ludics/fleetworker/graces.py, where the ladder is stated): every layer
 # that stops a run escalates TERM to KILL after a grace strictly longer than the layer's inside it,
-# so a runner's own cleanup is not cut by an outer KILL. The input is FLEET_RUNNER_GRACE, the whole
-# seconds the innermost command needs between its TERM and its exit (default 10); a stop's grace is
-# the outermost rung, that plus 25 (35 s by default). `start` derives it from its own environment,
-# the one the run's layers inherit, and records it as its pid file's third line, and `stop` gives the
+# so a runner's own cleanup is not cut by an outer KILL. The input is the whole seconds the innermost
+# command needs between its TERM and its exit: FLEET_RUNNER_GRACE, else the `stop-grace` line of
+# .github/fleet-leg at HEAD of the checkout this is called in, else 10; a stop's grace is the outermost
+# rung, that plus 25 (35 s by default). `spawn`, or a `start` called by itself, settles the input once
+# (graces.py, THE SETTLEMENT), unless a layer around it has, and hands it to all it starts in
+# FLEET_GRACE_SETTLED. `start` records the grace as its pid file's third line, and `stop` gives the
 # run that recorded grace, whatever its own environment says; BG_RUN_STOP_GRACE (whole seconds) on
 # the stop overrides it, and a run whose pid holds no record gets the one the stop's environment
 # derives. A FLEET_RUNNER_GRACE that is not a whole number is refused, exit 2: by `spawn` and `start`
-# before anything is allocated or run, and by a `stop` that needs it, before anything is signalled.
+# before anything is allocated or run, and by a `stop` that needs it, before anything is signalled. So
+# is, by `spawn` and `start`, a fleet-leg file whose line graces.py refuses or cannot read. graces.py is the only
+# reader of the checkout, so with no settlement handed to it a `spawn` or `start` needs a working scripts/py,
+# outside a checkout too, and refuses, exit 2, with the reason when there is none. On Git Bash, where no slot
+# and no leg runs, it asks nothing: FLEET_RUNNER_GRACE, else 10, is the input there, whatever the project states.
 #
 # The command starts with SIGINT, SIGQUIT, SIGHUP and SIGTERM at their DEFAULT dispositions,
 # whatever `start` inherited (ludics-lite#524): perl resets them and execs the command, since a
@@ -323,6 +329,43 @@ bad_grace() {
   exit 2
 }
 
+# project_grace <what a refusal leaves undone>: sets PG to the figure of the project's stop-grace line, empty
+# with none; exits 2 where graces.py, the one reader of the checkout, refuses the file or cannot read it, and
+# where scripts/py does not run.
+project_grace() {
+  PG=
+  case $(uname -s 2>/dev/null) in MINGW*|MSYS*|CYGWIN*) return 0 ;; esac # the header, on Git Bash
+  py=$(CDPATH= cd -P "$(dirname "$0")/../.." && pwd -P)/scripts/py
+  PG=$("$py" -m ludics.fleetworker.graces </dev/null) && return 0
+  say "refused: cannot settle this project's stop grace: ${PG:-$py failed, its reason above}; $1"
+  exit 2
+}
+# settle_grace <what a refusal leaves undone>: graces.py's `settle` and `handed` in shell (the unit tests hold
+# the two together): sets G, and exports the settled input to all this starts.
+settle_grace() {
+  run_grace || bad_grace "$1"
+  own=; [ -z "${FLEET_RUNNER_GRACE:-}" ] || own=$((G - grace_margin * grace_rung))
+  handed=${FLEET_GRACE_SETTLED:-}
+  if [ -n "$handed" ]; then
+    case ${handed%%:*}/${handed#*:} in
+      given/*[!0-9]*|line/*[!0-9]*|default/*[!0-9]*|*/) handed= ;;
+      given/*|line/*|default/*) ;;
+      *) handed= ;;
+    esac
+    [ -n "$handed" ] || { say "refused: FLEET_GRACE_SETTLED is set by the layer that settles a run's stop grace, never by hand, got $(printf '%q' "$FLEET_GRACE_SETTLED"); $1"; exit 2; }
+    # The variable beside it is that layer's own, unless something in the run exported another.
+    case $handed in default:*) ;; *) [ -z "$own" ] || [ "$own" -ne "$((10#${handed#*:}))" ] || own= ;; esac
+  else
+    project_grace "$1"
+    handed=default:$grace_runner_default; [ -z "$PG" ] || handed=line:$PG
+  fi
+  [ -z "$own" ] || handed=given:$own
+  handed=${handed%%:*}:$((10#${handed#*:}))
+  G=$((${handed#*:} + grace_margin * grace_rung))
+  export FLEET_GRACE_SETTLED="$handed"
+  case $handed in default:*) ;; *) export FLEET_RUNNER_GRACE="${handed#*:}" ;; esac
+}
+
 cmd_new() {
   [ $# -eq 1 ] || usage
   parent=$1
@@ -403,9 +446,9 @@ cmd_start() {
     : > "$BG_RUN_CLAIM_GATE.$$"
     while [ ! -e "$BG_RUN_CLAIM_GATE" ]; do sleep 0.1; done
   fi
-  # THE GRACES: the run's stop grace, derived from this start's environment -- the one its layers
-  # inherit -- and recorded in the claim, so a stop from another environment gives it that grace.
-  run_grace || bad_grace "this start ran nothing"
+  # THE GRACES: the run's stop grace, settled by the spawn that made this start, or here, handed to the
+  # run's layers and recorded in the claim, so a stop from another environment gives it that grace.
+  settle_grace "this start ran nothing"
   # The claim is the pid itself, published by a hard link, which fails when `pid` exists: of two
   # starts that both found the token, exactly one gets it and the other is refused before its
   # command runs. The content is complete before the link makes it visible. The winner then takes
@@ -458,8 +501,8 @@ cmd_spawn() {
   parent=$1; shift
   [ "$1" = -- ] || usage
   shift
-  # The start runs detached, its refusals unseen: an input it would refuse is refused here first.
-  run_grace || bad_grace "nothing was allocated or run"
+  # The start runs detached, its refusals unseen: the input is settled here, and handed to it.
+  settle_grace "nothing was allocated or run"
   dir=$(cmd_new "$parent") || exit 2
   # A session of its own, so the wrapper leads the run's one process group (header). Without perl
   # the start stays in the caller's group, and `stop` refuses it.

@@ -206,7 +206,10 @@ expect "a run's command sees BG_RUN_DIR" 0 'rc=0' -- "$BG" wait "$d" --within 20
   || ko "the command saw /$(cat "$d/log")/, want /$d $(head -n 1 "$d/cpid")/"
 # ludics#2291: a slot's or a leg's own words are kept in `argv`, NUL-ended, and no other command's; one that
 # cannot be written changes nothing.
-unset FLEET_SLOT_HELD FLEET_MEASUREMENT_HELD # this suite's own slot's
+unset FLEET_SLOT_HELD FLEET_MEASUREMENT_HELD FLEET_GRACE_SETTLED # this suite's own slot's
+# Where the controls put their edited copies of bg-run.sh: it runs the scripts/py two directories above its own.
+COPIES="$TMP/copies/issue-wave/scripts"
+mkdir -p "$COPIES" && ln -s "$HERE/../../scripts" "$TMP/copies/scripts" || ko "could not make the copies' directory (setup)"
 mkdir "$TMP/fw"
 # shellcheck disable=SC2016 # the stub's own words
 printf '%s\n' '#!/bin/sh' 'echo "ran $#"' 'exit 5' > "$TMP/fw/fleet-worker.sh"; chmod +x "$TMP/fw/fleet-worker.sh"
@@ -337,12 +340,12 @@ done
   && ok "...also under a mkdir that reports an existing directory made, as uutils's can (#921)" \
   || ko "news under the racy mkdir exited $ra $rb and printed: $(cat "$par.a" "$par.b" | tr '\n' ' ')"
 sed -e 's|if mkdir -- "$d"|if mkdir -p -- "$d"|' -e 's|if ( set -C; : > "$d/.made" ) 2>/dev/null|if : > "$d/.made"|' \
-  "$BG" > "$TMP/unexclusive.sh"
-chmod +x "$TMP/unexclusive.sh"
-if [ "$(grep -c -e 'if mkdir -p -- "$d"' -e 'if : > "$d/.made"' "$TMP/unexclusive.sh")" != 2 ]; then
+  "$BG" > "$COPIES/unexclusive.sh"
+chmod +x "$COPIES/unexclusive.sh"
+if [ "$(grep -c -e 'if mkdir -p -- "$d"' -e 'if : > "$d/.made"' "$COPIES/unexclusive.sh")" != 2 ]; then
   ko "control: the patch did not find both halves of the claim to replace in $BG"
 else
-  twin_news "$TMP/unexclusive.sh" "$TMP/twin-new-control"
+  twin_news "$COPIES/unexclusive.sh" "$TMP/twin-new-control"
   [ "$TWIN_OUT" = "$TMP/twin-new-control/run-1 $TMP/twin-new-control/run-1 " ] \
     && ok "control: with mkdir -p and a plain write of .made, both news print run-1" \
     || ko "control: the copy without the claim printed $TWIN_OUT, so the cases above prove nothing"
@@ -700,12 +703,12 @@ else
   ko "the gated start never reached the gate"
 fi
 
-sed 's|ln -- "$dir/.pid.$$" "$dir/pid"|mv -f -- "$dir/.pid.$$" "$dir/pid"|' "$BG" > "$TMP/unclaimed.sh"
-chmod +x "$TMP/unclaimed.sh"
-if cmp -s "$BG" "$TMP/unclaimed.sh"; then
+sed 's|ln -- "$dir/.pid.$$" "$dir/pid"|mv -f -- "$dir/.pid.$$" "$dir/pid"|' "$BG" > "$COPIES/unclaimed.sh"
+chmod +x "$COPIES/unclaimed.sh"
+if cmp -s "$BG" "$COPIES/unclaimed.sh"; then
   ko "control: the patch found no exclusive link to replace in $BG"
 else
-  twin_starts "$TMP/unclaimed.sh" "$TMP/twin-control"
+  twin_starts "$COPIES/unclaimed.sh" "$TMP/twin-control"
   [ "$TWIN_RAN" -eq 2 ] && ok "control: with an overwriting rename for the claim, both starts run the command" \
     || ko "control: the unclaimed copy ran the command $TWIN_RAN time(s), so the case above proves nothing"
 fi
@@ -887,13 +890,13 @@ fresh sig-start
 bg_start "$d" sh "$TMP/selfsig.sh" INT
 expect "a command under a start launched with & (INT ignored) dies of INT too (rc=130)" 0 'rc=130' -- \
   "$BG" wait "$d" --within 20
-sed "s|^reset_signals='INT QUIT HUP TERM'$|reset_signals=''|" "$BG" > "$TMP/noreset.sh"
-chmod +x "$TMP/noreset.sh"
-if cmp -s "$BG" "$TMP/noreset.sh"; then
+sed "s|^reset_signals='INT QUIT HUP TERM'$|reset_signals=''|" "$BG" > "$COPIES/noreset.sh"
+chmod +x "$COPIES/noreset.sh"
+if cmp -s "$BG" "$COPIES/noreset.sh"; then
   ko "control: the patch found no reset_signals line to empty in $BG"
 else
   for sig in INT QUIT HUP TERM; do
-    d=$(sig_spawn "$TMP/noreset.sh" "$TMP/sig-control-$sig" "$sig")
+    d=$(sig_spawn "$COPIES/noreset.sh" "$TMP/sig-control-$sig" "$sig")
     "$BG" wait "$d" --within 20 > /dev/null 2>&1
     contains "$(cat "$d/log" 2>/dev/null)" "survived $sig" && ok "control: without the reset, the command survives $sig" \
       || ko "control: without the reset the command did not survive $sig ($(cat "$d/rc" 2>/dev/null)), so the case above proves nothing"
@@ -1047,16 +1050,16 @@ else
 fi
 kill -9 "${esc:-99999999}" 2>/dev/null
 # The control: no walk through the parents (only the wrapper's group is seen), the pre-fix reach.
-sed 's/|| !((pg\[q\] in inside) || (pp\[q\] in tree))) continue$/|| !(pg[q] in inside)) continue/' "$BG" > "$TMP/nowalk.sh"
-chmod +x "$TMP/nowalk.sh"
-if cmp -s "$BG" "$TMP/nowalk.sh"; then
+sed 's/|| !((pg\[q\] in inside) || (pp\[q\] in tree))) continue$/|| !(pg[q] in inside)) continue/' "$BG" > "$COPIES/nowalk.sh"
+chmod +x "$COPIES/nowalk.sh"
+if cmp -s "$BG" "$COPIES/nowalk.sh"; then
   ko "control: the patch found no walk through the parents in $BG"
 else
-  escape_spawn "$TMP/nowalk.sh" escape-control
+  escape_spawn "$COPIES/nowalk.sh" escape-control
   if [ -n "$esc" ]; then
-    env BG_RUN_STOP_GRACE=1 "$TMP/nowalk.sh" stop "$d" > /dev/null 2>&1
+    env BG_RUN_STOP_GRACE=1 "$COPIES/nowalk.sh" stop "$d" > /dev/null 2>&1
     sleep 0.5
-    cw=$("$TMP/nowalk.sh" wait "$d" --within 0 2>&1)
+    cw=$("$COPIES/nowalk.sh" wait "$d" --within 0 2>&1)
     if proc_live "$esc" && ! lock_free "$lock" && contains "$cw" STOPPED; then
       ok "control: without the walk, the escapee outlives the stop, holding the lock behind a STOPPED"
     else

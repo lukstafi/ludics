@@ -105,7 +105,7 @@ a CLI worker) has no such cap, only the tool's 600 s maximum. So, in a native wo
   `bg-run.sh stop <dir>` does (ludics-lite#510). `spawn` gives the run a session of its own, and
   `stop` ends that session's process group - the command, its `gh` calls and `sleep`s, and a
   grandchild whose parent has already exited - with SIGTERM, then SIGKILL after the run's grace
-  (35 s by default: `FLEET_RUNNER_GRACE`, the innermost runner's own, plus a margin for each layer
+  (35 s by default: `FLEET_RUNNER_GRACE` or the project's `stop-grace`, plus a margin for each layer
   around it, recorded when the run started; `BG_RUN_STOP_GRACE` on the stop overrides it; THE
   GRACES, ludics#827), and with SIGKILL after the same grace every group the run formed outside
   it (an `execution slot --bg` batch, a test runner's phase in a group of its own), found through

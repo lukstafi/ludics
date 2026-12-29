@@ -101,6 +101,11 @@ expand_tilde() { case "$1" in '~/'*) printf '%s' "$HOME/${1#\~/}" ;; '~') printf
 # own git (ludics#2042). A tmux server keeps those it was started with, so tm_worker clears them again
 # for the worker it starts.
 """ + f'GIT_REPO_VARS="{" ".join(GIT_REPO_VARS)}"\n' + r"""unset $GIT_REPO_VARS
+# So is the stop grace settled for the run this was called in (graces.py, THE SETTLEMENT), with the project's figure
+# in FLEET_RUNNER_GRACE (graces.operators): what starts here is no layer of that run, unless a leg hands it on.
+# tm_worker runs the same words again, in sh, in the worker's session: a server started inside a run keeps its.
+drop_settled='[ "${FLEET_GRACE_SETTLED:-}" != "line:${FLEET_RUNNER_GRACE:-}" ] || unset FLEET_RUNNER_GRACE; unset FLEET_GRACE_SETTLED'
+eval "$drop_settled"
 tmux_exe=""
 tm() {
   local verb=$1 exe=${tmux_exe:-tmux}
@@ -126,10 +131,10 @@ tm_new() {
 # tm_worker <name> <dir>: the worker's own session, running <dir>/run.sh, tried again as tm_new's
 # is, but only once nothing can have started (#716). Each try's command passes a FENCE before it
 # execs run.sh: a directory made for that try alone, which the command removes (`rmdir <fence> &&
-# exec env <without GIT_REPO_VARS> bash run.sh`). rmdir is atomic and a command whose rmdir fails exits, so each fence is
-# passed once, by its try's command or by this function. After a try that met an exiting server,
-# a live session tagged with this record is that try having worked (only launches in the same
-# state directory share the lock). After any failed try
+# exec env <without GIT_REPO_VARS> sh -c <drop_settled, then exec bash run.sh>`). rmdir is atomic and
+# a command whose rmdir fails exits, so each fence is passed once, by its try's command or by this
+# function. After a try that met an exiting server, a live session tagged with this record is that
+# try having worked (only launches in the same state directory share the lock). After any failed try
 # this function removes the fence itself: success proves that try's command never started run.sh
 # and never will (a late one finds no fence), so a retry is safe; failure proves run.sh started and
 # its session is gone, and nothing is retried. Returns 0 with the session up, 2 when the run
@@ -146,7 +151,7 @@ tm_worker() {
   for i in 1 2 3 4 5; do
     f=$(mktemp -d "$2/start.XXXXXX" 2>/dev/null) || { printf '%s\n' "cannot make a start fence under $2" >&2; return 1; }
     # One tmux command group: a duplicate name must never retag the winner.
-    err=$(tm new-session -d -s "$s" "rmdir $(printf '%q' "$f") 2>/dev/null && exec env$(printf ' -u %s' $GIT_REPO_VARS) bash $(printf '%q' "$2/run.sh")" \
+    err=$(tm new-session -d -s "$s" "rmdir $(printf '%q' "$f") 2>/dev/null && exec env$(printf ' -u %s' $GIT_REPO_VARS) sh -c $(printf '%q' "$drop_settled; exec bash \"\$1\"") sh $(printf '%q' "$2/run.sh")" \
       \; set-option -t "=$s:" @iw-owner "$owner" 2>&1 >/dev/null) && return 0
     case "$err" in *"server exited unexpectedly"*) [ "$(session_owner "$1")" != "$owner" ] || return 0 ;; esac
     if ! rmdir "$f" 2>/dev/null; then [ "$(session_owner "$1")" = "$owner" ] && return 0; printf '%s\n' "$err" >&2; return 2; fi

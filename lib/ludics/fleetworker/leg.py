@@ -327,6 +327,10 @@ grammar, a fail-closed allowlist: blank lines, ``#`` comment lines, and
     (no CR): what ``execution assign`` asks before it reserves (mergecheck.py). No leg runs it;
   - ``min-free-gib <GiB>``, at most one, decimal digits only: THE FREE-SPACE FLOOR above;
   - ``run-writes-gib <GiB>``, at most one, 1 to 9 decimal digits: THE FREE-SPACE FLOOR above;
+  - ``stop-grace <s>``, at most one, 1 to 4 decimal digits: the seconds the project's runner needs to end on a
+    SIGTERM, which every layer's grace is built on (graces.py, THE PROJECT'S LINE). It is read
+    where a run is started, and a leg of a commit whose line is another figure is refused. Write it only once every box's ``refresh`` prints ``grammar=8`` or later: an older
+    checkout refuses the file, and with it every leg of the project;
   - ``requires-grammar <N>``, at most one, the first line that is not blank or a comment: THE
     GRAMMAR FLOOR (grammar.py, ludics#936). A file requiring a grammar above the sending
     checkout's version is refused before any other line is read, naming both versions and the
@@ -543,8 +547,9 @@ its files removed -- even with its connection gone, since it ignores SIGPIPE onc
 returned. The leg waits up to LEG's grace (30 s at the default input) for the stop's report, then
 dies of the signal it got; the stop says its own last line when its ssh ends, then or later
 (``sshlog.alone``). A second signal ends the leg at once. Those graces, and the wrappers' inside
-them, are THE GRACES (ludics#827): each strictly longer than the one inside it, from the leg's own
-``FLEET_RUNNER_GRACE``, which ``transport.FORWARDED`` gives the far side's wrappers. The boundary: only a signal the leg receives while it streams reaches the
+them, are THE GRACES (ludics#827): each strictly longer than the one inside it, from the input settled where
+the leg was started, before it reaches the box, which its far side's wrappers are handed. The far side refuses a
+tested commit whose ``stop-grace`` is another figure (graces.py, THE LEG'S CHECK). The boundary: only a signal the leg receives while it streams reaches the
 far side. On the caller's own box the far shell runs in a session of its own, as over ssh, so a
 signal aimed at the leg's group reaches it only through the stop (ludics-lite#816: until then the
 group signal reached the wrapper before the far stop could see its tree, THE ESCAPED). A SIGKILL of
@@ -606,7 +611,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import FrameType, MappingProxyType
 from typing import IO, Any, Literal, NoReturn, assert_never, cast
 
@@ -743,7 +748,7 @@ NOT_HOME = r"""not_home() {
 # pin_asks (the file's pins, the asks with `<backend>` for the value), pin_plan (its slot-plan path,
 # or empty), pin_floor and pin_writes (its disk settings, or empty), pin_report (its run-report path, or empty),
 # pin_owed (its owed-record path, or empty), pin_fail (its fail-lines command, or empty),
-# pin_checks (its merge-checks, a `<need> <command>` line each, or empty),
+# pin_checks (its merge-checks, a `<need> <command>` line each, or empty), pin_grace (its stop-grace, or empty),
 # and pin_any (a pin the argv satisfies) and pin_other (the first one naming another backend
 # than pin_target, as `<how>`).
 # THE GRAMMAR FLOOR (grammar.py, ludics#936): FLEET_LEG_GRAMMAR is this reader's version and
@@ -752,7 +757,9 @@ NOT_HOME = r"""not_home() {
 PIN = f"""FLEET_LEG_GRAMMAR={grammar.VERSION} FLEET_LEG_SINCE='{" ".join(f"{d}={v}" for d, v in sorted(grammar.FLEET_LEG_SINCE.items()))}'
 """ + r"""fleet_leg_read() {
   local co="$1" sha="$2" text
-  [ "$(git -C "$co" cat-file -t "$sha:.github/fleet-leg" 2>/dev/null)" = blob ] || return 2
+  # The commit's own list: an entry whose content git cannot read (a partial clone, offline) is no absent file.
+  text=$(git -C "$co" ls-tree --full-tree "$sha" -- .github/fleet-leg) || { printf '%s' "cannot list .github/fleet-leg at $sha in $co (above)"; return 1; }
+  case "$text" in *" blob "*) ;; *) return 2 ;; esac
   text=$(git -C "$co" cat-file blob "$sha:.github/fleet-leg") || { printf '%s' "cannot read .github/fleet-leg at $sha in $co (above)"; return 1; }
   [ "$(git -C "$co" cat-file blob "$sha:.github/fleet-leg" | tr -d '\000' | wc -c)" -eq "$(git -C "$co" cat-file -s "$sha:.github/fleet-leg")" ] ||
     { printf '%s' ".github/fleet-leg at $sha holds NUL bytes, which the fleet does not read"; return 1; }
@@ -762,7 +769,7 @@ pin_grammar() {
   local text="$1" raw d w extra good n=0 sp cr nl previous need="" first=1 since s
   sp=" $(printf '\t')" cr=$(printf '\r') nl='
 '
-  pin_flags="" pin_envs="" pin_asks="" pin_plan="" pin_report="" pin_owed="" pin_floor="" pin_writes="" pin_fail="" pin_checks=""
+  pin_flags="" pin_envs="" pin_asks="" pin_plan="" pin_report="" pin_owed="" pin_floor="" pin_writes="" pin_fail="" pin_checks="" pin_grace=""
   while IFS= read -r raw || [ -n "$raw" ]; do
     n=$((n + 1))
     d="" w="" extra=""
@@ -800,6 +807,7 @@ pin_grammar() {
         esac ;;
       min-free-gib) case "$w" in ''|*[!0-9]*) ;; *) [ -n "$pin_floor" ] || good=1 ;; esac ;;
       run-writes-gib) case "$w" in ''|*[!0-9]*|??????????*) ;; *) [ -n "$pin_writes" ] || good=1 ;; esac ;;
+      stop-grace) case "$w" in ''|*[!0-9]*|?????*) ;; *) [ -n "$pin_grace" ] || good=1 ;; esac ;;
       # THE FAILING LINES: the rest of the line, as written, is one shell command (no CR, as no
       # other line takes one).
       fail-lines) case "$raw" in *"$cr"*) ;; *) [ -n "$w" ] && [ -z "$pin_fail" ] && good=1 extra="" ;; esac ;;
@@ -809,7 +817,7 @@ pin_grammar() {
         esac ;;
     esac
     if [ -z "$good" ] || [ -n "$extra" ]; then
-      printf '%s' ".github/fleet-leg line $n is not one the fleet reads ($d${w:+ $w}${extra:+ $extra}): pin-flag <option>, pin-env <NAME>, one slot-plan <path in the worktree>, one run-report <path in the worktree>, one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>, one run-writes-gib <GiB> (1-9 digits), one merge-check <need> <shell command> a need, requires-grammar <N> as the first of them (this reader reads grammar $FLEET_LEG_GRAMMAR), a # comment or a blank line"
+      printf '%s' ".github/fleet-leg line $n is not one the fleet reads ($d${w:+ $w}${extra:+ $extra}): pin-flag <option>, pin-env <NAME>, one slot-plan <path in the worktree>, one run-report <path in the worktree>, one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>, one run-writes-gib <GiB> (1-9 digits), one stop-grace <seconds> (1-4 digits), one merge-check <need> <shell command> a need, requires-grammar <N> as the first of them (this reader reads grammar $FLEET_LEG_GRAMMAR), a # comment or a blank line"
       return 1
     fi
     since=1
@@ -826,6 +834,7 @@ pin_grammar() {
       owed-record) pin_owed=$w ;;
       min-free-gib) pin_floor=$w ;;
       run-writes-gib) case "$w" in *[1-9]*) pin_writes=$w ;; *) pin_writes=0 ;; esac ;;
+      stop-grace) pin_grace=$w ;;
       # The line less its leading blanks, the key, the blanks after it and its trailing blanks.
       fail-lines) pin_fail=${raw#"${raw%%[!$sp]*}"}; pin_fail=${pin_fail#fail-lines}; pin_fail=${pin_fail#"${pin_fail%%[!$sp]*}"}
         pin_fail=${pin_fail%"${pin_fail##*[!$sp]}"} ;;
@@ -872,7 +881,7 @@ pin_scan() {
   done
 }
 backend_pin() {
-  local text="$1" gpu="$2" pin_flags pin_envs pin_asks pin_plan pin_report pin_owed pin_floor pin_writes pin_fail pin_checks pin_any="" pin_other="" pin_target="" hint="" e
+  local text="$1" gpu="$2" pin_flags pin_envs pin_asks pin_plan pin_report pin_owed pin_floor pin_writes pin_fail pin_checks pin_grace pin_any="" pin_other="" pin_target="" hint="" e
   shift 2
   pin_grammar "$text" || return 1
   [ "$gpu" = 1 ] && [ -n "$pin_flags$pin_envs" ] || return 0
@@ -902,7 +911,7 @@ backend_pin() {
   return 1
 }
 backend_pin_to() {
-  local text="$1" pin_target="$2" pin_flags pin_envs pin_asks pin_plan pin_report pin_owed pin_floor pin_writes pin_fail pin_checks pin_any="" pin_other=""
+  local text="$1" pin_target="$2" pin_flags pin_envs pin_asks pin_plan pin_report pin_owed pin_floor pin_writes pin_fail pin_checks pin_grace pin_any="" pin_other=""
   shift 2
   pin_grammar "$text" || return 1
   if [ -z "$pin_flags$pin_envs" ]; then
@@ -1561,7 +1570,7 @@ while True:
 # name; the --worktree as the caller gave it), the queue poll, retry eligibility, the wrapper's word count and words
 # (fleet-worker.sh's own verb and flags, ending before its `--`), each run's nested-slot flags'
 # count and words, then the runner's argv.
-LEG = execution.WHOLE_STATUS + NOT_HOME + PIN + SWEEP + WORKTREE_ADD + WORKTREE + FLOOR + BASE + GATE + f"short_bound={SHORT_BOUND}\n" + r"""co=$(expand_tilde "$1") wt=$(expand_tilde "$2") remote="$3" rev="$4" want="$5" pname="$6" request="$7" fetch_timeout="$8" token="$9" fname="${10}" no_config="${11}" min_free="${12}" base="${13}" lock_wait="${14}" rkind="${15}" host="${16}" wgiven="${17}" poll="${18}" can_yield="${19}" nwrap="${20}"
+LEG = execution.WHOLE_STATUS + NOT_HOME + PIN + SWEEP + WORKTREE_ADD + WORKTREE + FLOOR + BASE + GATE + f"short_bound={SHORT_BOUND} grace_default={graces.DEFAULT}\n" + r"""co=$(expand_tilde "$1") wt=$(expand_tilde "$2") remote="$3" rev="$4" want="$5" pname="$6" request="$7" fetch_timeout="$8" token="$9" fname="${10}" no_config="${11}" min_free="${12}" base="${13}" lock_wait="${14}" rkind="${15}" host="${16}" wgiven="${17}" poll="${18}" can_yield="${19}" nwrap="${20}"
 # THE STOP's pid line came first, in the stub (``ack_stub``): this body is sent only once it was read.
 # No trailing `/`: `[ -L "$wt/" ]` follows the link and reads the directory behind it.
 wt=${wt%"${wt##*[!/]}"}; wt=${wt:-/}
@@ -1734,7 +1743,7 @@ esac
 # THE BACKEND PIN (see the header): the project's rule at this commit, before the worktree moves.
 pins=$(fleet_leg_read "$co" "$sha"); prc=$?
 [ "$prc" -ne 1 ] || refuse "$pins; nothing ran"
-pin_plan="" pin_report="" pin_owed="" pin_floor="" pin_writes="" pin_fail=""
+pin_plan="" pin_report="" pin_owed="" pin_floor="" pin_writes="" pin_fail="" pin_grace=""
 if [ "$prc" -eq 0 ]; then
   case " ${nest[*]} " in *" --cpu "*) gpu=0 ;; *) gpu=1 ;; esac
   # --reads-no-config: the caller declares a runner that reads none of the project's configuration, so no
@@ -1744,6 +1753,18 @@ if [ "$prc" -eq 0 ]; then
   pin_grammar "$pins"
   [ "$no_config" != 1 ] || say "--reads-no-config: the runner is declared to read none of the project's configuration, so no backend pin was asked of it (.github/fleet-leg at $sha); its result is no backend's evidence"
 fi
+# THE LEG'S CHECK (graces.py): the input the leg settled, `<source>:<figure>`, against this commit's own line.
+grace=${grace_settled:-$grace_default}
+if [ -n "$pin_grace" ] && [ "${grace%%:*}" != given ]; then
+  if [ "$((10#$pin_grace))" -ne "${grace#*:}" ]; then
+    from="the default, no stop-grace having been found where it was started"
+    [ "${grace%%:*}" = default ] || from="the stop-grace of the checkout it was started in"
+    refuse "$sha states stop-grace $pin_grace (.github/fleet-leg), and this leg's graces were settled on ${grace#*:} s ($from): start the leg, and any bg-run.sh around it, from a checkout at that commit, or give FLEET_RUNNER_GRACE=$((10#$pin_grace)); nothing ran"
+  fi
+  grace=line:${grace#*:}
+fi
+FLEET_FORWARD+=("FLEET_GRACE_SETTLED=$grace")
+[ "${grace%%:*}" = default ] || FLEET_FORWARD+=("FLEET_RUNNER_GRACE=${grace#*:}")
 # With no site override, select the project floor (or default) only after parsing the config.
 if [ -z "$min_free" ]; then
   min_free=${pin_floor:-20}
@@ -2239,7 +2260,7 @@ say "the leg (pid $pid) has ended"
 """
 # THE GRACES (graces.py, ludics#827): the far stop waits FAR_SHELL's grace for the far shell, which
 # outlasts its wrapper's (WRAPPER's, whose nested per-run slot has NESTED's), and the leg waits LEG's
-# for the far stop's report, under bg-run.sh stop's BG_RUN, each from FLEET_RUNNER_GRACE.
+# for the far stop's report, under bg-run.sh stop's BG_RUN, each from the run's one input.
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 ANNOUNCED = 1.0  # seconds a stop reads the far side's output for a pid line it has not yet consumed
 # THE ACKNOWLEDGEMENT (see the header): how long the leg waits for its far shell's pid line before it
@@ -2530,8 +2551,8 @@ def leg_command(cfg: Config, args: list[str], *, hold: bool = False) -> int:
     parsed = parse_args(args)
     words = [] if hold else [cfg.script, "execution", "leg", *args]  # THE RUN'S FACTS: a hold's are not told
     values, slot_flags, runner, no_config = parsed.values, parsed.slot_flags, parsed.runner, parsed.no_config
-    try:
-        graces.runner(cfg.env)  # THE GRACES' input, refused before anything reaches the box
+    try:  # THE GRACES' input, settled or refused before anything reaches the box
+        cfg = replace(cfg, env={**cfg.env, **graces.handed(graces.settle(cfg.env))})
     except ValueError as exc:
         die(f"execution {'hold' if hold else 'leg'}: {exc}")
     for flag in ("--request", "--rev", "--checkout", "--worktree"):
@@ -2745,7 +2766,8 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
     # attempt as well, never the far shell's private status token.
     attempt = secrets.token_hex(8) if kind == "measurement" and record.get("window") is True else ""
     report = f"FLEET_FORWARD+=({shlex.quote(f'FLEET_WINDOW_LEG={request} {attempt}')})\n" if attempt else ""
-    script = prelude(cfg, box) + report + disk_claims(records, host, request) + LEG
+    settled = f"grace_settled={shlex.quote(cfg.env.get(graces.SETTLED, ''))}\n"
+    script = prelude(cfg, box) + report + settled + disk_claims(records, host, request) + LEG
     argv = far_argv(
         cfg, box,
         [checkout, worktree, remote, rev, want, pname, request, fetch_timeout, token, fname, "1" if no_config else "0",

@@ -197,8 +197,8 @@ brief:
   guardian) ends the whole group; a deadline exits 124. A nested batch is exec'd in its enclosing
   group instead (``run_command``), so the enclosing wrapper's group kill reaches its tree. The
   group's TERM-to-KILL grace is ``graces.py``'s (ludics#827): ``WRAPPER``'s, or ``NESTED``'s for a
-  nested ``--deadline`` batch, from ``FLEET_RUNNER_GRACE``, which is refused before anything is taken
-  when it is not a whole number.
+  nested ``--deadline`` batch, from ``FLEET_RUNNER_GRACE`` or the project's ``stop-grace`` line
+  (``settle_graces``), either refused before anything is taken when it cannot be read.
 - THE CO-TENANTS (ludics-lite#566, ``cotenants.py``): a ``hold --request`` records the box's
   GPU-using processes outside its own tree when its command starts and once it has ended, into
   ``<slot dir>/<box>/measurement.<id>.gpu.jsonl``, which the measurement's conclusion cites. A hold
@@ -2334,10 +2334,11 @@ def aged(records: list[dict[str, Any]], seconds: float) -> list[dict[str, Any]]:
             for r in records]
 
 
-def check_graces(verb: str, cfg: Config) -> None:
-    """THE GRACES' input, refused (usage, exit 2) before the slot or hold takes anything."""
+def settle_graces(verb: str) -> None:
+    """THE GRACES' input (graces.py, THE SETTLEMENT), for this process and all it starts; refused (usage,
+    exit 2) before the slot or hold takes anything."""
     try:
-        graces.runner(cfg.env)
+        os.environ.update(graces.handed(graces.settle(os.environ)))
     except ValueError as exc:
         die(f"execution {verb}: {exc}")
 
@@ -2504,7 +2505,7 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
     """``cmd_slot``, but for THE BATCH LOG's line of a refusal: that is ``cmd_slot``'s, in one place for every
     way out from here on, once ``batch`` holds this batch's line."""
     parsed = parse_slot(args)
-    check_graces("slot", cfg)
+    settle_graces("slot")
     command = parsed.command
     box = cfg.local_box
     if not box:
@@ -2806,7 +2807,7 @@ def cmd_hold(cfg: Config, args: list[str]) -> int:
     if no_config and "--worktree" not in place:
         die("execution hold: --reads-no-config goes with --worktree, whose leg asks the backend pin of the command"
             f" ({HOLD_USAGE})")
-    check_graces("hold", cfg)
+    settle_graces("hold")
     if place:
         if "--worktree" not in place:
             die(f"execution hold: --rev and --checkout go with --worktree ({HOLD_USAGE})")

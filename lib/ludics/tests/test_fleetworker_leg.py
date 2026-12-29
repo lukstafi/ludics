@@ -1179,7 +1179,7 @@ class BackendPin(unittest.TestCase):
         self.assertEqual(why, ".github/fleet-leg line 2 is not one the fleet reads (slot-plan q): pin-flag <option>,"
                               " pin-env <NAME>, one slot-plan <path in the worktree>, one run-report <path in the worktree>,"
                               " one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>, one run-writes-gib <GiB> (1-9 digits),"
-                              " one merge-check <need> <shell command> a need,"
+                              " one stop-grace <seconds> (1-4 digits), one merge-check <need> <shell command> a need,"
                               f" requires-grammar <N> as the first of them (this reader reads grammar {grammar.VERSION}), a # comment or a blank line")
 
 
@@ -1245,9 +1245,65 @@ class GrammarFloor(unittest.TestCase):
                               capture_output=True, text=True)
         self.assertEqual((done.returncode, done.stdout), (0, "[tools/o.sh][30]"))
         # A met floor is no licence: a line this reader cannot read still refuses, as without one.
-        rc, why = self.pin("requires-grammar 1\nstop-grace 30\n")
+        rc, why = self.pin("requires-grammar 1\nstart-grace 30\n")
         self.assertEqual(rc, 1)
-        self.assertTrue(why.startswith(".github/fleet-leg line 2 is not one the fleet reads (stop-grace 30)"), why)
+        self.assertTrue(why.startswith(".github/fleet-leg line 2 is not one the fleet reads (start-grace 30)"), why)
+
+    def test_a_file_the_commit_lists_and_git_cannot_read_is_no_absent_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            git = ["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@t"]
+            subprocess.run([*git, "init", "-q"], check=True)
+            os.mkdir(os.path.join(tmp, ".github"))
+            Path(tmp, ".github", "fleet-leg").write_text("requires-grammar 8\nstop-grace 5\n", encoding="utf-8")
+            subprocess.run([*git, "add", "."], check=True)
+            subprocess.run([*git, "commit", "-q", "-m", "c"], check=True)
+            blob = subprocess.run([*git, "rev-parse", "HEAD:.github/fleet-leg"], check=True, capture_output=True, text=True).stdout.strip()
+
+            def read(sha: str) -> tuple[int, str]:
+                done = subprocess.run([self.bash, "-c", leg.PIN + 'fleet_leg_read "$@"', "x", tmp, sha], capture_output=True, text=True)
+                return done.returncode, done.stdout
+
+            self.assertEqual(read("HEAD"), (0, "requires-grammar 8\nstop-grace 5"))
+            os.unlink(os.path.join(tmp, ".git", "objects", blob[:2], blob[2:]))
+            self.assertEqual(read("HEAD"), (1, f"cannot read .github/fleet-leg at HEAD in {tmp} (above)"))
+            subprocess.run([*git, "rm", "-q", "--cached", ".github/fleet-leg"], check=True)
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "c"], check=True)
+            self.assertEqual(read("HEAD"), (2, ""))
+
+    def test_a_stop_grace_is_one_whole_number_of_at_most_four_digits(self) -> None:
+        """graces.py's THE PROJECT'S LINE."""
+        header = "requires-grammar 8\n"
+        for value in ("0", "35", "9999"):
+            done = subprocess.run([self.bash, "-c", leg.PIN + 'pin_grammar "$1" && printf "[%s]" "$pin_grace"', "x",
+                                   f"{header}pin-flag --x\n stop-grace\t{value} \n"], capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stdout), (0, f"[{value}]"))
+        for line in ("stop-grace", "stop-grace x", "stop-grace -1", "stop-grace 1.5", "stop-grace 5s", "stop-grace 5 s", "stop-grace 12345",
+                     "stop-grace 5\r", "stop-grace 5\nstop-grace 5"):
+            with self.subTest(line=line):
+                rc, why = self.pin(header + line)
+                self.assertEqual(rc, 1)
+                self.assertIn("is not one the fleet reads (stop-grace", why)
+        self.assertIn("open it with requires-grammar 8", self.pin("stop-grace 5")[1])
+
+    def test_a_tested_commit_whose_stop_grace_is_not_the_settled_one_refuses(self) -> None:
+        """graces.py's THE LEG'S CHECK, and what the wrappers are handed."""
+        start = leg.LEG.index("# THE LEG'S CHECK")
+        check = leg.LEG[start:leg.LEG.index("# With no site override", start)]
+        ten, sixty = ["FLEET_GRACE_SETTLED=line:10", "FLEET_RUNNER_GRACE=10"], ["FLEET_GRACE_SETTLED=line:60", "FLEET_RUNNER_GRACE=60"]
+        for settled, line, want in (("default:10", "", ["FLEET_GRACE_SETTLED=default:10"]), ("line:60", "", sixty),
+                                    ("line:60", "60", sixty), ("line:60", "0060", sixty), ("default:10", "10", ten),
+                                    ("given:7", "60", ["FLEET_GRACE_SETTLED=given:7", "FLEET_RUNNER_GRACE=7"]),
+                                    ("default:10", "60", None), ("default:10", "08", None), ("line:60", "20", None), ("line:60", "10", None)):
+            with self.subTest(settled=settled, line=line):
+                done = subprocess.run([self.bash, "-c", 'refuse() { printf "%s" "$1"; exit 1; }; FLEET_FORWARD=(); sha=abc grace_settled=$1 pin_grace=$2\n' + check + 'printf "%s\\n" "${FLEET_FORWARD[@]}"', "x", settled, line], capture_output=True, text=True)
+                self.assertEqual(done.stderr, "")
+                if want is not None:
+                    self.assertEqual((done.returncode, done.stdout.splitlines()), (0, want))
+                    continue
+                self.assertEqual(done.returncode, 1)
+                for part in (f"abc states stop-grace {line} ", f"settled on {settled.partition(':')[2]} s", "from a checkout at that commit",
+                             f"or give FLEET_RUNNER_GRACE={int(line)}; nothing ran"):
+                    self.assertIn(part, done.stdout)
 
     def test_a_newer_reader_accepts_its_directive_under_the_floor_and_asks_for_it_without(self) -> None:
         self.assertEqual(self.pin("requires-grammar 2\nmin-free-gib 30\n", reader=self.NEXT), (0, ""))

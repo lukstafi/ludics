@@ -613,7 +613,10 @@
 #     Every layer around it -- a nested slot, a slot or hold, a leg's far stop and its own wait,
 #     bg-run.sh stop -- takes a grace that much longer than the one inside it (THE GRACES,
 #     lib/ludics/fleetworker/graces.py, ludics#827), so the runner's own cleanup finishes before
-#     any outer SIGKILL. The project states its runner's figure; a leg forwards the caller's value.
+#     any outer SIGKILL. Unset or empty, it is the `stop-grace <s>` line of the project's
+#     .github/fleet-leg (graces.py, THE PROJECT'S LINE); set, it wins over that line, on a leg's box too.
+#   FLEET_GRACE_SETTLED: set BY the outermost layer of a run (bg-run.sh, a slot, a hold or a leg), never by
+#     hand: `<given|line|default>:<s>`, the input every layer inside it uses (graces.py, THE SETTLEMENT).
 #   FLEET_SLOT_HELD: set BY `execution slot` in its command's environment, never by hand:
 #     `<box> <slot> <slots> <gpu|cpu>`, the slot the batch holds (THE NESTED SLOT, below).
 #   FLEET_MEASUREMENT_HELD: set BY `execution hold --request <id>` in its command's environment,
