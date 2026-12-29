@@ -2120,26 +2120,62 @@ class CheckBeforeOwnHold(OwnMeasurementCase):
         self.assertEqual(rc, slot.OWN_STATUS)
         self.assertIn("OWN MEASUREMENT m-1", out)
 
-    def test_the_hold_opening_while_the_check_waits_for_a_slot_refuses_it(self) -> None:
-        asks = self.admitted([self.MINE, self.window(None)]).call_args.kwargs
-        for opened, stops in ((None, False), (self.OPENED, True)):
-            with self.subTest(opened=opened), \
-                    mock.patch.object(slot, "read_registry", return_value=[self.MINE, self.window(opened)]):
-                line, stop = asks["owed"](5.0), asks["confirm"]()
-                self.assertEqual((line is not None, stop is not None), (stops, stops))
-                if stops:
-                    self.assertIn("OWN MEASUREMENT m-1", line)
-                    self.assertEqual(stop, (slot.OWN_STATUS, (line,)))
-        with mock.patch.object(slot, "read_registry", return_value=[self.window(self.OPENED)]):
-            stop = asks["confirm"]()
-            assert stop is not None, "the standing record that proved the window its own concluded meanwhile"
-            self.assertEqual(stop[0], slot.OWN_STATUS)
-        with mock.patch.object(slot, "read_registry", return_value=Unread(4, ("unread",), "fixture")):
-            self.assertEqual(asks["confirm"](), (4, ("unread",)), "unread: it does not start")
-        # A batch let past nothing makes no such read.
-        asks = self.admitted([self.MINE]).call_args.kwargs
-        with mock.patch.object(slot, "read_registry", side_effect=AssertionError("read")):
-            self.assertIsNone(asks["confirm"]())
+    def asked(self, first: list[dict[str, Any]], later: Any) -> tuple[str | None, tuple[int, Any] | None]:
+        """What a check admitted on ``first`` is told of the read ``later``: by an ask in the wait for a free
+        slot, and by the read with the slot in hand."""
+        told: list[Any] = []
+        for ask, args in (("owed", (5.0,)), ("confirm", ())):  # each from its own admission: no ask teaches the other
+            asks = self.admitted(first).call_args.kwargs
+            with mock.patch.object(slot, "read_registry", return_value=later):
+                told.append(asks[ask](*args))
+        return told[0], told[1]
+
+    def test_a_hold_that_opened_while_the_check_waited_for_a_slot_refuses_it(self) -> None:
+        """Every order in which the worker's own hold can open and end between two reads."""
+        pending, opened = self.window(None), self.window(self.OPENED)
+        gone = self.window(None, state="concluded")
+        for first, later, why in (
+                ([self.MINE, pending], [self.MINE, opened], "the window it was let past"),
+                ([self.MINE], [self.MINE, opened], "one assigned after it queued"),
+                ([self.MINE, pending], [self.MINE, gone, self.window(self.OPENED, "m-2")], "one that replaced it"),
+                ([self.MINE, pending], [self.MINE | {"state": "concluded"}, opened], "its own, the standing record concluded"),
+                ([self.MINE], [self.MINE, owed("m-1", window=False)], "one whose record does not say")):
+            with self.subTest(why=why):
+                line, stop = self.asked(first, later)
+                assert line is not None and stop is not None
+                self.assertIn("OWN MEASUREMENT m-", line)
+                self.assertEqual(stop, (slot.OWN_STATUS, (line,)))
+        for first, later, why in (
+                ([self.MINE, pending], [self.MINE, pending], "still unopened"),
+                ([self.MINE], [self.MINE, pending], "assigned after it queued, unopened"),
+                ([self.MINE], [self.MINE], "no measurement"),
+                ([self.MINE], [self.MINE, self.window(self.OPENED, "m-0", worker="w2")], "another's: its drain waits, as for any batch")):
+            with self.subTest(why=why):
+                self.assertEqual(self.asked(first, later), (None, None))
+
+    def test_a_check_whose_last_read_fails_does_not_start_and_no_other_batch_makes_it(self) -> None:
+        self.assertEqual(self.asked([self.MINE], Unread(4, ("unread",), "fixture")), (None, (4, ("unread",))))
+        self.assertIsNone(self.admitted([self.MINE], command=["make"]).call_args.kwargs["confirm"])
+
+    def test_a_hold_that_could_not_publish_its_opening_refuses_the_check(self) -> None:
+        """``hold --request`` proceeds past an unread registry and publishes nothing; the record keeps
+        ``hold_opened_at`` null, and the hold's own co-tenants record on this box is what says it ran."""
+        first = later = [self.MINE, self.window(None)]
+        asks = [self.admitted(first).call_args.kwargs for _ in range(2)]
+        with mock.patch.object(slot, "read_registry", return_value=Unread(4, ("unread",), "a transient failure")), \
+                mock.patch.object(slot, "run_command") as run, mock.patch.dict(os.environ), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            slot.cmd_hold(self.cfg, ["--request", "m-1", "--", "true"])
+            self.assertIn("registry unread (a transient failure)", said.getvalue())
+            recorder = run.call_args.kwargs["recorder"]
+            recorder.prepare()
+            recorder.opened(os.getpgrp())
+        with mock.patch.object(slot, "read_registry", return_value=later):
+            line, stop = asks[0]["owed"](5.0), asks[1]["confirm"]()
+        self.assertIn("OWN MEASUREMENT m-1", line)
+        self.assertEqual(stop, (slot.OWN_STATUS, (line,)))
+        rc, _ = self.run_slot(["--own-checkout", "/wt/a", "--", *self.CHECK], mock.Mock(return_value=later))
+        self.assertEqual(rc, slot.OWN_STATUS, "nor is a later check admitted")
 
     def test_the_last_read_is_made_with_the_slot_in_hand_and_gives_it_back(self) -> None:
         path = os.path.join(self.dir, "slot.1")

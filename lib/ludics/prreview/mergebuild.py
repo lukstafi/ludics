@@ -763,7 +763,12 @@ def build_of(command: Sequence[str]) -> str | None:
 def recheck_run(command: Sequence[str]) -> bool:
     """Whether ``command`` is the one ``_run`` gives the slot for ``merge-build --recheck-only``: its exact
     shape and its whole wrapper, and nothing else (slot.py's THE CHECK BEFORE THE HOLD)."""
-    return len(command) == 7 and list(command[:4]) == ["sh", "-c", _WRAPPER, _RECHECK_NAME]
+    return len(command) == 7 and list(command) == _wrapped(_RECHECK_NAME, *command[4:])
+
+
+def _wrapped(name: str, command: str, log: str, status: str) -> list[str]:
+    """``command`` under ``_WRAPPER``, which goes by ``name``."""
+    return ["sh", "-c", _WRAPPER, name, command, log, status]
 
 
 def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
@@ -2525,7 +2530,7 @@ def _run(
     log = os.path.join(scratch, f"{name}.log")
     status = os.path.join(scratch, f"{name}.status")
     wrapper_name = _RECHECK_NAME if subject.dry_logs == _RECHECK_LOGS else _WRAPPER_NAME
-    wrapped = ["sh", "-c", _WRAPPER, wrapper_name, config.command, log, status]
+    wrapped = _wrapped(wrapper_name, config.command, log, status)
     if subject.pr:
         wrapped.append(f"{subject.repo}#{subject.pr}")
     bound = float(config.timeout)

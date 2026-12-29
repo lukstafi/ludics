@@ -2187,7 +2187,8 @@ class RecheckBeforeOwnHold(RealSlot):
 
     def ran(self, *argv: str) -> tuple[int, str]:
         inherited = {k: v for k, v in os.environ.items() if not k.startswith(("FLEET_", "SHIP_PR_"))}
-        env = {**inherited, **self.fleet_env(), "HOME": self.dir, "ISSUE_WAVE_STATE": os.path.join(self.dir, "waves"),
+        env = {**inherited, **self.fleet_env(), "FLEET_COORDINATOR": "fixture", "HOME": self.dir,
+               "ISSUE_WAVE_STATE": os.path.join(self.dir, "waves"),
                "WAKE_LAB_LOCK_DIR": os.path.join(self.dir, "lab"), "WAKE_LAB_HOSTS": os.path.join(self.dir, "no-lab"),
                "SHIP_PR_STATE_DIR": os.path.join(self.dir, "state"), "REPO": ""}
         done = subprocess.run(argv, cwd=self.clone, env=env, capture_output=True, text=True, timeout=120, check=False)

@@ -151,20 +151,22 @@ brief:
   wait without the flag keeps its last flock attempt, as before.
 - THE CHECK BEFORE THE HOLD (#875): one batch is let past THE OWN MEASUREMENT, ``pr-review.sh merge-build
   --recheck-only``, which a worker owes on a rebased head before its measurement can start. The hold
-  drains the box before it measures, so a check that ran before it disturbs nothing. What is read: the
-  command itself, which must be the one ``merge-build`` composes for that check
-  (``mergebuild.recheck_run``; no flag asks for this, so no caller can pass one by habit), and the
-  measurement's record, a window whose ``hold_opened_at`` is null (``unopened``). Such a window is left
-  out of what the check reads of the registry (``before_own_hold``); everything else holds the check as
-  it holds any batch, another worker's measurement included. The orders: a check that is running when
-  the hold starts is waited for by THE DRAIN; one still waiting when the hold opens is refused as THE OWN
-  MEASUREMENT, exit 5, at the next ask or, when a slot came free first, by the read it makes with the
-  slot in hand (``take_slot``'s ``confirm``). That read settles it: the hold opens only once it has every
-  slot, so none opens between the read and the command. Unread, the check does not start, exit 4. The
+  drains the box before it measures, so a check that ran before it disturbs nothing. The slot knows the
+  check by its command, which must be the one ``merge-build`` composes for it (``mergebuild.recheck_run``;
+  no flag asks for this, so no caller can pass one by habit). One decision, ``OwnMeasurements.judge``, is
+  made of every registry read the batch makes: the worker's own window is left out while its hold has not
+  opened, and refuses the batch, exit 5, once it has. Not opened is a record whose ``hold_opened_at`` is
+  null (``unopened``), and no co-tenants record of that id on this box, which every ``hold --request`` writes
+  (THE CO-TENANTS), one that could not publish its opening included (THE REQUEST KIND). Whose windows are
+  its own is kept from the first read that proves it, so a standing record concluded meanwhile changes
+  nothing. The orders: a check that is running when the hold starts is waited for by THE DRAIN; one still
+  waiting when the hold opens is refused at the next ask or, when a slot came free first, by the read
+  every check makes with the slot in hand (``take_slot``'s ``confirm``). That read settles it: a hold opens
+  only once it has every slot, so none opens between the read and the command. Unread, the check does not
+  start, exit 4. Another worker's measurement holds the check as it holds any batch: refused or waited
+  out at the start, and not looked for in the wait for a free slot, since its drain waits for the batch. The
   boundary, fail-closed: a measurement whose record does not say that its hold is unopened (one that is
-  no window, a window opened with no deadline) refuses the check as before. A hold that could not read
-  the registry at its start publishes no opening (THE REQUEST KIND): the check then waits for a slot, all
-  of which that hold has, and never runs beside it.
+  no window, a window opened with no deadline) refuses the check as before.
 - THE TREE LINES (ludics#2028, ``treestate.py``): ``slot --own-checkout <dir>`` also writes the
   commit and the state of that checkout to the batch's log, as its command starts and once it has
   ended, so the log alone shows whether a green ran on a clean tree. They report and never refuse.
@@ -427,6 +429,7 @@ with any of them itself, so the line tells, not the number):
 
 import contextlib
 import fcntl
+import functools
 import math
 import os
 import re
@@ -2396,23 +2399,28 @@ def idle_leg_query(cfg: Config, box: str, parent: str) -> int:
     return 0
 
 
-def own_measurements(records: list[dict[str, Any]], box: str, checkout: str) -> list[dict[str, Any]]:
-    """The measurements outstanding on ``box`` that are owed by the worker whose standing reservation the
-    registry binds to ``checkout`` (THE OWN MEASUREMENT); none where the checkout proves no owner."""
+def checkout_worker(records: list[dict[str, Any]], box: str, checkout: str) -> tuple[str, str] | None:
+    """The wave and worker whose standing reservation the registry binds to ``checkout`` (THE OWN
+    MEASUREMENT); None where the checkout proves no owner."""
     mine = {(field(r, "request", "wave"), field(r, "request", "worker")) for r in records
             if r.get("state") != "concluded" and field(r, "request", "standing") is True
             and field(r, "request", "execution_host") == box  # a checkout is a path on its own host
             and isinstance(r.get("checkout"), str) and same_checkout(r["checkout"], checkout)}
     if len(mine) != 1 or not all(isinstance(part, str) and part for part in next(iter(mine))):
-        return []  # no owner, or two workers at one checkout (as idleleg.legs requires): proves none
+        return None  # no owner, or two workers at one checkout (as idleleg.legs requires): proves none
+    return next(iter(mine))
+
+
+def owned_by(records: list[dict[str, Any]], box: str, worker: tuple[str, str] | None) -> list[dict[str, Any]]:
+    """The measurements outstanding on ``box`` that ``worker`` owes."""
     return [r for r in measurement_records(records, box)
-            if (field(r, "request", "wave"), field(r, "request", "worker")) in mine]
+            if (field(r, "request", "wave"), field(r, "request", "worker")) == worker]
 
 
 def own_measurement(records: list[dict[str, Any]], box: str, checkout: str) -> str | None:
     """THE OWN MEASUREMENT: the refusal line when a measurement outstanding on ``box`` is owed by the
     worker whose standing reservation the registry binds to ``checkout``, else None (the header)."""
-    owned = own_measurements(records, box, checkout)
+    owned = owned_by(records, box, checkout_worker(records, box, checkout))
     return own_refusal(owned[0], box, checkout) if owned else None
 
 
@@ -2425,16 +2433,31 @@ def own_refusal(record: dict[str, Any], box: str, checkout: str) -> str:
             + facts_of([record]))
 
 
-def before_own_hold(records: list[dict[str, Any]], box: str, checkout: str,
-                    command: Sequence[str]) -> list[dict[str, Any]]:
-    """THE CHECK BEFORE THE HOLD: ``records`` as this batch reads them, which for ``merge-build
-    --recheck-only`` leaves out the worker's own windows whose hold has not opened."""
-    pending = [r for r in own_measurements(records, box, checkout) if unopened(r)]
-    if not pending:
-        return records
-    from ludics.prreview.mergebuild import recheck_run  # imported only beside such a window
+class OwnMeasurements:
+    """THE OWN MEASUREMENT and THE CHECK BEFORE THE HOLD as one ``--own-checkout`` batch judges them, the
+    same way at every registry read it makes."""
 
-    return [r for r in records if r not in pending] if recheck_run(command) else records
+    def __init__(self, box: str, directory: str, checkout: str, command: Sequence[str]) -> None:
+        self.box, self.directory, self.checkout = box, directory, checkout
+        self.check = False
+        if len(command) == 7:  # the check's own length: no other batch loads that module
+            from ludics.prreview.mergebuild import recheck_run
+
+            self.check = recheck_run(command)
+        self.worker: tuple[str, str] | None = None  # the check's, from the first read that proves it
+
+    def judge(self, read: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str | None]:
+        """``read`` less the windows this batch is let past, and the refusal of one it is not."""
+        if not self.check:
+            return read, own_measurement(read, self.box, self.checkout)
+        self.worker = self.worker or checkout_worker(read, self.box, self.checkout)
+        past: set[object] = set()
+        for record in owned_by(read, self.box, self.worker):
+            identity = record.get("request_id")
+            if not unopened(record) or os.path.lexists(cotenants.record_path(self.directory, str(identity))):
+                return read, own_refusal(record, self.box, self.checkout)
+            past.add(identity)
+        return ([r for r in read if r.get("request_id") not in past] if past else read), None
 
 
 class Owed(Exception):
@@ -2611,24 +2634,19 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
     # THE BATCH LOG: its wait counts from here, past this batch's own admission read.
     logged = batchlog.BatchLine(directory, box, command, "cpu" if cpu else "gpu", parsed.request, own)
     batch.append(logged)
-    let_past: list[object] = []  # THE CHECK BEFORE THE HOLD: the ids of the worker's own windows the reads left out
-
-    def seen(read: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        kept = before_own_hold(read, box, own, command) if own else read
-        let_past.extend(r.get("request_id") for r in read if r not in kept)
-        return kept
-
-    records = seen(records)
-    if let_past:
-        errline(f"{SLOT_PREFIX} {box}: your own measurement's hold has not opened, so this merged-tree check may run"
-                " before it; the hold waits for it")
-        measuring = outstanding_measurements(records, box, window_only=False)
-        window = outstanding_measurements(records, box, window_only=True)
-    if own and (line := own_measurement(records, box, own)) is not None:
+    mine = OwnMeasurements(box, directory, own, command) if own else None
+    kept, line = (records, None) if mine is None else mine.judge(records)
+    if line is not None:
         # THE OWN MEASUREMENT, at admission: refused at once, the window wait or not.
         release_waiter(cfg, waiter)
         cli.say(line)
         return OWN_STATUS
+    if kept is not records:
+        records = kept
+        errline(f"{SLOT_PREFIX} {box}: your own measurement's hold has not opened, so this merged-tree check may run"
+                " before it; the hold waits for it")
+        measuring = outstanding_measurements(records, box, window_only=False)
+        window = outstanding_measurements(records, box, window_only=True)
     # --wait-window waits here, and never inside a measurement's hold (a batch carrying its
     # marker that the judgement above did not admit): there it would wait for its own measurement.
     waiting: WaitingRecord | None = None
@@ -2638,9 +2656,10 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
         def owed_or_holding(read: list[dict[str, Any]]) -> list[dict[str, Any]]:
             # THE OWN MEASUREMENT, on every read of the wait: a window of the worker's own that opens
             # meanwhile (or replaces another's) ends the wait.
-            read = seen(read)
-            if own and (owed := own_measurement(read, box, own)) is not None:
-                raise Owed(owed)
+            if mine is not None:
+                read, owed = mine.judge(read)
+                if owed is not None:
+                    raise Owed(owed)
             return measurement_records(read, box)
 
         try:
@@ -2655,7 +2674,7 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
             waiting.done()
             release_waiter(cfg, waiter)
             return waited
-        records = seen(waited)
+        records = waited if mine is None else mine.judge(waited)[0]
         measuring = outstanding_measurements(records, box, window_only=False)
         window = outstanding_measurements(records, box, window_only=True)
     elif measuring and parsed.window_wait is not None:
@@ -2693,23 +2712,21 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
         os.makedirs(directory, exist_ok=True)
     except OSError:
         die(f"execution slot: cannot create the slot directory {directory}")
-    def owed_now(budget: float) -> str | None:
+    def owed_now(mine: OwnMeasurements, budget: float) -> str | None:
         # THE OWN MEASUREMENT while queued for a free slot: a window of the worker's own whose hold
         # drains the box would keep this batch waiting for itself. The read gets what is left of the
         # wait (the timed read); an unread registry, a late one included, says nothing.
         read = read_registry(cfg, box, timeout=budget, owned=True)
-        return None if isinstance(read, Unread) else own_measurement(seen(read), box, own)
+        return None if isinstance(read, Unread) else mine.judge(read)[1]
 
-    def hold_opened() -> tuple[int, Sequence[str]] | None:
-        # THE CHECK BEFORE THE HOLD, with the slot in hand: only for a batch let past a window, and of that
-        # window by its id, since the standing record that proved whose it is may have concluded meanwhile.
-        if not let_past:
-            return None
+    def hold_opened(mine: OwnMeasurements) -> tuple[int, Sequence[str]] | None:
+        # THE CHECK BEFORE THE HOLD, with the slot in hand. Every check asks, whatever its earlier reads
+        # found: a window may have been assigned, held and released since the last of them.
         read = read_registry(cfg, box, timeout=WINDOW_OPEN_CHECK, owned=True)
         if isinstance(read, Unread):
             return read.rc, read.lines
-        opened = [r for r in measurement_records(read, box) if r.get("request_id") in let_past and not unopened(r)]
-        return (OWN_STATUS, (own_refusal(opened[0], box, own),)) if opened else None
+        line = mine.judge(read)[1]
+        return None if line is None else (OWN_STATUS, (line,))
 
     def measuring_now() -> str:
         # THE HOLDER'S FACTS at the slot wait's timeout (take_slot's ``measuring``). One bounded
@@ -2724,12 +2741,12 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
     # The marker as it stands now: a stale one inherited from a finished hold was cleared above.
     inside = bool(os.environ.get("FLEET_MEASUREMENT_HELD"))
     take_slot(box, directory, cap, tokens, cpu, parsed.wait, inhibitor_path(cfg), command, parsed.deadline, waiting,
-              lambda: release_waiter(cfg, waiter), reservation, owed=owed_now if own else None,
+              lambda: release_waiter(cfg, waiter), reservation, owed=None if mine is None else functools.partial(owed_now, mine),
               measuring=None if inside else measuring_now, leg_read=leg_read,
               own_checkout=os.path.realpath(own) if own else "",
               lane=lane_slot(cap, tokens, reservation, cpu_on_tokens), short=parsed.short, cpu_on_tokens=cpu_on_tokens,
               logged=logged, words=[cfg.script, "execution", "slot", *args],
-              confirm=hold_opened if own else None)
+              confirm=functools.partial(hold_opened, mine) if mine is not None and mine.check else None)
 
 
 def outstanding_at_timeout(records: list[dict[str, Any]], box: str) -> str:
