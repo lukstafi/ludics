@@ -178,7 +178,7 @@ brief:
   group instead (``run_command``), so the enclosing wrapper's group kill reaches its tree. The
   group's TERM-to-KILL grace is ``graces.py``'s (ludics#827): ``WRAPPER``'s, or ``NESTED``'s for a
   nested ``--deadline`` batch, from ``FLEET_RUNNER_GRACE`` or the project's ``stop-grace`` line
-  (``settle_grace``), either refused before anything is taken when it cannot be read.
+  (``settle_graces``), either refused before anything is taken when it cannot be read.
 - THE CO-TENANTS (ludics-lite#566, ``cotenants.py``): a ``hold --request`` records the box's
   GPU-using processes outside its own tree when its command starts and once it has ended, into
   ``<slot dir>/<box>/measurement.<id>.gpu.jsonl``, which the measurement's conclusion cites. A hold
@@ -2304,32 +2304,13 @@ def aged(records: list[dict[str, Any]], seconds: float) -> list[dict[str, Any]]:
             for r in records]
 
 
-def check_graces(verb: str, cfg: Config) -> None:
-    """THE GRACES' input, refused (usage, exit 2) before the slot or hold takes anything."""
+def settle_graces(verb: str) -> None:
+    """THE GRACES' input (graces.py, THE SETTLEMENT), for this process and all it starts; refused (usage,
+    exit 2) before the slot or hold takes anything."""
     try:
-        graces.runner(cfg.env)
+        os.environ.update(graces.handed(graces.settle(os.environ)))
     except ValueError as exc:
         die(f"execution {verb}: {exc}")
-
-
-def settle_grace(verb: str) -> bool:
-    """THE GRACES' input (graces.py, WHERE EACH LAYER READS IT), put in the environment this process and its command
-    read, unless it is the default or there already: what a layer around this one settled, else THE PROJECT'S
-    LINE, refused as ``check_graces``' is. False, with nothing read, inside a slot or a hold: a caller that
-    finds that marker stale asks again."""
-    if os.environ.pop(graces.SETTLED, ""):
-        return True
-    figure = graces.recorded(runfacts.own_run_dir(os.environ))
-    if figure is None:
-        if os.environ.get("FLEET_SLOT_HELD") or os.environ.get("FLEET_MEASUREMENT_HELD"):
-            return False
-        try:
-            figure = int(graces.project(os.environ) or graces.DEFAULT_RUNNER)
-        except ValueError as exc:
-            die(f"execution {verb}: {exc}")
-    if not os.environ.get(graces.ENV) and figure != graces.DEFAULT_RUNNER:
-        os.environ[graces.ENV] = str(figure)
-    return True
 
 
 @dataclass(frozen=True)
@@ -2454,7 +2435,7 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
     """``cmd_slot``, but for THE BATCH LOG's line of a refusal: that is ``cmd_slot``'s, in one place for every
     way out from here on, once ``batch`` holds this batch's line."""
     parsed = parse_slot(args)
-    check_graces("slot", cfg)
+    settle_graces("slot")
     command = parsed.command
     box = cfg.local_box
     if not box:
@@ -2538,7 +2519,6 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
     if parsed.request and (unbound := bind_run(cfg, box, parsed.request)) is not None:
         cli.say(unbound)
         return 1
-    settled = settle_grace("slot")
     marker_slot = os.environ.get("FLEET_SLOT_HELD", "")
     if marker_slot:
         verdict = judge_nested(box, directory, cap, tokens, cpu, marker_slot, command)
@@ -2553,8 +2533,6 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
                 del os.environ["FLEET_SLOT_HELD"]
             case _:
                 assert_never(verdict)
-    if not settled:
-        settled = settle_grace("slot")
     registry_source()  # `execution: missing helper` before the registry is asked anything
     # THE WAITERS (ludics-lite#719): a batch that may wait out a window registers as a waiter in the
     # read that may find one, so no window can conclude and the next open between that read and its
@@ -2579,8 +2557,6 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
                             expired=short_expired(box, parsed.deadline) if parsed.short else "")
             case Take():
                 del os.environ["FLEET_MEASUREMENT_HELD"]
-                if not settled:
-                    settle_grace("slot")
             case Refused(line=line):
                 cli.say(line)
                 return 1
@@ -2741,7 +2717,7 @@ def cmd_hold(cfg: Config, args: list[str]) -> int:
     if no_config and "--worktree" not in place:
         die("execution hold: --reads-no-config goes with --worktree, whose leg asks the backend pin of the command"
             f" ({HOLD_USAGE})")
-    check_graces("hold", cfg)
+    settle_graces("hold")
     if place:
         if "--worktree" not in place:
             die(f"execution hold: --rev and --checkout go with --worktree ({HOLD_USAGE})")
@@ -2757,7 +2733,6 @@ def cmd_hold(cfg: Config, args: list[str]) -> int:
 
         return leg.hold_in_worktree(cfg, request, place["--rev"], place.get("--checkout", ""), place["--worktree"],
                                     deadline, command, no_config=no_config)
-    settle_grace("hold")
     box = cfg.local_box or short_hostname()
     hold_lock, marker, cap = "", "", 0
     opened: Callable[[], None] | None = None

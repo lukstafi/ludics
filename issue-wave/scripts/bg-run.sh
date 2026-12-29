@@ -84,18 +84,15 @@
 # that stops a run escalates TERM to KILL after a grace strictly longer than the layer's inside it,
 # so a runner's own cleanup is not cut by an outer KILL. The input is the whole seconds the innermost
 # command needs between its TERM and its exit: FLEET_RUNNER_GRACE, else the `stop-grace` line of
-# .github/fleet-leg at HEAD of the checkout `start` runs in (graces.py, THE PROJECT'S LINE), else 10;
-# a stop's grace is the outermost rung, that plus 25 (35 s by default). `start`, or the `spawn` that
-# makes it, derives it once and records it as its pid file's third line, where a slot or a hold that is
-# the command reads it, and `stop` gives the
+# .github/fleet-leg at HEAD of the checkout this is called in, else 10; a stop's grace is the outermost
+# rung, that plus 25 (35 s by default). `spawn`, or a `start` called by itself, settles the input once
+# (graces.py, THE SETTLEMENT), unless a layer around it has, and hands it to all it starts in
+# FLEET_GRACE_SETTLED. `start` records the grace as its pid file's third line, and `stop` gives the
 # run that recorded grace, whatever its own environment says; BG_RUN_STOP_GRACE (whole seconds) on
 # the stop overrides it, and a run whose pid holds no record gets the one the stop's environment
-# derives. An `execution leg` takes the line from the commit it tests, on its box, and writes the
-# grace that gives, where it is another, as `grace` in <dir>; `stop` takes that before the record. A
-# FLEET_RUNNER_GRACE that is not a whole number, and a file that has such a line or cannot be read, and
-# that the fleet refuses, is refused, exit 2: by `spawn`
-# and `start` before anything is allocated or run, and the variable by a `stop` that needs it, before
-# anything is signalled.
+# derives. A FLEET_RUNNER_GRACE that is not a whole number is refused, exit 2: by `spawn` and `start`
+# before anything is allocated or run, and by a `stop` that needs it, before anything is signalled. So
+# is, by `spawn` and `start`, a fleet-leg file whose line graces.py refuses or cannot read.
 #
 # The command starts with SIGINT, SIGQUIT, SIGHUP and SIGTERM at their DEFAULT dispositions,
 # whatever `start` inherited (ludics-lite#524): perl resets them and execs the command, since a
@@ -152,7 +149,7 @@
 # the directory it runs in. A child of the command inherits it too, so a command that writes there
 # first checks that `cpid` names its own pid (the exec chain keeps it): `fleet-worker.sh execution
 # leg --request <id>`, and `execution slot --request <id>`, write `request` (below) that way, either
-# one `batch` (runfacts.py), a leg `grace` (THE GRACES), and nothing else here reads BG_RUN_DIR.
+# one `batch` (runfacts.py), and nothing else here reads BG_RUN_DIR.
 #
 # `wait` polls every 5 s (BG_RUN_POLL, whole seconds) and returns the first settled verdict, or
 # the current one once --within seconds are spent (default: under the cap, THE SUBAGENT CAP). It
@@ -313,14 +310,14 @@ print STDERR "bg-run: cannot run $ARGV[0]: $!\n"; exit($!{ENOENT} ? 127 : 126);'
 
 # THE GRACES (lib/ludics/fleetworker/graces.py, ludics#827): stop's TERM-to-KILL is the outermost
 # rung, BG_RUN, spelled here from graces.py's constants (tests/test_fleetworker_graces.py runs this
-# file and pins the two equal): the innermost command's grace (default 10) plus the margin for each
-# layer up to this one.
+# file and pins the two equal): FLEET_RUNNER_GRACE, the innermost command's grace (default 10),
+# plus the margin for each layer up to this one.
 grace_runner_default=10 grace_margin=5 grace_rung=5
-# run_grace [<the project's figure>]: sets G to that grace, from FLEET_RUNNER_GRACE in this environment,
-# else the figure; 1 (G unset) when it is not a whole number of seconds.
+# run_grace: sets G to that grace, from FLEET_RUNNER_GRACE in this environment; 1 (G unset) when it
+# is not a whole number of seconds.
 run_grace() {
   G=
-  r=${FLEET_RUNNER_GRACE:-${1:-$grace_runner_default}}
+  r=${FLEET_RUNNER_GRACE:-$grace_runner_default}
   case $r in ''|*[!0-9]*) return 1 ;; esac
   G=$((10#$r + grace_margin * grace_rung))
 }
@@ -328,26 +325,54 @@ bad_grace() {
   say "refused: FLEET_RUNNER_GRACE must be a whole number of seconds (the innermost command's stop grace), got $(printf '%q' "$FLEET_RUNNER_GRACE"); $1"
   exit 2
 }
-# may_have_grace: whether graces.py must judge the project's file: HEAD lists it, and it has the word, or git
-# cannot read it or the list. So no other run needs a Python.
-may_have_grace() (
-  # The variables farside.py's GIT_REPO_VARS names, which graces.py clears too: they outrank the directory.
-  unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
-    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
-  exec 2>/dev/null </dev/null
-  git rev-parse --verify -q HEAD > /dev/null || exit 1
-  listed=$(git ls-tree --full-tree HEAD -- .github/fleet-leg) || exit 0
-  [ -n "$listed" ] || exit 1
-  { git cat-file blob HEAD:.github/fleet-leg || printf 'stop-grace\n'; } | LC_ALL=C grep -a stop-grace > /dev/null
-)
+
 # project_grace <what a refusal leaves undone>: sets PG to the figure of the project's stop-grace line, empty
-# with none; exits 2 where graces.py refuses the file, also where FLEET_RUNNER_GRACE wins over it.
+# with none; exits 2 where graces.py refuses the file or cannot read it. Python is asked only where HEAD
+# lists the file, or git could not say in a directory with a .git above it.
 project_grace() {
   PG=
   case $(uname -s 2>/dev/null) in MINGW*|MSYS*|CYGWIN*) return 0 ;; esac # no slot or leg runs there
-  may_have_grace || return 0
+  if (
+    # The variables farside.py's GIT_REPO_VARS names, which graces.py clears too: they outrank the directory.
+    unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+      GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
+    exec 2>/dev/null </dev/null
+    if listed=$(git ls-tree --full-tree HEAD -- .github/fleet-leg); then [ -z "$listed" ]; exit; fi
+    d=$(pwd -P) || exit 1
+    while [ ! -e "$d/.git" ] && [ ! -L "$d/.git" ]; do
+      [ -x "${d:-/}" ] || exit 1
+      [ -n "$d" ] && [ "$d" != / ] || exit 0
+      d=${d%/*}
+    done
+    exit 1
+  ); then return 0; fi
   PG=$("$(CDPATH= cd -P "$(dirname "$0")/../.." && pwd -P)/scripts/py" -m ludics.fleetworker.graces </dev/null) \
-    || { say "refused: cannot read this project's stop grace: ${PG:-scripts/py failed}; $1"; exit 2; }
+    || { say "refused: cannot settle this project's stop grace: ${PG:-scripts/py failed}; $1"; exit 2; }
+}
+# settle_grace <what a refusal leaves undone>: graces.py's `settle` and `handed` in shell (the unit tests hold
+# the two together): sets G, and exports the settled input to all this starts.
+settle_grace() {
+  run_grace || bad_grace "$1"
+  own=; [ -z "${FLEET_RUNNER_GRACE:-}" ] || own=$((G - grace_margin * grace_rung))
+  handed=${FLEET_GRACE_SETTLED:-}
+  if [ -n "$handed" ]; then
+    case ${handed%%:*}/${handed#*:} in
+      given/*[!0-9]*|line/*[!0-9]*|default/*[!0-9]*|*/) handed= ;;
+      given/*|line/*|default/*) ;;
+      *) handed= ;;
+    esac
+    [ -n "$handed" ] || { say "refused: FLEET_GRACE_SETTLED is set by the layer that settles a run's stop grace, never by hand, got $(printf '%q' "$FLEET_GRACE_SETTLED"); $1"; exit 2; }
+    # The variable beside it is that layer's own, unless something in the run exported another.
+    case $handed in default:*) ;; *) [ -z "$own" ] || [ "$own" -ne "$((10#${handed#*:}))" ] || own= ;; esac
+  else
+    project_grace "$1"
+    handed=default:$grace_runner_default; [ -z "$PG" ] || handed=line:$PG
+  fi
+  [ -z "$own" ] || handed=given:$own
+  handed=${handed%%:*}:$((10#${handed#*:}))
+  G=$((${handed#*:} + grace_margin * grace_rung))
+  export FLEET_GRACE_SETTLED="$handed"
+  case $handed in default:*) ;; *) export FLEET_RUNNER_GRACE="${handed#*:}" ;; esac
 }
 
 cmd_new() {
@@ -430,15 +455,9 @@ cmd_start() {
     : > "$BG_RUN_CLAIM_GATE.$$"
     while [ ! -e "$BG_RUN_CLAIM_GATE" ]; do sleep 0.1; done
   fi
-  # THE GRACES: the run's stop grace, derived from this start's environment and checkout -- those its
-  # layers start in -- and recorded in the claim, so a stop from another one gives it that grace. The
-  # spawn that made this start has derived it: HEAD may have moved since.
-  G=${BG_RUN_SPAWN_GRACE:-}
-  unset BG_RUN_SPAWN_GRACE
-  if [ -z "$G" ]; then
-    project_grace "this start ran nothing"
-    run_grace "$PG" || bad_grace "this start ran nothing"
-  fi
+  # THE GRACES: the run's stop grace, settled by the spawn that made this start, or here, handed to the
+  # run's layers and recorded in the claim, so a stop from another environment gives it that grace.
+  settle_grace "this start ran nothing"
   # The claim is the pid itself, published by a hard link, which fails when `pid` exists: of two
   # starts that both found the token, exactly one gets it and the other is refused before its
   # command runs. The content is complete before the link makes it visible. The winner then takes
@@ -492,17 +511,16 @@ cmd_spawn() {
   [ "$1" = -- ] || usage
   shift
   # The start runs detached, its refusals unseen: the input is settled here, and handed to it.
-  project_grace "nothing was allocated or run"
-  run_grace "$PG" || bad_grace "nothing was allocated or run"
+  settle_grace "nothing was allocated or run"
   dir=$(cmd_new "$parent") || exit 2
   # A session of its own, so the wrapper leads the run's one process group (header). Without perl
   # the start stays in the caller's group, and `stop` refuses it.
   if command -v perl > /dev/null 2>&1; then
     # shellcheck disable=SC2016 # perl's own variables
-    ( trap '' HUP; export BG_RUN_SPAWN_GRACE="$G"; exec perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV; exit 127' \
+    ( trap '' HUP; exec perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV; exit 127' \
         -- "${BASH:-bash}" "$0" start "$dir" -- "$@" ) < /dev/null > /dev/null 2>&1 &
   else
-    ( trap '' HUP; export BG_RUN_SPAWN_GRACE="$G"; exec "${BASH:-bash}" "$0" start "$dir" -- "$@" ) < /dev/null > /dev/null 2>&1 &
+    ( trap '' HUP; exec "${BASH:-bash}" "$0" start "$dir" -- "$@" ) < /dev/null > /dev/null 2>&1 &
   fi
   tries=0
   while [ ! -s "$dir/pid" ] && [ "$tries" -lt 50 ]; do sleep 0.2; tries=$((tries + 1)); done
@@ -869,9 +887,8 @@ cmd_stop() {
     say "refused: the run in $(printf '%q' "$dir") has no process group of its own (it was started by start, not spawn), so a group kill would reach whoever started it; nothing was signalled -- stop it through the task that runs it"
     exit 2
   fi
-  # THE GRACES: BG_RUN_STOP_GRACE when given; else the grace a leg wrote (read below, as the grace runs);
-  # else the one the run's start recorded (the third line of its pid); else, for a run whose start
-  # recorded none, the one this environment derives.
+  # THE GRACES: BG_RUN_STOP_GRACE when given; else the grace the run's start recorded (the third
+  # line of its pid); else, for a run whose start recorded none, the one this environment derives.
   if [ -z "$grace" ]; then
     rec=
     { IFS= read -r _; IFS= read -r _; IFS= read -r rec; } < "$dir/pid"
@@ -921,11 +938,6 @@ cmd_stop() {
     tree_scan "$dir"
     [ -z "$TREE_NEW" ] || record_tree "$dir" || say "cannot record process groups $TREE_NEW in the stopped marker; a wait may read STOPPED while they run"
     [ -n "$TREE_LIVE" ] || break
-    # A leg may have written its grace after the reads above, before the TERM reached it.
-    if [ -z "${BG_RUN_STOP_GRACE:-}" ] && [ -f "$dir/grace" ]; then
-      IFS= read -r rec < "$dir/grace"
-      case $rec in ''|*[!0-9]*) ;; *) grace=$((10#$rec)) ;; esac
-    fi
     if [ $((SECONDS - t0)) -ge "$grace" ]; then
       how="TERM, then KILL after $grace s"
       # KILL to every group of the tree left, and to any the dying tree still forms; a killed

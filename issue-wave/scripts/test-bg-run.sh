@@ -206,7 +206,7 @@ expect "a run's command sees BG_RUN_DIR" 0 'rc=0' -- "$BG" wait "$d" --within 20
   || ko "the command saw /$(cat "$d/log")/, want /$d $(head -n 1 "$d/cpid")/"
 # ludics#2291: a slot's or a leg's own words are kept in `argv`, NUL-ended, and no other command's; one that
 # cannot be written changes nothing.
-unset FLEET_SLOT_HELD FLEET_MEASUREMENT_HELD # this suite's own slot's
+unset FLEET_SLOT_HELD FLEET_MEASUREMENT_HELD FLEET_GRACE_SETTLED # this suite's own slot's
 mkdir "$TMP/fw"
 # shellcheck disable=SC2016 # the stub's own words
 printf '%s\n' '#!/bin/sh' 'echo "ran $#"' 'exit 5' > "$TMP/fw/fleet-worker.sh"; chmod +x "$TMP/fw/fleet-worker.sh"

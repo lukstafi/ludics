@@ -25,6 +25,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 from ludics import cli
+from ludics.fleetworker import graces
 from ludics.fleetworker.config import REGISTRY_PIN, Config, anchor_name, in_roster, registry_pin
 from ludics.fleetworker.farside import FLEET_PYTHON, HELPERS
 from ludics.fleetworker.sshlog import SshLog
@@ -155,10 +156,10 @@ def emit_var(name: str, value: str) -> str:
 # to give it the start is REFUSED on the far side, never run against the box's own state. The pin
 # goes with the knobs, and any fleet-worker.sh under the started one checks it.
 #
-# FLEET_RUNNER_GRACE (THE GRACES, graces.py, ludics#827) travels as the coordinator's raw value, empty
-# when unset (the far side's default then, which is the coordinator's too): a leg's far wrappers must
-# take their graces from the input the leg sized its far stop's bound and its own wait by, not from
-# the box's.
+# FLEET_RUNNER_GRACE (THE GRACES, graces.py, ludics#827) travels as the operator's value, empty
+# with none. A figure settled from a project's file does not (graces.operators): a leg, whose far wrappers must
+# take their graces from the input it sized its far stop's bound and its own wait by, hands that on itself, and a
+# loop run's slot settles its own on the box.
 FORWARDED = (
     "FLEET_BOXES",
     "FLEET_HOSTNAME_MAP",
@@ -217,7 +218,7 @@ def forwarded(cfg: Config, box: str) -> list[tuple[str, str]]:
         "FLEET_BOX_GPU_TOKENS": cfg.gpu_tokens,
         "FLEET_BOX_CPU_ON_TOKENS": cfg.cpu_on_tokens,
         "FLEET_SKILLS_REPO": cfg.skills_repo,
-        "FLEET_RUNNER_GRACE": cfg.env.get("FLEET_RUNNER_GRACE", ""),
+        "FLEET_RUNNER_GRACE": graces.operators(cfg.env),
     }
     pin = registry_pin(anchor if anchor != "local" else anchor_name(cfg), cfg.anchor_state)
     return [(name, values[name]) for name in FORWARDED] + [(REGISTRY_PIN, pin)]

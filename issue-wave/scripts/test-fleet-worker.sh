@@ -5620,6 +5620,19 @@ git -C "$tsrc" checkout -q -b pins && mkdir -p "$tsrc/.github" && printf '# fixt
   git -C "$tsrc" add .github/fleet-leg && git -C "$tsrc" commit -q -m pins && git -C "$tsrc" push -q origin pins &&
   git -C "$tsrc" checkout -q main || ko "could not stage the pins commit (setup)"
 pinned=$(git -C "$tsrc" rev-parse pins)
+# THE SETTLEMENT (graces.py, ludics#935): the loop run's slot settles the stop grace on the box, from the tested
+# commit, whatever the run around this call has settled.
+git -C "$tsrc" checkout -q -b grace pins && printf 'requires-grammar 8\npin-env OCANNL_BACKEND\nstop-grace 20\n' > "$tsrc/.github/fleet-leg" &&
+  git -C "$tsrc" commit -q -am grace && git -C "$tsrc" push -q origin grace && graced=$(git -C "$tsrc" rev-parse HEAD) &&
+  git -C "$tsrc" checkout -q main || ko "could not stage the stop-grace commit (setup)"
+# shellcheck disable=SC2016 # the run's own sh expands these
+expect "a loop run started under another project's stop grace" 0 "^TIP-RUN STARTED tip-grace testbox $graced /" -- \
+  env FLEET_RUNNER_GRACE=60 FLEET_GRACE_SETTLED=line:60 "${FWT[@]}" execution tip-run "$(tipreq tip-grace "$graced")" --checkout "$tco" --cpu -- \
+  env OCANNL_BACKEND=cuda sh -c 'echo "grace: $FLEET_RUNNER_GRACE $FLEET_GRACE_SETTLED"; echo "exit: 0"'
+tdir=$(sed -n "s/^TIP-RUN STARTED tip-grace testbox $graced //p" <<<"$out")
+expect "...concludes" 0 "^TIP-RUN CONCLUDED tip-grace pass testbox $graced " -- "${FWT[@]}" execution tip-run --wait tip-grace --within 60
+grep -Fxq "grace: 20 line:20" "$tdir/log" && [ "$(sed -n 3p "$tdir/pid")" = 45 ] && ok "...on the tested commit's own" ||
+  ko "the loop run's grace: $(sed -n 3p "$tdir/pid") $(cat "$tdir/log")"
 loopreq() { tipreq "$1" "$2" "{\"purpose\":\"GPU integration loop, $3: fixture\"}"; } # <id> <sha> <backend>
 expect "a GPU-loop run whose command pins no backend is refused" 1 "^TIP-RUN NOT STARTED w-gpu-testbox-1: this run is the cuda backend's, but its command pins no backend, and .github/fleet-leg asks for one of: env OCANNL_BACKEND=<backend>, --expect-backend <backend>; pin cuda" -- \
   "${FWT[@]}" execution tip-run "$(loopreq w-gpu-testbox-1 "$pinned" cuda)" --checkout "$tco" -- sh -c 'echo never'
@@ -8263,35 +8276,43 @@ legstop "a leg stopped in its control run stops too" "$TMP/leg-stop.pid" --contr
   sh -c 'if [ -e broken ]; then echo $$ > "$1"; exec sleep 120; fi; exit 0' x "$TMP/leg-stop.pid"
 [ -z "$(git -C "$lwt" status --porcelain)" ] && ok "...the control patch reverted over the connection the stop cut" ||
   ko "the stopped control left the worktree: $(git -C "$lwt" status --porcelain) -- $(cat "$lst/log")"
-# THE PROJECT'S LINE (graces.py, ludics#935): with no FLEET_RUNNER_GRACE, the tested commit's stop-grace, which
-# the caller's checkout does not have, is the figure of every layer: the box's slot, the leg and bg-run.sh.
+# THE SETTLEMENT (graces.py, ludics#935): with nothing exported, the stop-grace of the checkout the run is started
+# in is the figure of every layer: bg-run.sh, the leg, the box's slot and the runner.
 git -C "$lsrc" checkout -q -B leg-grace claude/topic && mkdir -p "$lsrc/.github" &&
   printf 'requires-grammar 8\nstop-grace 20\n' > "$lsrc/.github/fleet-leg" && git -C "$lsrc" add .github/fleet-leg &&
   git -C "$lsrc" commit -q -m "stop grace" && git -C "$lsrc" push -q "$lremote" leg-grace || ko "could not stage a stop grace (setup)"
 rm -f "$TMP/leg-grace.env"
-lst=$(env -u FLEET_RUNNER_GRACE bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" spawn "$TMP/leg runs" -- env SHIM_SSH_LOCAL=other SHIM_SSH_SESSION=1 \
+# shellcheck disable=SC2016 # the runner's own sh expands these
+lst=$(cd "$lsrc" && bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" spawn "$TMP/leg runs" -- env SHIM_SSH_LOCAL=other SHIM_SSH_SESSION=1 \
   "${FWL[@]}" execution leg --request leg-o --rev leg-grace --checkout "$lco" --worktree "$lwt" -- \
-  sh -c 'echo "$FLEET_RUNNER_GRACE" > "$1.new"; mv "$1.new" "$1"; exec sleep 120' x "$TMP/leg-grace.env")
+  sh -c 'echo "$FLEET_RUNNER_GRACE $FLEET_GRACE_SETTLED" > "$1.new"; mv "$1.new" "$1"; exec sleep 120' x "$TMP/leg-grace.env")
 for i in $(seq 150); do [ -s "$TMP/leg-grace.env" ] && break; sleep 0.2; done
 if [ -s "$TMP/leg-grace.env" ]; then
-  [ "$(cat "$TMP/leg-grace.env")" = 20 ] && ok "a leg hands its runner's slots the tested commit's stop-grace" || ko "the runner's figure: $(cat "$TMP/leg-grace.env")"
-  [ "$(sed -n 3p "$lst/pid") $(cat "$lst/grace" 2>/dev/null)" = "35 45" ] && ok "...and tells bg-run.sh its rung, over the one recorded at the start" ||
-    ko "the recorded grace: $(sed -n 3p "$lst/pid"), the leg's: $(cat "$lst/grace" 2>&1)"
-  ! grep -q "execution-leg [0-9a-f]*: grace:" "$lst/log" && ok "...its report not passed on" || ko "the report reached the log: $(cat "$lst/log")"
+  [ "$(cat "$TMP/leg-grace.env")" = "20 line:20" ] && ok "a leg hands its runner the stop-grace settled where it was started" || ko "the runner's figure: $(cat "$TMP/leg-grace.env")"
+  [ "$(sed -n 3p "$lst/pid")" = 45 ] && ok "...on which bg-run.sh's record is built" || ko "the recorded grace: $(sed -n 3p "$lst/pid")"
   expect "...and a stop of it ends the leg" 0 "^STOPPED $lst: process group" -- bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" stop "$lst"
   for i in $(seq 200); do grep -q "^EXECUTION LEG STOP other: the leg (pid [0-9]*) has ended$" "$lst/log" && break; sleep 0.2; done
   grep -q "(SIGTERM, then SIGKILL after 30s)$" "$lst/log" && ok "...the box's slot giving the runner's group 30 s" || ko "the slot's grace: $(cat "$lst/log")"
 else
   ko "the runner of the leg with a stop grace never started: $(cat "$lst/log")"
 fi
-# ...while without the line the runner's environment is the caller's, the default left out of it.
+# THE LEG'S CHECK: started where another figure is settled, the leg refuses that commit before anything starts there.
+lgrev=$(git -C "$lsrc" rev-parse leg-grace)
+git -C "$lwt" checkout -q --detach "$(git -C "$lsrc" rev-parse claude/topic)" && lghead=$(git -C "$lwt" rev-parse HEAD) || ko "could not move the leg's worktree (setup)"
+expect "a leg started outside the project's checkout refuses a commit that states a stop-grace" 1 \
+  "$lgrev states stop-grace 20 (.github/fleet-leg), and this leg's graces were settled on 10 s (the default, .*: start the leg, and any bg-run.sh around it, from a checkout at that commit, or give FLEET_RUNNER_GRACE=20; nothing ran" -- \
+  env SHIM_SSH_LOCAL=other "${FWL[@]}" execution leg --request leg-o --rev leg-grace --checkout "$lco" --worktree "$lwt" -- touch "$TMP/leg-grace.ran"
+[ ! -e "$TMP/leg-grace.ran" ] && [ "$(git -C "$lwt" rev-parse HEAD)" = "$lghead" ] && ok "...its worktree not moved and its runner not started" || ko "the refused leg went on: $out"
+# shellcheck disable=SC2016 # the runner's own sh expands these
+legenv=(sh -c 'echo "runner'"'"'s grace: [${FLEET_RUNNER_GRACE-unset}] [${FLEET_GRACE_SETTLED-unset}]"')
+expect "...which runs with the operator's figure" 0 "^runner's grace: \[7\] \[given:7\]$" -- \
+  env FLEET_RUNNER_GRACE=7 SHIM_SSH_LOCAL=other "${FWL[@]}" execution leg --request leg-o --rev leg-grace --checkout "$lco" --worktree "$lwt" -- "${legenv[@]}"
+# A commit without the line is no conflict, and with the default settled the runner's FLEET_RUNNER_GRACE is the caller's.
 printf 'min-free-gib 0\n' > "$lsrc/.github/fleet-leg" && git -C "$lsrc" commit -qam "no stop grace" && git -C "$lsrc" push -q "$lremote" HEAD:leg-no-grace ||
   ko "could not stage a file with no stop grace (setup)"
 for lgrev in claude/topic leg-no-grace; do
-  # shellcheck disable=SC2016 # the runner's own sh expands these
-  expect "a leg at $lgrev, which has no stop-grace, leaves its runner's environment as it was" 0 "^runner's grace: \[\] \[unset\]$" -- \
-    env -u FLEET_RUNNER_GRACE SHIM_SSH_LOCAL=other "${FWL[@]}" execution leg --request leg-o --rev "$lgrev" --checkout "$lco" --worktree "$lwt" -- \
-    sh -c 'echo "runner'"'"'s grace: [${FLEET_RUNNER_GRACE-unset}] [${FLEET_GRACE_SETTLED-unset}]"'
+  expect "a leg at $lgrev, which has no stop-grace, leaves its runner's FLEET_RUNNER_GRACE as it was" 0 "^runner's grace: \[\] \[default:10\]$" -- \
+    env SHIM_SSH_LOCAL=other "${FWL[@]}" execution leg --request leg-o --rev "$lgrev" --checkout "$lco" --worktree "$lwt" -- "${legenv[@]}"
 done
 git -C "$lsrc" checkout -q main
 fixture_done leg-o
@@ -10064,7 +10085,7 @@ grace_line() { # <line>: commit a .github/fleet-leg with it
     git -C "$grepo" -c user.name=t -c user.email=t@t commit -q -m "$1" || ko "could not commit $1 (setup)"
 }
 git init -q "$grepo" && grace_line "stop-grace 12"
-bgd=$(cd "$grepo" && env -u FLEET_RUNNER_GRACE "${FWS3[@]}" execution slot --cpu --bg "$TMP/slot-bg-line" -- \
+bgd=$(cd "$grepo" && "${FWS3[@]}" execution slot --cpu --bg "$TMP/slot-bg-line" -- \
   sh -c 'echo "$FLEET_RUNNER_GRACE" > "$1.new"; mv "$1.new" "$1"; exec sleep 120' x "$TMP/grace-line.env")
 for _ in $(seq 100); do [ -s "$TMP/grace-line.env" ] && break; sleep 0.2; done
 [ "$(sed -n 3p "$bgd/pid") $(cat "$TMP/grace-line.env" 2>/dev/null)" = "37 12" ] && ok "a project's stop-grace is bg-run.sh's record and the batch's figure" ||

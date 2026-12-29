@@ -50,8 +50,7 @@ class Stream(unittest.TestCase):
     """The leg's status is the sentinel's when it came, else the far side's own, and ssh's 255 with
     no sentinel is UNREACHABLE (4), since a runner's 255 always comes with one."""
 
-    def run_far(self, script: str, *, local: bool, ran: mock.Mock | None = None,
-                settled: mock.Mock | None = None) -> tuple[int | leg.Held, str, str]:
+    def run_far(self, script: str, *, local: bool, ran: mock.Mock | None = None) -> tuple[int | leg.Held, str, str]:
         out, said, err = io.BytesIO(), io.StringIO(), io.StringIO()
 
         class Out:
@@ -67,42 +66,8 @@ class Stream(unittest.TestCase):
 
         bash = shutil.which("bash") or "/bin/bash"
         with contextlib.redirect_stderr(err), mock.patch.object(leg.sys, "stdout", Out()):
-            rc = leg.stream([bash, "-s"], script, "box", "t0k", local=local, ran=ran, settled=settled)
+            rc = leg.stream([bash, "-s"], script, "box", "t0k", local=local, ran=ran)
         return rc, out.getvalue().decode(), said.getvalue() + err.getvalue()
-
-    def test_what_follows_the_far_sides_grace_waits_for_its_being_settled(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            ran = os.path.join(tmp, "ran")
-
-            def settled(figure: str) -> str:
-                time.sleep(0.5)  # a leg that is slow to read: the far side has nothing to go on with
-                self.assertEqual((figure, os.path.exists(ran)), ("20", False))
-                return f": > {shlex.quote(ran)}\nprintf 'execution-leg t0k: exit: 0\\n'\n"
-
-            rc, out, _ = self.run_far("printf 'execution-leg t0k: grace: 20\\n'\n", local=False, settled=mock.Mock(side_effect=settled))
-            self.assertEqual((rc, out, os.path.exists(ran)), (0, "execution-leg: exit: 0\n", True))
-            # One that ends first is asked nothing, and its own status stands.
-            never = mock.Mock()
-            self.assertEqual(self.run_far("echo refused; exit 1\n", local=False, settled=never)[:2], (1, "refused\n"))
-            never.assert_not_called()
-
-    def test_the_far_sides_grace_is_told_and_only_its_own_whole_line(self) -> None:
-        settled = mock.Mock(return_value="")
-        rc, out, _ = self.run_far("printf 'execution-leg t0k: grace: 20\\nexecution-leg other: grace: 7\\n"
-                                  "x execution-leg t0k: grace: 8\\nexecution-leg t0k: exit: 0\\n'\n", local=False, settled=settled)
-        self.assertEqual((rc, out), (0, "execution-leg other: grace: 7\nx execution-leg t0k: grace: 8\nexecution-leg: exit: 0\n"))
-        self.assertEqual(settled.mock_calls, [mock.call("20")])
-
-    def test_every_grace_the_input_may_hold_is_read_and_so_is_one_after_output_with_no_newline(self) -> None:
-        # One that is not read leaves the leg and its far side each waiting for the other: bounded here by the read,
-        # on one line with what follows it, since bash reads this script from the same input.
-        for figure, before in (("0", ""), ("00010", ""), ("10000", ""), ("20", "partial")):
-            with self.subTest(figure=figure, before=before):
-                settled = mock.Mock(return_value="printf 'execution-leg t0k: exit: 0\\n'\n")
-                rc, out, _ = self.run_far(f"printf '{before}execution-leg t0k: grace: {figure}\\n'\n"
-                                          "IFS= read -r -t 5 rest || exit 9; eval \"$rest\"\n", local=False, settled=settled)
-                self.assertEqual((rc, out), (0, before + "\n" * bool(before) + "execution-leg: exit: 0\n"))
-                settled.assert_called_once_with(figure)
 
     def test_the_sentinel_is_the_status_and_every_line_passes_through(self) -> None:
         rc, out, _ = self.run_far("echo one\nprintf 'execution-leg t0k: exit: 125\\n'\nexit 0\n", local=False)
@@ -1319,6 +1284,26 @@ class GrammarFloor(unittest.TestCase):
                 self.assertEqual(rc, 1)
                 self.assertIn("is not one the fleet reads (stop-grace", why)
         self.assertIn("open it with requires-grammar 8", self.pin("stop-grace 5")[1])
+
+    def test_a_tested_commit_whose_stop_grace_is_not_the_settled_one_refuses(self) -> None:
+        """graces.py's THE LEG'S CHECK, and what the wrappers are handed."""
+        start = leg.LEG.index("# THE LEG'S CHECK")
+        check = leg.LEG[start:leg.LEG.index("# With no site override", start)]
+        ten, sixty = ["FLEET_GRACE_SETTLED=line:10", "FLEET_RUNNER_GRACE=10"], ["FLEET_GRACE_SETTLED=line:60", "FLEET_RUNNER_GRACE=60"]
+        for settled, line, want in (("default:10", "", ["FLEET_GRACE_SETTLED=default:10"]), ("line:60", "", sixty),
+                                    ("line:60", "60", sixty), ("line:60", "0060", sixty), ("default:10", "10", ten),
+                                    ("given:7", "60", ["FLEET_GRACE_SETTLED=given:7", "FLEET_RUNNER_GRACE=7"]),
+                                    ("default:10", "60", None), ("default:10", "08", None), ("line:60", "20", None), ("line:60", "10", None)):
+            with self.subTest(settled=settled, line=line):
+                done = subprocess.run([self.bash, "-c", 'refuse() { printf "%s" "$1"; exit 1; }; FLEET_FORWARD=(); sha=abc grace_settled=$1 pin_grace=$2\n' + check + 'printf "%s\\n" "${FLEET_FORWARD[@]}"', "x", settled, line], capture_output=True, text=True)
+                self.assertEqual(done.stderr, "")
+                if want is not None:
+                    self.assertEqual((done.returncode, done.stdout.splitlines()), (0, want))
+                    continue
+                self.assertEqual(done.returncode, 1)
+                for part in (f"abc states stop-grace {line} ", f"settled on {settled.partition(':')[2]} s", "from a checkout at that commit",
+                             f"or give FLEET_RUNNER_GRACE={int(line)}; nothing ran"):
+                    self.assertIn(part, done.stdout)
 
     def test_a_newer_reader_accepts_its_directive_under_the_floor_and_asks_for_it_without(self) -> None:
         self.assertEqual(self.pin("requires-grammar 2\nmin-free-gib 30\n", reader=self.NEXT), (0, ""))

@@ -101,6 +101,10 @@ expand_tilde() { case "$1" in '~/'*) printf '%s' "$HOME/${1#\~/}" ;; '~') printf
 # own git (ludics#2042). A tmux server keeps those it was started with, so tm_worker clears them again
 # for the worker it starts.
 """ + f'GIT_REPO_VARS="{" ".join(GIT_REPO_VARS)}"\n' + r"""unset $GIT_REPO_VARS
+# So is the stop grace settled for the run this was called in (graces.py, THE SETTLEMENT), with the project's figure
+# in FLEET_RUNNER_GRACE (graces.operators): what starts here is no layer of that run, unless a leg hands it on.
+[ "${FLEET_GRACE_SETTLED:-}" != "line:${FLEET_RUNNER_GRACE:-}" ] || unset FLEET_RUNNER_GRACE
+unset FLEET_GRACE_SETTLED
 tmux_exe=""
 tm() {
   local verb=$1 exe=${tmux_exe:-tmux}

@@ -234,7 +234,7 @@ reaches everything the nested one started. What leaves the group (a process that
 itself, a `bg-run.sh spawn` run) is not the wrapper's to end, and the command has no controlling
 terminal, so a program that opens `/dev/tty` (a password prompt) finds none. A project whose runner
 needs over 10 s to end on a TERM says so in `.github/fleet-leg` (`stop-grace <s>`, grammar 8);
-`FLEET_RUNNER_GRACE`, where set, wins (`graces.py`).
+`FLEET_RUNNER_GRACE` wins (`graces.py`). Start legs from the tested commit's checkout.
 
 **Setup per native box.** From an ssh session the inhibitor needs a polkit grant that stock
 Ubuntu does not give: `/etc/polkit-1/rules.d/50-fleet-inhibit.rules`, installed by the Linux
