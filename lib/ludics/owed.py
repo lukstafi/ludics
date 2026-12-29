@@ -255,6 +255,7 @@ LOADS: dict[str, tuple[str, ...]] = {"ship-pr/scripts/test-pr-review-" + name + 
 # Every import statement of a loaded module is followed, one inside a function too, but in these functions.
 DEFERRED = {
     MAIN: "_run",  # an arm for each verb, and LOADS names those a suite runs
+    "prreview/mergebuild.py": "_build_in_scratch",  # for a merge build, which the merge suite alone makes and names mergedry.py for
     "fleetworker/graces.py": "project",  # for a slot or a leg, which none of those suites starts
 }
 SHELL = (".sh", "/py")

@@ -1165,7 +1165,8 @@ class Inputs(unittest.TestCase):
             (review + "merge.sh", "", "lib/ludics/fleetworker/leg.py", False),
             (review + "status.sh", "", "lib/ludics/fleetworker/graces.py", True),
             (review + "status.sh", "", "lib/ludics/fleetworker/registry.py", False),
-            (review + "status.sh", "", "lib/ludics/prreview/localreview.py", False), (review + "watch.sh", "", "lib/ludics/prreview/mergedry.py", True),
+            (review + "status.sh", "", "lib/ludics/prreview/localreview.py", False), (review + "status.sh", "", build, True),
+            (review + "watch.sh", "", "lib/ludics/fleetworker/runfacts.py", False), (review + "merge.sh", "", "lib/ludics/fleetworker/runfacts.py", True),
             (review + "reply.sh", "", "lib/ludics/fleetworker/transport.py", False),
             (review + "reply.sh", "", "lib/ludics/prreview/__init__.py", True),
             (review + "reply.sh", "", "lib/ludics/bytecode.py", True),  # of the checkout at ~/ludics alone
