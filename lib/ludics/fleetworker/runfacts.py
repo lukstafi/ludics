@@ -7,7 +7,8 @@ the wrapper's, and nothing in it marks which is which.
 THE FILES, each complete before it is visible, and written before the run's ``rc``:
 
 - ``argv`` (``ARGV``), by ``bg-run.sh start`` before the command starts: the words it starts, each ended by a
-  NUL, when they are ``<path>/fleet-worker.sh execution slot|leg ...``;
+  NUL, when they are ``<path>/fleet-worker.sh execution slot|leg ...``, but for a slot that starts with a
+  ``FLEET_SLOT_HELD`` or ``FLEET_MEASUREMENT_HELD``;
 - ``batch`` (``BATCH``), by the slot or the leg that is the run's own command (``own_run_dir``), once what it ran
   has ended: a JSON object with ``words`` (the words it was called with), ``kind``, ``command`` and ``box``; of
   a slot ``commit`` and ``tree`` (``clean``, or ``not clean: ...``) as its command started, or ``untold``, why
@@ -17,16 +18,16 @@ THE FILES, each complete before it is visible, and written before the run's ``rc
 
 WHY BOTH. ``batch`` alone does not show that it was the whole run: a shell may end by becoming its last command,
 which then has the pid ``cpid`` names, whatever the shell ran before. ``argv`` shows it: bg-run.sh execs those
-words, so where they are the slot's or the leg's, nothing ran before. ``whole_run`` compares every word, not the
-command alone: a slot nested in an enclosing one becomes its command on the same pid, and a script there may do
-work and then become a slot whose command ends the outer one's words. Nor do the words tell a nested slot from
-one its command becomes that was called with the same: it takes ``argv`` away before it becomes that command.
+words, so where they are the slot's or the leg's, nothing ran before, and ``whole_run`` compares every one. Nothing
+else runs on that pid after either: a leg never becomes another command, and a slot does only inside an enclosing
+slot or hold, whose marker it then starts with. That is why ``argv`` leaves such a slot out: its command may do
+work and then become a slot of the same words. The launcher leaves it out, so this holds whatever the wrapper.
 
 NOTHING DEPENDS ON THEM. A file that cannot be written is left out without a word.
 
 The boundary, runs whose facts are not told: one whose words are other than those above (``env`` or ``bash``
 before ``fleet-worker.sh``, a bare ``fleet-worker.sh`` found on PATH, ``execution hold``, its ``--worktree`` form
-included); a batch nested in a slot or a hold; one refused, never started or killed outright; a leg whose box
+included); a slot nested in a slot or a hold, or started with a stale marker of one; a batch refused, never started or killed outright; a leg whose box
 reported no end of the runner; and a run by an older launcher or wrapper. A command that writes in its own run
 directory is trusted.
 
@@ -80,14 +81,6 @@ def batch_ended(env: Mapping[str, str], words: Sequence[str], kind: str, facts: 
     if run_dir:
         with contextlib.suppress(OSError):
             place_run_file(run_dir, BATCH, json.dumps({"words": list(words), "kind": kind, **facts}) + "\n")
-
-
-def handed_on(env: Mapping[str, str]) -> None:
-    """This process is about to become its command, whose own work no ``batch`` would then show (WHY BOTH)."""
-    run_dir = own_run_dir(env)
-    if run_dir:
-        with contextlib.suppress(OSError):
-            os.unlink(os.path.join(run_dir, ARGV))
 
 
 def script_text(data: bytes) -> str | None:

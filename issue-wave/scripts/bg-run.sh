@@ -137,8 +137,9 @@
 #   argv -- only where the command is `<path>/fleet-worker.sh execution slot|leg ...`: its words, each
 #           ended by a NUL, before it starts. They show that nothing ran before that slot or leg, which
 #           cpid cannot, since a shell may exec its last command (lib/ludics/fleetworker/runfacts.py,
-#           ludics#2291). One that cannot be written is left out without a word, and a nested slot takes its
-#           own away;
+#           ludics#2291). A slot that starts with FLEET_SLOT_HELD or FLEET_MEASUREMENT_HELD has none: nested,
+#           it becomes its command, which may exec another. One that cannot be written is left out
+#           without a word;
 #   log  -- the command's stdout and stderr, and the only file the command's output reaches;
 #   rc   -- the command's exit status, published (by rename) after the command returns.
 # The command runs with BG_RUN_DIR=<dir> in its environment (ludics#1063), so a command can tell
@@ -420,7 +421,8 @@ cmd_start() {
   rm -f -- "$dir/.pid.$$" "$dir/.new"
   # `argv` (header), for a slot or a leg alone. In a subshell that ignores SIGXFSZ, which a write past a
   # file-size limit sends to the shell itself.
-  if [[ "$1" == */fleet-worker.sh && "${2:-}" == execution && ( "${3:-}" == slot || "${3:-}" == leg ) ]]; then
+  if [[ "$1" == */fleet-worker.sh && "${2:-}" == execution && ( "${3:-}" == leg ||
+        ( "${3:-}" == slot && -z "${FLEET_SLOT_HELD:-}${FLEET_MEASUREMENT_HELD:-}" ) ) ]]; then
     { ( trap '' XFSZ; printf '%s\0' "$@" > "$dir/.argv.$$" && mv -f -- "$dir/.argv.$$" "$dir/argv" ) \
       || rm -f -- "$dir/.argv.$$"; } 2>/dev/null
   fi

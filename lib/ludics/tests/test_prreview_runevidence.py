@@ -161,7 +161,7 @@ class SlotBatch(treestate.Fixture):
 
     def test_a_batch_that_a_nested_ones_command_became_is_never_read_as_it(self) -> None:
         # Inside an enclosing slot the run's own slot becomes its command, on the pid cpid names, whose script then
-        # becomes a slot with the words that end the run's: only the whole of the words tells the two apart.
+        # becomes a slot with the words that end the run's.
         inner = self.slot("echo", "two")
         outer = self.slot("sh", "-c", 'echo earlier; unset FLEET_SLOT_HELD; SLOT_STATE=other; export SLOT_STATE; exec "$@"', "sh", *inner)
         got = self.ran(*outer, env=self.slot("env"))
@@ -170,17 +170,30 @@ class SlotBatch(treestate.Fixture):
         self.unstated(got)
 
     def test_a_nested_batch_whose_command_becomes_the_same_batch_is_never_read_as_one(self) -> None:
-        # The words are the same twice, and the first call's work changed the tree the second one starts on.
-        again = os.path.join(self.dir, "again")
-        whole = self.slot(again)
-        Path(again).write_text("#!/bin/sh\necho check\n[ -z \"$FLEET_SLOT_HELD\" ] || [ \"$SLOT_STATE\" = other ] && exit 0\n"
-                               f"touch new; unset FLEET_SLOT_HELD; SLOT_STATE=other; export SLOT_STATE; exec {shlex.join(whole)}\n")
+        # The words are the same twice, and the first call's work changed the tree the second one starts on. The path
+        # is a link's, as the installed skills' is, so the wrapper behind it may change between the two.
+        skills, again = os.path.join(self.dir, "skills"), os.path.join(self.dir, "again")
+        whole = [os.path.join(skills, "fleet-worker.sh"), *self.slot(again)[1:]]
+        Path(again).write_text("#!/bin/sh\necho check\n[ \"$SLOT_STATE\" = other ] && exit 0\n"
+                               f"touch new; unset FLEET_SLOT_HELD; SLOT_STATE=other; export SLOT_STATE; ln -sfn now {shlex.quote(skills)}\n"
+                               f"exec {shlex.join(whole)}\n")
         os.chmod(again, 0o755)
-        got = self.ran(*whole, env=self.slot("env"))
-        self.assertEqual(self.log.splitlines().count("check"), 2, self.log)
-        batch = json.loads(Path(self.run_dir, "batch").read_text())
-        self.assertEqual((batch["words"], batch["tree"]), (whole, "not clean: 1 uncommitted path(s): new"))
-        self.unstated(got)
+        now = Path(self.fw).read_text()
+        for first, does in (("this one", now), ("one from before argv", '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n'),
+                            ("one that can delete nothing", now.replace(" -c '", " -c 'import os\ndef no(*a, **k): raise OSError(5, \"no\")\nos.unlink = os.remove = no\n", 1))):
+            with self.subTest(first=first):
+                wrapper = Path(self.dir, first, "fleet-worker.sh")
+                wrapper.parent.mkdir()
+                wrapper.write_text(does)
+                wrapper.chmod(0o755)
+                Path(self.wt, "new").unlink(missing_ok=True)
+                Path(skills).unlink(missing_ok=True)
+                os.symlink(first, skills)
+                got = self.ran(*whole, env=self.slot("env"))
+                self.assertEqual(self.log.splitlines().count("check"), 2, self.log)
+                batch = json.loads(Path(self.run_dir, "batch").read_text())
+                self.assertEqual((batch["words"], batch["tree"]), (whole, "not clean: 1 uncommitted path(s): new"))
+                self.unstated(got)
 
     def test_either_file_alone_states_nothing(self) -> None:
         for name in (runfacts.ARGV, runfacts.BATCH):  # an older bg-run.sh, an older wrapper
