@@ -18,7 +18,7 @@ including both sides of renames. With --head left out, one line says that tracke
 files have uncommitted changes, staged or not, which are not read. --paths takes literal checkout-relative names.
 Narrow only regular-file edits with both blobs. Python parts are unique, whole
 top-level AST statement lines, including decorators. The remaining bytes and
-part order must agree, but for a part of the new version alone, where the old one has some part: it owes its own
+part order must agree, but for a part of the new version alone: it owes its own
 line, and the comment lines right above it and the blank lines around both are not compared. A module's docstring
 that names it is no part, and takes the whole line. For run_verb, also take the modules in changed match
 arms' direct module.function(...) calls, even on a whole-module edit. An arm's
@@ -79,7 +79,7 @@ the commands of the void ones alone. A run is void when it reads a path that dif
 the head or, where the base moved, between the two merge bases. It reads its own file, what the printed
 command runs before the suite, what INPUTS and SECTION_READS record, and every path whose line in the map selects it. A
 suite of LOADS reads, of the package's modules, only those that its entry names and what they import, directly or
-through others, by the head's files. It reads every module when one of these does not parse or --head is not the
+through others, by the head's files. It reads every module when one of these cannot be read or parsed, or --head is not the
 checked-out commit, and always a removed one. A run INPUTS leaves out reads every path, and so does each unit module. A CI-only suite gets no verdict,
 since CI runs it at each head. The hostile runner's shard is CI's too, and gets one. It cannot tell whether SHA had
 a green, of a clean tree. It judges commits and reads the map and the suites from the checkout, so it refuses (exit 2)
@@ -315,13 +315,15 @@ def changes(args: list[str]) -> list[Change]:
 
 # Comparing the text outside named spans on BOTH sides catches deletions, and
 # never has to guess which side of a boundary owns a zero-length diff hunk.
-type Spans = dict[str, tuple[int, int]]
+type Spans = dict[str, tuple[int, int]]  # None in its place says that a version cannot be read as parts
 
 
-def outside(old: str, new: str, before: Spans, after: Spans) -> str:
+def outside(old: str, new: str, before: Spans | None, after: Spans | None) -> str:
     """Where the versions first differ outside the spans; empty when only spans differ. A span of the new version
     alone is passed over with the blank lines around it, but where the old one has none, which may be unread."""
-    if [*before] != [name for name in after if name in before] or (after and not before):
+    unread = [spans is None for spans in (before, after)]
+    before, after = before or {}, after or {}
+    if unread[0] != unread[1] or [*before] != [name for name in after if name in before]:
         return "its two versions do not read as the same parts in the same order"
     i = j = 0
     common = iter([*before.values(), (len(old), len(old))])
@@ -345,18 +347,18 @@ def outside(old: str, new: str, before: Spans, after: Spans) -> str:
     return ""
 
 
-def confined(old: str, new: str, before: Spans, after: Spans) -> list[str]:
-    if outside(old, new, before, after):
+def confined(old: str, new: str, before: Spans | None, after: Spans | None) -> list[str]:
+    if outside(old, new, before, after) or before is None or after is None:
         return []
     return [name for name, (c, d) in after.items() if name not in before or old[slice(*before[name])] != new[c:d]]
 
 
-def parts(source: str, module: str, mapping: sm.SuiteMap, known: Collection[str] | None = None) -> Spans:
+def parts(source: str, module: str, mapping: sm.SuiteMap, known: Collection[str] | None = None) -> Spans | None:
     """The module's parts. One that is not among the known ones, if given, takes in the comment lines right above it."""
     try:
         body = ast.parse(source.encode("latin1")).body
     except (SyntaxError, ValueError):
-        return {}
+        return None
     offsets = [0] + [i + 1 for i, c in enumerate(source) if c == "\n"] + [len(source)]
     spans: Spans = {}
     last = 0
@@ -365,11 +367,11 @@ def parts(source: str, module: str, mapping: sm.SuiteMap, known: Collection[str]
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.decorator_list:
             first = node.decorator_list[0].lineno
         if first <= last or node.end_lineno is None or node.end_lineno >= len(offsets):
-            return {}  # statements sharing a line cannot be separated by line
+            return None  # statements sharing a line cannot be separated by line
         above, last = last, node.end_lineno
         keys = {module + ":" + name for name in sm.bindings(node)} & mapping.keys()
         if len(keys) > 1 or keys & spans.keys():
-            return {}
+            return None
         for key in keys:
             while known is not None and key not in known and first - 1 > above and source.startswith("#", offsets[first - 2]):
                 first -= 1
@@ -377,7 +379,7 @@ def parts(source: str, module: str, mapping: sm.SuiteMap, known: Collection[str]
     return spans
 
 
-def versions(change: Change, module: str, mapping: sm.SuiteMap) -> tuple[str, str, Spans, Spans]:
+def versions(change: Change, module: str, mapping: sm.SuiteMap) -> tuple[str, str, Spans | None, Spans | None]:
     """The module's two versions, each with its parts."""
     old, new = change.sources()
     before = parts(old, module, mapping)
@@ -494,7 +496,7 @@ def module_keys(change: Change, module: str, mapping: sm.SuiteMap, diff: list[Ch
     if not change.blobs or not any(k.startswith(module + ":") for k in mapping):
         return [module]
     old, new, before, after = versions(change, module, mapping)
-    fresh = [key for key in after if before and key not in before]
+    fresh = [key for key in after or {} if before is not None and key not in before]
     keys = confined(old, new, before, after) or [module, *fresh]
     if module == CONFIG and {module, *CONFIG_PARTS} & {*keys}:
         return [*config_keys(old, new, diff or [], mapping), *fresh]
@@ -512,17 +514,17 @@ def why_whole(change: Change, module: str, mapping: sm.SuiteMap) -> str:
             or "Config or load_config changed, not in the one form that narrows")
 
 
-def sections(source: str) -> Spans:
+def sections(source: str) -> Spans | None:
     names = sm.section_names(source)
     headers = list(SECTION.finditer(source))
     if not isinstance(names, list) or [m[1] for m in headers] != names or len(set(names)) != len(names):
-        return {}
+        return None
     spans: Spans = {}
     for i, header in enumerate(headers):
         start = header.end()
         limit = headers[i + 1].start() if i + 1 < len(headers) else len(source)
         if source[start:start + 1] != "\n":
-            return {}
+            return None
         # A section itself can contain functions, brace groups and here-docs.
         # Parse the body as an if branch, without executing it. A previous
         # "} # comment" closing the section would be an unmatched brace here,
@@ -536,7 +538,7 @@ def sections(source: str) -> Spans:
                 break
             end = source.find("\n}\n", end + 2, limit)
         else:
-            return {}
+            return None
     return spans
 
 
@@ -747,7 +749,7 @@ def importers(tree: Tree, module: str) -> list[str]:
 
 @functools.cache
 def loaded(checkout: str, roots: tuple[str, ...]) -> set[str] | None:
-    """The files of the package that loading these modules reads (LOADS), or None where one does not parse. An
+    """The files of the package that loading these modules reads (LOADS), or None where one cannot be read. An
     earlier commit's are not missed: the first file on the way to one that changed since is among these. Read once
     for each checkout, by its absolute path."""
     tree = Tree(checkout)
@@ -763,8 +765,10 @@ def loaded(checkout: str, roots: tuple[str, ...]) -> set[str] | None:
                     continue
                 found.add(path)
                 package = "ludics", *module.split("/")[:-1]
+                if (text := tree.read(path)) is None:
+                    return None
                 try:
-                    named = imported(tree.read(path) or "", package, DEFERRED.get(module, ""))
+                    named = imported(text, package, DEFERRED.get(module, ""))
                 except (SyntaxError, ValueError):
                     return None
                 todo += [name for name in named if name.split(".")[0] == "ludics"]

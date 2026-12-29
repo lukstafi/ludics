@@ -1199,6 +1199,11 @@ class Inputs(unittest.TestCase):
             self.assertLess(owed.imported(text, but=function), owed.imported(text), module)
 
     def test_what_loading_a_module_reads(self) -> None:
+        real = Tree.read
+
+        def unreadable(tree: Tree, rel: str) -> str | None:
+            return None if rel.endswith("pack/one.py") else real(tree, rel)
+
         files = {
             "__init__.py": "if True:\n    from ludics import start\n", "start.py": "", "unread.py": "",
             "a.py": "import os\nfrom ludics.pack import one as other\n", "pack/__init__.py": "",
@@ -1218,6 +1223,10 @@ class Inputs(unittest.TestCase):
                     path.write_text(text, encoding="utf-8")
                 found = owed.loaded(tmp, roots)
                 self.assertEqual(found, want and {"lib/ludics/" + name for name in want})
+                # A module whose read fails is not an empty one, as pack/__init__.py is.
+                with patch.object(Tree, "read", unreadable):
+                    owed.loaded.cache_clear()
+                    self.assertEqual(owed.loaded(tmp, roots) is None, case != "a deferred one")
         with patch.object(owed, "loaded", return_value=None):
             self.assertTrue(owed.reads("ship-pr/scripts/test-pr-review-reply.sh", "", "lib/ludics/planclaim.py", Tree(str(ROOT))))
 
@@ -1281,10 +1290,14 @@ class Narrowing(unittest.TestCase):
         # The last line of a string is no comment, and a comment that was there is the next statement's.
         self.assertEqual(keys('s = """\n# a"""\nNEW = 1\nt = 1  # """\nX = 1\n', 's = """\nt = 1  # """\nX = 1\n'), ["m.py", "m.py:NEW"])
         self.assertEqual(keys("# Of X.\nNEW = 1\nX = 1\n", "# Of X.\nX = 1\n"), ["m.py", "m.py:NEW"])
-        # A removed one, the first one of a module, and an old version that does not parse.
+        # The first one of a module, alone and beside another edit.
+        plain = "import os\nother = 1\n"
+        self.assertEqual(keys(plain + one, plain), ["m.py:NEW"])
+        self.assertEqual(keys(plain.replace("1", "2") + one, plain), ["m.py", "m.py:NEW"])
+        # A removed one, and an old version that does not parse.
         self.assertEqual(keys(old, both), ["m.py"])
-        self.assertEqual(keys(one, "other = 1\n"), ["m.py"])
         self.assertEqual(keys(both, old + "!"), ["m.py"])
+        self.assertEqual(keys(plain + one, plain + "!"), ["m.py"])
 
     def test_a_new_default_beside_its_field(self) -> None:
         """The one form that narrows Config keeps doing so when the map names the default."""
@@ -1342,6 +1355,7 @@ class Narrowing(unittest.TestCase):
 
         source = (ROOT / FLEET).read_bytes().decode("latin1")
         spans = owed.sections(source)
+        assert spans is not None
         self.assertIn("fixture copy", spans)
         self.assertIn("usage", spans)
         self.assertFalse(any(a <= source.index("need_slot_fixture() {") < b for a, b in spans.values()))

@@ -257,7 +257,7 @@ class SuiteMapReport(unittest.TestCase):
                     self.assertIn("https://example.invalid/fixture/repository/actions/runs/42", body)
         # The gaps that send a green run's report: the kind of line that no exit status counts.
         count = re.search(r"^ +printf 'gaps=%s\\n' \"\$\((.*)\)\"$", text, re.M)[1]
-        for lines, want in (("LEFT OUT a.py: x\nLEFT OUT b.py: y\n", "2"), ("0 runs left out by 0 lines\nNOT JUDGED c: LEFT OUT \n", "0")):
+        for lines, want in (("LEFT OUT a.py: x\nNOT AN INPUT b: y\n", "1"), ("0 runs left out by 0 lines\nNOT JUDGED c: LEFT OUT \n", "0")):
             with tempfile.TemporaryDirectory() as tmp:
                 Path(tmp, "report").write_text(lines)
                 done = subprocess.run(["bash", "-c", count], env=dict(os.environ, RUNNER_TEMP=tmp), capture_output=True, text=True)
