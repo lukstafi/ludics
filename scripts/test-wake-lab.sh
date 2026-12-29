@@ -1603,12 +1603,22 @@ rm -f "$TMP/notadir"
 # than spawning a second one whose pid the first would never see.
 reset_hold_state
 held_kick "rog-lan rog-nv-wsl" "$HOLDER_ANSWERS" >/dev/null 2>&1
+lane_pid=$(cut -d' ' -f1 "$TMP/state/hold-rog.pid" 2>/dev/null)
+printf 'wake-lab --hold (pid %s, since 20260919T000000Z)\n' "$lane_pid" > "$WAKE_LAB_LOCK_DIR/rog.hold.lock"
 : > "$SSH_LOG"
 out=$(held_kick "rog-lan rog-nv-wsl" "$HOLDER_ANSWERS" 2>&1); rc=$?
 [ "$rc" -eq 0 ] && grep -q 'wsl holder already running for rog' <<<"$out" \
   && ! grep -q -- '-e sh -s' "$SSH_LOG" \
   && ok "a second --hold over a live holder reuses it and spawns no second one (rc=$rc)" \
   || ko "a second --hold spawned another holder (rc=$rc) -- $out; $(cat "$SSH_LOG")"
+# The idle job (wake-lab-idle.sh, ludics#1727) releases a hold whose line stays the same for a whole
+# quiet period, so the run that now relies on the hold has to show in that line.
+hold_line=$(head -1 "$WAKE_LAB_LOCK_DIR/rog.hold.lock" 2>/dev/null)
+case "$hold_line" in
+  *'since 20260919T000000Z)') ko "a second --hold left the hold lock's line as it was: $hold_line" ;;
+  "wake-lab --hold (pid $lane_pid, since "*) ok "...and renews the since of the hold lock's line, the holder's pid kept" ;;
+  *) ko "a second --hold wrote another line into the hold lock (holder pid $lane_pid): $hold_line" ;;
+esac
 env WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_STATE_DIR="$TMP/state" SSH_UP="rog-lan" "$WL" unhold rog >/dev/null 2>&1
 
 # `wsl --shutdown` is HOST-GLOBAL, so a restart on a held box destroys the VM the holder is keeping

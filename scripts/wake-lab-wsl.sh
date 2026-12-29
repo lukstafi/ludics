@@ -646,6 +646,9 @@ hold_wsl() { # hold_wsl <box> <windows-alias> — spawn the holder and prove it 
       # asks the VM by TOKEN and not by recorded pid, so a record with guest pid 0 is as usable for
       # ending a survivor as one without. The pid is reported here, where it is evidence, and not
       # stored, where it would be a race.
+      # This run relies on the hold from now on, so the lock's line says since when: the idle job
+      # releases a hold whose line stayed the same for a whole quiet period (ludics#1727).
+      [ "$rprot" != protected ] || lock_label "$(hold_lock_path "$name")" "--hold" "$rp"
       echo "  wsl holder observed on $name (guest shell $gp answered its token over $rd)"
       return 0
     fi

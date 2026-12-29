@@ -26,7 +26,8 @@
 #   wake-lab.sh kick-wsl box              start the WSL VM (it never autostarts at boot)
 #   wake-lab.sh restart-wsl box           shut the WSL VM down and start it again
 #   wake-lab.sh kick-wsl --hold box       ...and leave a Windows-side holder keeping the VM alive
-#   wake-lab.sh unhold box                end that holder (a lane ends by unhold, never by expiry)
+#   wake-lab.sh unhold box                end that holder (a lane ends by unhold, never by expiry);
+#                                         wake-lab-idle.sh does it for a hold that nothing uses
 #   wake-lab.sh lock-path box             where that box's LANE lock lives, for a harness taking one;
 #                                         refused (exit 1, no path) unless this machine, FLEET_LOCAL_BOX,
 #                                         is the lab host, FLEET_LAB_HOST (default mac-studio)
