@@ -88,6 +88,9 @@
 # issue-wave/references/separate-codex.md
 2217 issue-wave/references/separate-codex.md
 
+# issue-wave/references/shared-library.md
+878 issue-wave/references/shared-library.md
+
 # issue-wave/references/wsl-boxes.md
 213 issue-wave/references/wsl-boxes.md
 

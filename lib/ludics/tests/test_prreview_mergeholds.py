@@ -323,6 +323,20 @@ class Holds(MergeCase):
                     self.assertFalse(any("compare/" in " ".join(c) for c in self.calls()), "the base's drift is not read")
                     self.assertEqual([c for c in self.calls() if c[:3] == ["api", "-X", "POST"]], [])
 
+    def test_a_coordinators_hold_stops_the_merge_until_its_comment_is_deleted(self) -> None:
+        """The comment issue-wave's references/shared-library.md has a coordinator post on every
+        other PR (#2300), spelled as the page spells it: it names no head, so a push does not lift it, and no
+        option goes over it."""
+        comment = {"html_url": "u", "body": "ship-pr-evidence: owes coordinator-hold-post-no-result\n\nThe coordinator"
+                                            " holds this merge while a shared library is updated.\n"}
+        for comments, args, rc in (([comment], (), 1), ([comment], ("--over-checkpoint", "it was cleared"), 1), ([], (), 0)):
+            with self.subTest(comments=len(comments), args=args):
+                self.route([(["issues/7/comments?per_page=100"], 0, json.dumps(comments) + "\n", ""), *hexed(GREEN)])
+                done = self.run_cmd(self.entries()[0], "merge", "o/r#7", *args)
+                self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
+                self.assertEqual("`coordinator-hold-post-no-result` has no result" in done.stderr, rc == 1, done.stderr)
+                self.assertEqual(len([c for c in self.calls() if c[:2] == ["pr", "merge"]]), 0 if rc else 1)
+
     def test_a_hold_read_that_fails_early_decides_nothing(self) -> None:
         """ludics#2271: each early read's one failure is noted and the later read merges; with no config the
         same failure is the read before the call, and refuses."""
