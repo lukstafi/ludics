@@ -8,9 +8,9 @@ The commands that try, install and restore a version are the project's, in its n
 
 **First ask whether the merge and the update must meet.** From a private copy of the library,
 changing nothing shared, the PR's worker runs the affected tests twice: the main branch with the new
-version, and the PR with the old one. If the main branch passes, update first; if the PR passes,
-merge first. Either way skip steps 3 and 4 and do steps 2, 5 and 6, since runs in progress and older
-branches are affected all the same. If both fail, do every step.
+version, and the PR with the old one. If both fail, do every step. Otherwise no merge needs holding:
+do steps 2, 5 and 6, with step 5 for every box, the merging one too. When the main branch passes, do
+them before the PR merges; when only the PR passes, after.
 
 ## The steps
 
@@ -42,14 +42,15 @@ branches are affected all the same. If both fail, do every step.
    opened later needs none: its review waits for the driver. Take back an armed auto-merge (`gh pr
    merge <pr> --disable-auto`), and merge or push nothing yourself.
 
-   A merge that read the comments just before yours can still land, however long it takes. **Go on
-   only when none is left.** Where merges take the merge lease (`lease fleet` in
+   A merge that read the comments just before yours can still land, however long it takes. **Go on only
+   when none is left.** Where merges take the merge lease (`lease fleet` in
    `.github/ship-pr-merge-build`, or `.github/ship-pr-merge-turns`), they read and call while
-   holding it, so seeing it free once, with your comments up, is the proof: on the anchor,
-   `~/.local/state/issue-wave/merge-leases/owner-<owner>/<repo>.lease` (lower case) does not exist.
-   If the file stays, its second field is the PR that holds it. Without a lease, or for that PR, the
-   proof is that the worker's turn has ended (`fleet-worker.sh status`) with no `merge` of its own
-   running.
+   holding it, so seeing it free once, with your comments up, is the proof. On the anchor, look in
+   `merge-leases/owner-<owner>/` (lower case) under `FLEET_ANCHOR_STATE`, by default
+   `~/.local/state/issue-wave`: the lease is free when `<repo>.lock` is there and `<repo>.lease` is
+   not. With neither, it is the wrong directory. If the `.lease` stays, its second field is the PR
+   that holds it. Without a lease, or for that PR, the proof is that the worker's turn has ended
+   (`fleet-worker.sh status`) with no `merge` of its own running.
 4. **Update the merging box**, check which version is installed there, and resume the PR's worker to
    merge now. The base stands still, so `merge` builds once, with the new version.
 5. **When GitHub shows the PR merged, update the other boxes**, each once its own runs have ended as
