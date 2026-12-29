@@ -156,17 +156,19 @@ brief:
   no flag asks for this, so no caller can pass one by habit). One decision, ``OwnMeasurements.judge``, is
   made of every registry read the batch makes: the worker's own window is left out while its hold has not
   opened, and refuses the batch, exit 5, once it has. Not opened is a record whose ``hold_opened_at`` is
-  null (``unopened``), and no co-tenants record of that id on this box, which every ``hold --request`` writes
-  (THE CO-TENANTS), one that could not publish its opening included (THE REQUEST KIND). Whose windows are
-  its own is kept from the first read that proves it, so a standing record concluded meanwhile changes
-  nothing. The orders: a check that is running when the hold starts is waited for by THE DRAIN; one still
+  null (``unopened``). Whose windows are its own is kept from the first read that proves it, so a standing
+  record concluded meanwhile changes nothing. The orders: a check that is running when the hold starts is waited for by THE DRAIN; one still
   waiting when the hold opens is refused at the next ask or, when a slot came free first, by the read
   every check makes with the slot in hand (``take_slot``'s ``confirm``). That read settles it: a hold opens
   only once it has every slot, so none opens between the read and the command. Unread, the check does not
   start, exit 4. Another worker's measurement holds the check as it holds any batch: refused or waited
   out at the start, and not looked for in the wait for a free slot, since its drain waits for the batch. The
   boundary, fail-closed: a measurement whose record does not say that its hold is unopened (one that is
-  no window, a window opened with no deadline) refuses the check as before.
+  no window, a window opened with no deadline) refuses the check as before. The limit: opened is what the
+  registry records, and a hold that could not read it at its start goes ahead and publishes no opening (THE
+  REQUEST KIND). The check never runs beside that hold's command, since the hold has every slot, but it is
+  not refused for it either: it waits for a slot, and may start once the hold has given them back, the
+  measurement not concluded.
 - THE TREE LINES (ludics#2028, ``treestate.py``): ``slot --own-checkout <dir>`` also writes the
   commit and the state of that checkout to the batch's log, as its command starts and once it has
   ended, so the log alone shows whether a green ran on a clean tree. They report and never refuse.
@@ -2437,8 +2439,8 @@ class OwnMeasurements:
     """THE OWN MEASUREMENT and THE CHECK BEFORE THE HOLD as one ``--own-checkout`` batch judges them, the
     same way at every registry read it makes."""
 
-    def __init__(self, box: str, directory: str, checkout: str, command: Sequence[str]) -> None:
-        self.box, self.directory, self.checkout = box, directory, checkout
+    def __init__(self, box: str, checkout: str, command: Sequence[str]) -> None:
+        self.box, self.checkout = box, checkout
         self.check = False
         if len(command) == 7:  # the check's own length: no other batch loads that module
             from ludics.prreview.mergebuild import recheck_run
@@ -2453,10 +2455,9 @@ class OwnMeasurements:
         self.worker = self.worker or checkout_worker(read, self.box, self.checkout)
         past: set[object] = set()
         for record in owned_by(read, self.box, self.worker):
-            identity = record.get("request_id")
-            if not unopened(record) or os.path.lexists(cotenants.record_path(self.directory, str(identity))):
+            if not unopened(record):
                 return read, own_refusal(record, self.box, self.checkout)
-            past.add(identity)
+            past.add(record.get("request_id"))
         return ([r for r in read if r.get("request_id") not in past] if past else read), None
 
 
@@ -2634,7 +2635,7 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
     # THE BATCH LOG: its wait counts from here, past this batch's own admission read.
     logged = batchlog.BatchLine(directory, box, command, "cpu" if cpu else "gpu", parsed.request, own)
     batch.append(logged)
-    mine = OwnMeasurements(box, directory, own, command) if own else None
+    mine = OwnMeasurements(box, own, command) if own else None
     kept, line = (records, None) if mine is None else mine.judge(records)
     if line is not None:
         # THE OWN MEASUREMENT, at admission: refused at once, the window wait or not.

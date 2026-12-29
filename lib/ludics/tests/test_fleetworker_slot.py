@@ -2157,26 +2157,6 @@ class CheckBeforeOwnHold(OwnMeasurementCase):
         self.assertEqual(self.asked([self.MINE], Unread(4, ("unread",), "fixture")), (None, (4, ("unread",))))
         self.assertIsNone(self.admitted([self.MINE], command=["make"]).call_args.kwargs["confirm"])
 
-    def test_a_hold_that_could_not_publish_its_opening_refuses_the_check(self) -> None:
-        """``hold --request`` proceeds past an unread registry and publishes nothing; the record keeps
-        ``hold_opened_at`` null, and the hold's own co-tenants record on this box is what says it ran."""
-        first = later = [self.MINE, self.window(None)]
-        asks = [self.admitted(first).call_args.kwargs for _ in range(2)]
-        with mock.patch.object(slot, "read_registry", return_value=Unread(4, ("unread",), "a transient failure")), \
-                mock.patch.object(slot, "run_command") as run, mock.patch.dict(os.environ), \
-                contextlib.redirect_stderr(io.StringIO()) as said:
-            slot.cmd_hold(self.cfg, ["--request", "m-1", "--", "true"])
-            self.assertIn("registry unread (a transient failure)", said.getvalue())
-            recorder = run.call_args.kwargs["recorder"]
-            recorder.prepare()
-            recorder.opened(os.getpgrp())
-        with mock.patch.object(slot, "read_registry", return_value=later):
-            line, stop = asks[0]["owed"](5.0), asks[1]["confirm"]()
-        self.assertIn("OWN MEASUREMENT m-1", line)
-        self.assertEqual(stop, (slot.OWN_STATUS, (line,)))
-        rc, _ = self.run_slot(["--own-checkout", "/wt/a", "--", *self.CHECK], mock.Mock(return_value=later))
-        self.assertEqual(rc, slot.OWN_STATUS, "nor is a later check admitted")
-
     def test_the_last_read_is_made_with_the_slot_in_hand_and_gives_it_back(self) -> None:
         path = os.path.join(self.dir, "slot.1")
 
