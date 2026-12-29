@@ -824,6 +824,24 @@ class ShippedPayload(unittest.TestCase):
         cfg_codex = load_config(SCRIPT, {"CODEX_THREAD_ID": "th-1", "ANTIGRAVITY_CONVERSATION_ID": "conv-abc-123"}, host="mac")
         self.assertEqual(identity.coordinator_id(cfg_codex), "codex-th-1")
 
+    def test_an_identity_is_read_from_the_listed_variables_and_no_other(self) -> None:
+        """#2338: IDENTITY is also what run-python-tests.py --foreign-env unsets, so one read past it
+        would be left to the tests."""
+        from ludics import cli
+        from ludics.fleetworker import identity
+
+        every = {name: "x" for name, _ in identity.IDENTITY}
+        self.assertEqual(identity.coordinator_id(load_config(SCRIPT, every, host="mac")), "x")
+        for name, prefix in identity.IDENTITY:
+            self.assertEqual(identity.coordinator_id(load_config(SCRIPT, {name: "x"}, host="mac")), prefix + "x")
+        with mock.patch.object(identity, "IDENTITY", (*identity.IDENTITY, ("ADDED_LATER", "new-"))):
+            self.assertEqual(identity.coordinator_id(load_config(SCRIPT, {"ADDED_LATER": "x"}, host="mac")), "new-x")
+            with self.assertRaises(cli.Exit) as refused:
+                identity.check_identity(load_config(SCRIPT, {}, host="mac"))
+        self.assertIn(
+            "harness supplied none of CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, ANTIGRAVITY_CONVERSATION_ID or "
+            "ADDED_LATER -- set FLEET_COORDINATOR=<name>", str(refused.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
