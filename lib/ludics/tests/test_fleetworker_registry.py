@@ -1151,6 +1151,9 @@ class LoopCredit(RegistryCase):
         rc, _, why = self.credit(2, "host:/runs/one")
         self.assertEqual(rc, 1)
         self.assertIn("outside a halt", why)
+        with open(os.path.join(self.root, "HALT"), "w") as halt:
+            halt.write("2026-12-29T00:00:00Z,scope=launches id=h1 scan red\n")
+        self.assertIn("outside a halt", self.credit(2, "host:/runs/one")[2], "a narrow halt waits for an executed run too")
 
 
 class BackendMark(RegistryCase):
@@ -2811,6 +2814,7 @@ class LoopRunUnderHalt(RegistryCase):
         legacy = "2026-09-01T00:00:00Z legacy reason\nupdate 2026-09-02T00:00:00Z newer reason\n"
         self.assertEqual(registry.halt_reason(legacy), "newer reason")
         self.assertEqual(registry.halt_reason("2026-09-01T00:00:00Z legacy reason\n"), "2026-09-01T00:00:00Z legacy reason")
+        self.assertEqual(registry.halt_reason("2026-12-29T00:00:00Z,scope=launches id=h1 cuda red at abc\n"), "cuda red at abc")
 
 
 class OwedRun(RegistryCase):
@@ -2997,6 +3001,108 @@ class OwedRun(RegistryCase):
         os.unlink(os.path.join(self.root, "HALT"))
         rc, out, err = self.call("run", request("a"), boxes=self.BOXES)
         self.assertEqual((rc, "owed_halt" in out), (0, False), err)
+
+
+class LaunchesHalt(RegistryCase):
+    """A halt of scope ``launches`` (ludics#807; WHAT A HALT ADMITS): runs go on as with no halt, and the halt's
+    one triage owner is still marked."""
+
+    BOXES = "mac rog"
+    PLAIN = "reserved and dispatched in one step (execution run)"
+
+    NARROW = ",scope=launches"
+
+    def halt(self, scope: str = NARROW, generation: str = "h1", where: str = "", reason: str = "scan red at abc, no run reads it") -> None:
+        with open(os.path.join(self.root, where, "HALT"), "w") as f:
+            f.write(f"2026-12-29T00:00:00Z{scope} id={generation} {reason}\n")
+
+    def run_it(self, payload: dict[str, object], action: str = "run") -> tuple[int, Any, str]:
+        return self.call(action, {"box": payload["execution_host"], "request": payload} if action == "window" else payload,
+                         boxes=self.BOXES, slots="mac=4 rog=4")
+
+    def appointed(self, identity: str, halt: str = "h1", worker: str = "t1", **extra: object) -> dict[str, object]:
+        return request(identity, worker=worker, triage_reason="owner of red abc", **extra) | {
+            "triage_boxes": ["mac", "rog"], "triage_halt": halt}
+
+    def test_every_run_goes_on_and_its_record_is_as_with_no_halt(self) -> None:
+        self.halt()
+        loop = request("loop", worker="coordinator", transport="coordinator", purpose="cc integration loop") | {"tip_run": True}
+        for payload in (request("a"), request("owed") | {"owed_run": True}, loop, request("s", standing=True)):
+            with self.subTest(payload["request_id"]):
+                rc, out, err = self.run_it(payload)
+                self.assertEqual(rc, 0, err)
+                self.assertEqual((out["state"], out["history"][-1]["data"]["evidence"]), ("launching", self.PLAIN))
+                self.assertFalse({"owed_halt", "halt_identity"} & set(out), out)
+        self.assertTrue({r["request_id"]: r for r in self.call("list", {})[1]}["loop"]["tip_run"], "the mark is still the record's")
+        self.assertEqual(self.run_it(request("r", execution_host="rog"), "reserve")[0], 0)
+        rc, _, err = self.call("dispatch", {"request_id": "r", "evidence": "unit"}, boxes=self.BOXES)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.call("conclude", {"request_id": "r", "verdict": "not-launched", "log": "l", "evidence": "unit"})[0], 0)
+        rc, out, err = self.run_it(request("w", kind="measurement", execution_host="rog"), "window")
+        self.assertEqual((rc, out and out["window"]), (0, True), err)
+
+    def test_the_same_requests_are_refused_once_the_halt_is_widened(self) -> None:
+        self.halt()
+        self.assertEqual(self.run_it(request("held"), "reserve")[0], 0)
+        asked: list[dict[str, object]] = [request("a"), request("held"), request("m", kind="measurement")]
+        self.assertEqual(self.call("halted", {"requests": asked}, boxes=self.BOXES)[:2], (0, {}))
+        # The last is an older copy's update given the narrow marker itself as its reason.
+        for scope, reason in (("", "red"), (",scope=all", "red"), (",scope=some", "red"),
+                              ("", "2026-12-29T00:00:00Z,scope=launches id=h1 scan red")):
+            with self.subTest(scope=scope, reason=reason):
+                self.halt(scope, reason=reason)
+                self.assertEqual(list(self.call("halted", {"requests": asked}, boxes=self.BOXES)[1]), ["a", "held", "m"])
+                self.assertIn("ordinary dispatch refused", self.run_it(request("held"))[2])
+                self.assertIn("ordinary reservations refused", self.run_it(request("a"))[2])
+
+    def test_the_halt_s_triage_still_has_one_owner(self) -> None:
+        self.halt()
+        rc, out, err = self.run_it(self.appointed("t1-mac", standing=True))
+        self.assertEqual((rc, out and (out["halt_identity"], out["triage_boxes"])), (0, ("h1", ["mac", "rog"])), err)
+        for payload in (self.appointed("t2-rog", worker="t2", standing=True, execution_host="rog"),
+                        request("bare", worker="t2", triage_reason="mine too", execution_host="rog")):
+            self.assertIn("the halt's triage has one owner, so worker t2 is refused", self.run_it(payload)[2])
+        self.assertIn("(one triage record per box)", self.run_it(request("t1-bare", worker="t1", triage_reason="again")
+                                                                 | {"triage_boxes": ["mac", "rog"]})[2])
+        # The same halt, widened: the triage is the one it was, and everyone else is now refused.
+        self.halt("")
+        rc, out, err = self.run_it(self.appointed("t1-rog", execution_host="rog"))
+        self.assertEqual((rc, out and out["halt_identity"]), (0, "h1"), err)
+
+    def test_an_appointed_owner_s_other_requests_are_ordinary(self) -> None:
+        self.halt()
+        self.assertEqual(self.run_it(self.appointed("t1-mac", standing=True))[0], 0)
+        for payload in (self.appointed("one"), self.appointed("two"), self.appointed("stale", "h0", standing=True)):
+            rc, out, err = self.run_it(payload)
+            self.assertEqual(rc, 0, err)
+            self.assertFalse({"halt_identity", "triage_boxes"} & set(out) or "triage_reason" in out["request"], out)
+        self.halt("", "h2")
+        self.assertIn("appointed under halt h1, but the standing halt is h2", self.run_it(self.appointed("late", standing=True))[2])
+
+    def test_a_triage_record_of_an_ended_halt_is_not_dispatched(self) -> None:
+        self.halt()
+        self.assertEqual(self.run_it(request("t", triage_reason="red"), "reserve")[0], 0)
+        self.halt(generation="h2")
+        self.assertIn("belongs to a different or ended halt", self.run_it(request("t", triage_reason="red"))[2])
+
+    def test_the_wider_of_two_halts_decides(self) -> None:
+        own = os.path.join("leases", "mine")
+        os.makedirs(os.path.join(self.root, own))
+        for n, (fleet, wave, owner) in enumerate(((self.NARROW, "", "w1"), ("", self.NARROW, "f1"), ("", "", "f1"),
+                                                  (self.NARROW, self.NARROW, None))):
+            with self.subTest(fleet=fleet, wave=wave), as_lease(os.path.join(self.root, own), "live\tmine\tme\t2026-12-29\to/r"):
+                self.halt(fleet, "f1")
+                self.halt(wave, "w1", own)
+                refused = self.call("halted", {"requests": [request("a")]}, boxes=self.BOXES)[1]
+                self.assertEqual(bool(refused), owner is not None)
+                if owner is not None:   # the halt that refuses runs is the one an admitted run's record names
+                    rc, out, err = self.run_it(request(f"owed-{n}") | {"owed_run": True})
+                    self.assertEqual((rc, out and out["owed_halt"]), (0, owner), err)
+        self.halt(self.NARROW, "f1")
+        self.halt("", "w1", own)
+        with as_lease(os.path.join(self.root, own), "live\tmine\tme\t2026-12-29\to/r"):
+            rc, out, err = self.run_it(self.appointed("t1-rog", "w1", execution_host="rog"))
+            self.assertEqual((rc, out and out["halt_identity"]), (0, "w1"), "the wave's owner runs on: " + err)
 
 
 @unittest.skipIf(os.geteuid() == 0, "root reads past a mode: the EACCES cases need an unprivileged user")

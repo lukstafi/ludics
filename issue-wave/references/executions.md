@@ -837,16 +837,16 @@ survive adoption as they stand: the adopter reconciles the window's measurement 
 record, and its conclusion restores the suspended reservations, during a halt too. A suspended
 reservation is not reconciled (the window owns its state until then), though it may be concluded.
 
-A halt refuses ordinary reservations and dispatch, and new work only: records dispatched before
-it keep their slot batches and legs. A wave's own halt (`halt`) refuses that wave's; the
-fleet-wide one (`halt --fleet`) refuses every wave's, and while it stands it is the halt every
-request is read against. Repeating `halt` to update its reason keeps it the same halt, including
-after coordinator adoption; only a resume followed by a new halt makes another. A halt admits
+A halt of scope `launches` refuses no run. Any other refuses ordinary reservations and dispatch, and
+new work only: records dispatched before it keep their slot batches and legs. A wave's own halt (`halt`) refuses that wave's; the
+fleet-wide one (`halt --fleet`) refuses every wave's, and is the one read unless
+only the wave's refuses runs. Repeating `halt` keeps it the same halt, after adoption too; only a
+resume and a new halt make another. Under `launches`, requests from `wave prep --triage`'s
+files are the triage's only when standing, and loop and owed runs name no halt. Under `all`, a halt admits
 three kinds of record:
 
 - **The triage owner's.** The named regression-triage owner's reservations may carry a nonempty
-  `triage_reason` only while a halt is active, and their dispatch is allowed during it;
-  premarking ordinary reservations as future triage is refused. A triage reservation is bound to that halt and cannot dispatch after it ends or
+  `triage_reason` only while a halt is active, and their dispatch is allowed during it. A triage reservation is bound to that halt and cannot dispatch after it ends or
   during a later halt; its box stays reserved until reconciled. One owner holds the halt's
   triage, on several boxes: a payload carries `"triage_boxes": ["<box>", ...]` beside the
   request, as it carries `checkout` - the canonical boxes the red reproduces on, the record's
@@ -859,7 +859,7 @@ three kinds of record:
   was admitted, keep the first and retry the second, never roll it back. To change the list,
   conclude the triage's records: once none is outstanding, the next triage request founds a new
   one. The registry does not check that the owner is the board's named triage worker: hold it
-  to that, so the exception is never a general bypass for ordinary work. `wave prep --triage
+  to that. `wave prep --triage
   "<reason>" [--triage-boxes <box,...>]` appoints the owner: it writes the triple, with the halt's
   id as `triage_halt`, into the task's payloads and assign base (the witness's too), and the
   reason and id into its launch record. Each reservation from them is that halt's triage while it
@@ -875,7 +875,7 @@ three kinds of record:
   PR in review owes, a triage owner's too (`owed_halt` names the halt). Others are refused before
   any wake.
 
-How a halt keeps its identity is `lease.py`'s; the rest is `registry.py`'s.
+`lease.py` and `registry.py` hold the rules.
 
 For live validation reserve one box, run one existing bounded verification command at a recorded
 SHA, retain the actual handle/log/verdict and conclude. Lack of hardware access remains a

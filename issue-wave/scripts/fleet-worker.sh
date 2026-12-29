@@ -365,8 +365,10 @@
 #                          # UNCHECKED <repo>#<N> per head; a failed fetch stops, the rest NOT
 #                          # CHECKED; exit 0 no hits, 1 hits, 4 a head unchecked or the list
 #                          # incomplete (lib/ludics/fleetworker/siblingscan.py)
-#   fleet-worker.sh halt [--fleet] <reason> | resume-launches [--fleet] | halted   # your wave's halt, or
-#                          # with --fleet the one that stops every wave; halted reads both
+#   fleet-worker.sh halt [--fleet] [--scope launches|all] <reason> | resume-launches [--fleet] | halted   # your wave's
+#                          # halt, or with --fleet the one that stops every wave; halted reads both. --scope launches
+#                          # refuses new workers only, runs go on: the reason says why none depends on the red. No
+#                          # scope is all, on an update too, which never narrows a halt (lease.py, THE HALT'S SCOPE)
 #   fleet-worker.sh board set [--create] [--new-row] <wave> <task> <key>=<value>...   # the wave board,
 #                          # one JSON document per wave under FLEET_ANCHOR_STATE/boards (ludics-lite#619): a
 #                          # task's row, each key set; any text in a value, split at the first `=`;

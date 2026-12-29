@@ -1796,6 +1796,15 @@ class Queue(DriveCase):
             self.assertIn(f"DRIVE ATTENTION {cue[:3]} launch: {cue}", out)
         self.assertEqual(self.ledger(), [(-1, "launch", "attention"), (-1, "launch", "attention")], "final: each told once")
 
+    def test_a_launches_halt_holds_the_queue_and_cues_its_triage_owner(self) -> None:
+        self.triage_queue()
+        self.state = "RUNNING"
+        self.rc["halted"], self.out["halted"] = 1, self.HALT.replace(" id=H1 ", ",scope=launches id=H1 ")
+        with self.world():
+            self.once()
+        self.assertEqual(self.launched(), [])
+        self.assertEqual([cue[:48] for cue in self.attention()], [f"{task} is due as the triage owner of halt H1: its tr" [:48] for task in ("t51", "t54")])
+
     def test_drained_legs_and_triage_boxes_warn_once_per_box_only_at_the_cue(self) -> None:
         self.legs("mac")
         self.queue({"task": "t51", "profile": "sol", "host": "far", "triage": self.REASON,

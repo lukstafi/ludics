@@ -478,7 +478,7 @@ command leaves in the worktree is the run's, as for the run report; and a stop e
 run.
 
 THE HALT (ludics-lite#796). A leg reads no halt: the registry refuses new reservations and dispatch
-under one, so the only records a leg can find newly dispatched there are the halt's triage owner's,
+under one of scope ``all``, so the only records a leg can find newly dispatched there are the halt's triage owner's,
 one on each box its triage names (registry.py's THE HALT'S TRIAGE). A record dispatched before the
 halt keeps its legs, as it keeps its slot batches: a halt launches nothing new, and is no pause.
 

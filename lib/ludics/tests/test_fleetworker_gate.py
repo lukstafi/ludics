@@ -11,6 +11,7 @@ import io
 import types
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -22,7 +23,7 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
-from ludics.fleetworker import gate, lease
+from ludics.fleetworker import gate, lease, registry, tiprun, wavedrive
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.gate import Read, advisory_red_jobs, verdict_line
 from ludics.fleetworker.transport import Done
@@ -105,6 +106,166 @@ class TriagePin(unittest.TestCase):
             os.remove(os.path.join(tmp, "HALT"))
             os.remove(wave_halt)
             self.assertEqual(self.anchor(tmp, lease.HALT_GENERATION, "mine").stdout, "halt absent\n")
+
+
+class HaltScope(unittest.TestCase):
+    """lease.py's THE HALT'S SCOPE (ludics#807), on the far side's own scripts: what ``halt`` writes, which of
+    two halts is read, and that a scope moves neither ``halted``'s form nor a launch's refusal."""
+
+    LAUNCHES = "2026-12-29T00:00:00Z,scope=launches id=w1 scan red at abc, no run reads it\n"
+    ALL = "2026-12-29T00:00:00Z id=w1 cc red at abc\n"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="ludics-halt-scope.")
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.wave_halt = os.path.join(self.tmp, "leases", "l1", "HALT")
+        self.fleet_halt = os.path.join(self.tmp, "HALT")
+        os.makedirs(os.path.dirname(self.wave_halt))
+        with open(os.path.join(self.tmp, "leases", "l1", "lease"), "w", encoding="utf-8") as f:
+            f.write("host=test\ntoken=mine\nsince=now\nrepo=o/r\n")
+
+    def anchor(self, script: str, *args: str) -> tuple[int, str]:
+        done = subprocess.run(["/bin/bash", "-c", script, "bash", *args], env={**os.environ, "ANCHOR_STATE": self.tmp, "BOX": "test"},
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(done.stderr, "")
+        return done.returncode, done.stdout
+
+    def write(self, path: str, text: str | None) -> None:
+        if text is None:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(path)
+            return
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def halt(self, *args: str) -> str:
+        """One ``halt`` far side over the wave's marker (the mutation prelude's ``mine`` given): its output."""
+        rc, out = self.anchor(f"mine={shlex.quote(os.path.dirname(self.wave_halt))}\n" + lease.HALT, "wave", *args)
+        self.assertEqual(rc, 0, out)
+        return out
+
+    def marker(self) -> str:
+        """The wave's marker, the time in its first word written ``T``."""
+        with open(self.wave_halt, encoding="utf-8") as f:
+            return re.sub(r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", "T", f.read())
+
+    def test_both_readers_take_the_one_exact_form_for_launches(self) -> None:
+        stamp = "2026-12-29T00:00:00Z"
+        narrow = f"{stamp},scope=launches"
+        cases = ((f"{narrow} id=h1 scan red\n", True), (f"{narrow} id=h1 \nsecond line\n", True), (f"{stamp} id=h1 scan red\n", False),
+                 (f"{stamp},scope=all id=h1 red\n", False), (f"{stamp},scope=launches-x id=h1 red\n", False),
+                 (f"{stamp},x,scope=launches id=h1 red\n", False), (",scope=launches id=h1 red\n", False),
+                 (f"{narrow} legacy red\n", False), (f"{narrow} id= red\n", False), (f"{narrow}  id=h1 red\n", False),
+                 # What an older ``halt`` writes of a reason that copies the mark, its id kept, minted or (the oldest) none.
+                 (f"{stamp} id=h1 {narrow} id=h1 red\n", False), (f"{stamp} {narrow} id=h1 red\n", False),
+                 (f"{stamp} id=h1 red\n{narrow} id=h1 red\n", False), (f"{stamp} legacy\nupdate {narrow} id=h1 x\n", False), ("", False))
+        for text, launches in cases:
+            with self.subTest(text=text):
+                self.write(self.fleet_halt, text)
+                rc, _ = self.anchor(lease.HALT_STATE + 'read_halt "$ANCHOR_STATE" && launches_only')
+                self.assertEqual((rc == 0, registry.LAUNCHES_ONLY.match(text) is not None), (launches, launches))
+
+    def test_a_halt_writes_its_scope_and_the_wider_one_stands(self) -> None:
+        self.assertEqual(self.halt("cc red", "h1", "all"), "HALTED: launches refused until resume-launches -- cc red\n")
+        self.assertEqual(self.marker(), "T id=h1 cc red\n", "no scope: the marker every older copy writes")
+        self.assertIn("\nscope all: the standing halt refuses runs too, and the wider scope stands", self.halt("scan red", "h2", "launches"))
+        self.assertEqual(self.marker(), "T id=h1 scan red\n")
+        self.write(self.wave_halt, None)
+        self.assertIn("\nscope launches: this halt refuses new workers only", self.halt("scan red", "h3", "launches"))
+        self.halt("scan red, owner t1", "h4", "launches")
+        self.assertEqual(self.marker(), "T,scope=launches id=h3 scan red, owner t1\n", "repeated, it stays")
+        with open(self.wave_halt, encoding="utf-8") as f:
+            copied = f.read().rstrip("\n")
+        self.assertIn("\nscope all: widened from launches", self.halt("not only a scan", "h5", "all"))
+        self.assertEqual(self.marker(), "T id=h3 not only a scan\n", "the same halt, wider")
+        self.halt(copied, "h6", "all")
+        self.assertEqual(self.marker(), f"T id=h3 {copied}\n", "a copied marker is a reason")
+        self.write(self.wave_halt, "2026-01-01T00:00:00Z legacy reason\n")
+        self.assertIn("\nscope all: the standing halt has no id", self.halt("scan red", "h7", "launches"))
+        self.assertRegex(self.marker(), r"\AT legacy reason\nupdate \S+ scan red\n\Z")
+
+    def test_the_reason_read_back_is_the_one_given(self) -> None:
+        reason = "scan red at abc1234, test=foo.bar, no run reads it"
+        for scope in ("launches", "all"):
+            self.write(self.wave_halt, None)
+            self.halt(reason, "0a1b2c3d-1111-4222-8333-44445555aaaa", scope)
+            with open(self.wave_halt, encoding="utf-8") as f:
+                read = registry.halt_reason(f.read())
+            self.assertEqual((read, tiprun.halt_shapes(read)), (reason, (["abc1234"], ["foo.bar"])), "its commit and test, none of the id's")
+
+    def test_a_scoped_halt_reads_as_any_halt_to_whoever_does_not_know_the_scope(self) -> None:
+        gate_args = ["LAUNCH", "test", "0", "mine", "1", "o/r"]
+        for path, said in ((self.wave_halt, "HALTED "), (self.fleet_halt, "HALTED fleet-wide ")):
+            with self.subTest(said):
+                self.write(path, self.LAUNCHES)
+                rc, out = self.anchor(lease.HALTED, "mine")
+                self.assertEqual((rc, out), (1, said + self.LAUNCHES))
+                found = wavedrive.HALT_LINE.match(out)
+                self.assertEqual(found and found.group(1), "w1", "the driver's read of the halt's id")
+                self.assertEqual(registry.halt_generation(self.LAUNCHES), "w1")
+                self.assertEqual(self.anchor(lease.HALT_GENERATION, "mine"), (0, "halt present w1\n"))
+                self.assertEqual(self.anchor(lease.ANCHOR_GATE + lease.TRIAGE_READ, "WAVE PREP", "t1", "1", "mine", "1", "o/r"),
+                                 (0, "TRIAGE HALT w1\n"))
+                rc, out = self.anchor(lease.ANCHOR_GATE, *gate_args)
+                self.assertEqual((rc, "LAUNCH REFUSED test: launches halted" in out), (1, True), "no new worker under either scope")
+                self.assertEqual(self.anchor(lease.ANCHOR_GATE, *gate_args, "w1"), (0, ""), "but its own triage owner")
+                self.write(path, None)
+
+    def test_the_wider_of_two_halts_is_read_the_fleet_wide_one_on_a_tie(self) -> None:
+        fleet_launches, fleet_all = (text.replace("w1", "f1") for text in (self.LAUNCHES, self.ALL))
+        for fleet, wave, read in ((fleet_launches, self.ALL, "HALTED " + self.ALL + "HALTED fleet-wide " + fleet_launches), (fleet_launches, self.LAUNCHES, "HALTED fleet-wide " + fleet_launches),
+                                  (fleet_all, self.LAUNCHES, "HALTED fleet-wide " + fleet_all), (fleet_all, self.ALL, "HALTED fleet-wide " + fleet_all),
+                                  (fleet_launches, None, "HALTED fleet-wide " + fleet_launches)):
+            with self.subTest(fleet=fleet, wave=wave):
+                self.write(self.fleet_halt, fleet)
+                self.write(self.wave_halt, wave)
+                self.assertEqual(self.anchor(lease.HALTED, "mine"), (1, read))
+        # A caller whose lease cannot be read is still told of the fleet-wide halt.
+        os.mkdir(os.path.join(self.tmp, "leases", "odd"))
+        os.mkdir(os.path.join(self.tmp, "leases", "odd", "lease"))
+        self.assertEqual(self.anchor(lease.HALTED, "nobody"), (1, "HALTED fleet-wide " + fleet_launches))
+
+    def test_a_wave_s_triage_owner_is_not_launched_past_a_fleet_wide_halt(self) -> None:
+        self.write(self.fleet_halt, self.LAUNCHES.replace("w1", "f1"))
+        self.write(self.wave_halt, self.ALL)
+        for pin, why in (("w1", "halted fleet-wide, and the triage was appointed under halt w1, not this one -- 2026-12-29T00:00:00Z,scope=launches id=f1"),
+                         ("f1", "halted, and the triage was appointed under halt f1, not this one -- 2026-12-29T00:00:00Z id=w1")):
+            rc, out = self.anchor(lease.ANCHOR_GATE, "LAUNCH", "test", "0", "mine", "1", "o/r", pin)
+            self.assertEqual((rc, why in out), (1, True), out)
+        self.write(self.fleet_halt, None)
+        self.assertEqual(self.anchor(lease.ANCHOR_GATE, "LAUNCH", "test", "0", "mine", "1", "o/r", "w1"), (0, ""))
+
+    def test_the_command_line(self) -> None:
+        cfg = cast(Config, types.SimpleNamespace(lock_wait="1"))
+        sent: list[list[str]] = []
+
+        def far(_cfg: object, _script: str, args: list[str], *_rest: object) -> int:
+            sent.append(args[3:5] + args[6:])
+            return 0
+
+        with (mock.patch.object(lease, "_anchor", side_effect=far), mock.patch.object(lease, "check_identity"),
+              mock.patch.object(lease, "my_token", return_value="t")):
+            for args, want in ((["red"], ["wave", "red", "all"]), (["launches", "are", "red"], ["wave", "launches are red", "all"]),
+                               (["--scope", "launches", "scan", "red"], ["wave", "scan red", "launches"]),
+                               (["--scope", "all", "red"], ["wave", "red", "all"]),
+                               (["--fleet", "--scope", "launches", "r"], ["fleet", "r", "launches"]),
+                               (["--scope", "launches", "--fleet", "r"], ["fleet", "r", "launches"]),
+                               # After --fleet the rest was always the reason, one that begins with -- included.
+                               (["--fleet", "--wait is broken on every box"], ["fleet", "--wait is broken on every box", "all"]),
+                               (["--fleet", "--wait", "is", "broken"], ["fleet", "--wait is broken", "all"])):
+                self.assertEqual((lease.cmd_halt(cfg, args), sent.pop()), (0, want))
+            for args, why in ((["--scope", "runs", "r"], "halt: one --scope, launches"), (["--scope"], "halt: one --scope, launches"),
+                              (["--scope", "all", "--scope", "launches", "r"], "halt: one --scope, launches"),
+                              (["--fleet", "--scope", "launches", "--scope", "all", "r"], "halt: one --scope, launches"),
+                              (["--wide", "r"], "unknown option --wide"), (["--scope", "launches"], "halt: give the reason"),
+                              (["--scope", "launches", " "], "a reason that says why no run depends on the red")):
+                with self.subTest(args=args), self.assertRaises(cli.Exit) as died:
+                    lease.cmd_halt(cfg, args)
+                self.assertIn(why, died.exception.message)
+            with self.assertRaises(cli.Exit):
+                lease.cmd_resume_launches(cfg, ["--scope", "launches"])
+        self.assertEqual(sent, [], "nothing halted on a usage error")
 
 
 class PinnedRedReason(unittest.TestCase):
