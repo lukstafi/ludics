@@ -1291,12 +1291,12 @@ class Heartbeat(unittest.TestCase):
 
     def test_a_reissued_halt_keeps_its_signature_in_either_scope(self) -> None:
         wave_s, fleet = "HALTED {} id=1 red at aaa", "HALTED fleet-wide {} id=1 red at aaa"
-        for form in (wave_s, fleet):
+        narrow = "HALTED {},scope=launches id=1 red at aaa"
+        for form in (wave_s, fleet, narrow):
             self.assertEqual(wave.halt_signature((form.format("2026-11-23T12:00:00Z"),)),
                              wave.halt_signature((form.format("2026-11-23T12:05:00Z"),)), form)
         self.assertNotEqual(wave.halt_signature((wave_s.format("2026-11-23T12:00:00Z"),)),
                             wave.halt_signature((fleet.format("2026-11-23T12:00:00Z"),)), "the scope is part of the halt")
-        narrow = "HALTED {} id=1 scope=launches@1 red at aaa"
         self.assertNotEqual(wave.halt_signature((wave_s.format("2026-11-23T12:00:00Z"),)),
                             wave.halt_signature((narrow.format("2026-11-23T12:00:00Z"),)), "widening a launches halt wakes")
 

@@ -57,13 +57,11 @@ is not covered.
 THE HALT'S SCOPE (ludics#807). A halt of either scope refuses new workers (``launch``, ``gate``, ``wave
 prep``, the driver's queue). ``all`` also refuses runs, as registry.py's WHAT A HALT ADMITS says;
 ``launches`` refuses none, for a red no run depends on, which the reason must explain (``halt`` cannot
-check that it does). A marker is ``<stamp> id=<id> <reason>``, and only the exact word
-``scope=launches@<id>``, that same id, between the id and the reason makes it ``launches``: a marker with
-no id, no scope word or another word there is ``all``. The id is minted when the halt is set, so no reason
-an older copy writes, ``scope=launches ...`` included, is taken for a scope unless it copies this halt's own
-word. An older copy takes the word for the reason's first, so it reads a full halt, and its update, which
-drops the word, widens the halt. ``halt`` writes no word for ``all``, except ``scope=all@<id>`` before a
-reason that itself begins with a word of this halt's.
+check that it does). The scope is in the marker's first word: ``<time>,scope=launches id=<id> <reason>``.
+Every other marker is ``all``, ``<time> id=<id> <reason>`` as ever. Every ``halt``, the oldest copy's
+included, makes that word from the clock and puts the caller's text after it, so no older copy writes or
+keeps the mark, whatever reason it is given: its update of a ``launches`` halt widens it. Older readers skip
+the word, so they read a full halt with the same id and reason. Boundary: a first word written by hand.
   - Over a standing halt, ``halt`` keeps the id and the wider scope, whichever was asked first; only
     ``resume-launches`` and a new halt narrow it.
   - Where the fleet-wide halt and the wave's own both stand, the wider is the one read, the
@@ -248,7 +246,7 @@ HALT_STATE = r"""read_halt() {
   halt_present=1
 }
 launches_only() {
-  [ -n "$(printf '%s\n' "$halt_text" | sed -n '1s/^[^ ][^ ]* id=\([^ ][^ ]*\) scope=launches@\1 .*$/yes/p')" ]
+  [ -n "$(printf '%s\n' "$halt_text" | sed -n '1s/^[^ ,][^ ,]*,scope=launches id=[^ ][^ ]* .*$/yes/p')" ]
 }
 standing_halt() {
   halt_scope=" fleet-wide" halt_passed=
@@ -529,12 +527,11 @@ if [ "$halt_present" = 1 ]; then
     scope=all note="scope all: the standing halt refuses runs too, and the wider scope stands -- to narrow it, resume-launches, then halt --scope launches (a new halt)"
   fi
 fi
-word=
-case "$scope:$2" in
-  launches:*) word="scope=launches@$halt_id "; note="scope launches: this halt refuses new workers only, no reservation and no window -- its reason must say why no run depends on the red" ;;
-  "all:scope="*"@$halt_id "*) word="scope=all@$halt_id " ;;
-esac
-if ! printf '%s id=%s %s%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$halt_id" "$word" "$2" > "$halt" 2>/dev/null || ! read_halt "$dir" || [ "$halt_present" != 1 ]; then
+stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+if [ "$scope" = launches ]; then
+  stamp="$stamp,scope=launches" note="scope launches: this halt refuses new workers only, no reservation and no window -- its reason must say why no run depends on the red"
+fi
+if ! printf '%s id=%s %s\n' "$stamp" "$halt_id" "$2" > "$halt" 2>/dev/null || ! read_halt "$dir" || [ "$halt_present" != 1 ]; then
   echo "HALT FAILED: cannot write $halt on $BOX -- NOT halted"; exit 1
 fi
 echo "$said: launches refused until resume-launches -- $2"

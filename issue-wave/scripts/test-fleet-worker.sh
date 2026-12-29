@@ -4349,9 +4349,9 @@ first_id=$(sed -n '1s/^[^ ]* id=\([^ ]*\) .*/\1/p' "$wave_halt")
 [ -n "$first_id" ] && grep -q "^[^ ]* id=$first_id second reason$" "$wave_halt" && ok "a re-halt keeps the halt's identity, with the new reason" || ko "re-halt identity: $(cat "$wave_halt")"
 "$FW" resume-launches >/dev/null
 # ludics#807 (lease.py's THE HALT'S SCOPE): launches stops new workers alone, by an explicit word; the wider
-# scope stands over a repeat, and a reason that begins with the word is still a reason.
+# scope stands over a repeat.
 expect "halt --scope launches says what it refuses" 0 "^scope launches: this halt refuses new workers only, no reservation and no window" -- "$FW" halt --scope launches "scan red, no run reads it"
-expect "...halted shows it after the id, exit 1 as ever" 1 "^HALTED [^ ]* id=\([^ ]*\) scope=launches@\1 scan red, no run reads it$" -- "$FW" halted
+expect "...halted shows it after the time, exit 1 as ever" 1 "^HALTED [^ ,]*Z,scope=launches id=[^ ]* scan red, no run reads it$" -- "$FW" halted
 expect "...the gate refuses" 1 "GATE REFUSED native-worker: launches halted -- " -- "$FW" gate --target-repo example/project
 printf '%s\n' '{"request_id":"scoped","wave":"w","worker":"w","transport":"cli","purpose":"fixture","agent_host":"testbox","execution_host":"testbox","repository":"example/project","requested_revision":"origin/master","kind":"correctness"}' > "$TMP/scoped.json"
 expect "...and an ordinary run is admitted" 0 '"state": "launching"' -- env FLEET_BOXES=testbox "$FW" execution run "$TMP/scoped.json"
@@ -4362,9 +4362,6 @@ expect "an update that names no scope widens it" 0 "^scope all: widened from lau
 [ "$(halt_id)" = "$narrow_id" ] && ok "...the same halt" || ko "widening moved the halt: $(cat "$wave_halt")"
 expect "......under which that run is refused" 1 "launches halted; ordinary reservations refused" -- env FLEET_BOXES=testbox "$FW" execution run "$TMP/scoped2.json"
 expect "...and no update narrows it" 0 "^scope all: the standing halt refuses runs too, and the wider scope stands" -- "$FW" halt --scope launches "scan red"
-expect "a reason that begins with the scope word is a reason" 0 "^HALTED: launches refused until resume-launches -- scope=launches is a word$" -- "$FW" halt "scope=launches is a word"
-expect "...in the bytes an older copy writes, and refusing runs" 1 "^HALTED [^ ]* id=$narrow_id scope=launches is a word$" -- "$FW" halted
-expect "......to a run as well" 1 "launches halted; ordinary reservations refused" -- env FLEET_BOXES=testbox "$FW" execution run "$TMP/scoped2.json"
 expect "an unknown scope is a usage error" 2 "halt: one --scope, launches (new workers only) or all" -- "$FW" halt --scope runs "scan red"
 "$FW" resume-launches >/dev/null
 # Two waves (ludics#1429): each launches only into its own repositories; a wave's halt stops that

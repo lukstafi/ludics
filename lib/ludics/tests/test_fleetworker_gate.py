@@ -23,7 +23,7 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
-from ludics.fleetworker import gate, lease, registry, wavedrive
+from ludics.fleetworker import gate, lease, registry, tiprun, wavedrive
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.gate import Read, advisory_red_jobs, verdict_line
 from ludics.fleetworker.transport import Done
@@ -112,7 +112,7 @@ class HaltScope(unittest.TestCase):
     """lease.py's THE HALT'S SCOPE (ludics#807), on the far side's own scripts: what ``halt`` writes, which of
     two halts is read, and that a scope moves neither ``halted``'s form nor a launch's refusal."""
 
-    LAUNCHES = "2026-12-29T00:00:00Z id=w1 scope=launches@w1 scan red at abc, no run reads it\n"
+    LAUNCHES = "2026-12-29T00:00:00Z,scope=launches id=w1 scan red at abc, no run reads it\n"
     ALL = "2026-12-29T00:00:00Z id=w1 cc red at abc\n"
 
     def setUp(self) -> None:
@@ -146,20 +146,20 @@ class HaltScope(unittest.TestCase):
         return out
 
     def marker(self) -> str:
+        """The wave's marker, the time in its first word written ``T``."""
         with open(self.wave_halt, encoding="utf-8") as f:
-            return f.read().partition(" ")[2]
+            return re.sub(r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", "T", f.read())
 
     def test_both_readers_take_the_one_exact_form_for_launches(self) -> None:
         stamp = "2026-12-29T00:00:00Z"
-        cases = ((f"{stamp} id=h1 scope=launches@h1 scan red\n", True), (f"{stamp} id=h1 scope=launches@h1 \nsecond line\n", True),
-                 (f"{stamp} id=h1 scan red\n", False), (f"{stamp} id=h1 scope=all@h1 scan red\n", False),
-                 (f"{stamp} id=h1 scope=launches broke dispatch, owner t807\n", False), (f"{stamp} id=h1 scope=launches@h2 red\n", False),
-                 (f"{stamp} id=h1 scope=launches@ red\n", False),
-                 (f"{stamp} id=h1 launches are broken\n", False), (f"{stamp} id=h1 all red\n", False),
-                 (f"{stamp} id=h1 scope=launches@h1x red\n", False), (f"{stamp} id=h1 scope=some@h1 red\n", False),
-                 (f"{stamp} id=h1  scope=launches@h1 red\n", False), (f"{stamp} id=h1 red scope=launches@h1 x\n", False),
-                 (f"{stamp} id=h1 scope=all@h1 scope=launches@h1 is a word\n", False), (f"{stamp} id= scope=launches@ red\n", False),
-                 (f"{stamp} scope=launches@h1 red\n", False), (f"{stamp} legacy\nupdate {stamp} id=h1 scope=launches@h1 x\n", False), ("", False))
+        narrow = f"{stamp},scope=launches"
+        cases = ((f"{narrow} id=h1 scan red\n", True), (f"{narrow} id=h1 \nsecond line\n", True), (f"{stamp} id=h1 scan red\n", False),
+                 (f"{stamp},scope=all id=h1 red\n", False), (f"{stamp},scope=launches-x id=h1 red\n", False),
+                 (f"{stamp},x,scope=launches id=h1 red\n", False), (",scope=launches id=h1 red\n", False),
+                 (f"{narrow} legacy red\n", False), (f"{narrow} id= red\n", False), (f"{narrow}  id=h1 red\n", False),
+                 # What an older ``halt`` writes of a reason that copies the mark, its id kept, minted or (the oldest) none.
+                 (f"{stamp} id=h1 {narrow} id=h1 red\n", False), (f"{stamp} {narrow} id=h1 red\n", False),
+                 (f"{stamp} id=h1 red\n{narrow} id=h1 red\n", False), (f"{stamp} legacy\nupdate {narrow} id=h1 x\n", False), ("", False))
         for text, launches in cases:
             with self.subTest(text=text):
                 self.write(self.fleet_halt, text)
@@ -168,24 +168,31 @@ class HaltScope(unittest.TestCase):
 
     def test_a_halt_writes_its_scope_and_the_wider_one_stands(self) -> None:
         self.assertEqual(self.halt("cc red", "h1", "all"), "HALTED: launches refused until resume-launches -- cc red\n")
-        self.assertEqual(self.marker(), "id=h1 cc red\n", "no scope word: the marker every older copy writes")
+        self.assertEqual(self.marker(), "T id=h1 cc red\n", "no scope: the marker every older copy writes")
         self.assertIn("\nscope all: the standing halt refuses runs too, and the wider scope stands", self.halt("scan red", "h2", "launches"))
-        self.assertEqual(self.marker(), "id=h1 scan red\n")
+        self.assertEqual(self.marker(), "T id=h1 scan red\n")
         self.write(self.wave_halt, None)
         self.assertIn("\nscope launches: this halt refuses new workers only", self.halt("scan red", "h3", "launches"))
         self.halt("scan red, owner t1", "h4", "launches")
-        self.assertEqual(self.marker(), "id=h3 scope=launches@h3 scan red, owner t1\n", "repeated, it stays")
+        self.assertEqual(self.marker(), "T,scope=launches id=h3 scan red, owner t1\n", "repeated, it stays")
+        with open(self.wave_halt, encoding="utf-8") as f:
+            copied = f.read().rstrip("\n")
         self.assertIn("\nscope all: widened from launches", self.halt("not only a scan", "h5", "all"))
-        self.assertEqual(self.marker(), "id=h3 not only a scan\n", "the same halt, wider")
-        for reason, word in (("scope=launches is a word", ""), ("scope=all is one too", ""),
-                             ("scope=launches@h3 copied", "scope=all@h3 "), ("scope=all@h3 copied", "scope=all@h3 ")):
-            self.halt(reason, "h6", "all")
-            self.assertEqual(self.marker(), f"id=h3 {word}{reason}\n")
-            with open(self.wave_halt, encoding="utf-8") as f:
-                self.assertEqual(registry.halt_reason(f.read()), reason, "the reason read back is the one given")
+        self.assertEqual(self.marker(), "T id=h3 not only a scan\n", "the same halt, wider")
+        self.halt(copied, "h6", "all")
+        self.assertEqual(self.marker(), f"T id=h3 {copied}\n", "a copied marker is a reason")
         self.write(self.wave_halt, "2026-01-01T00:00:00Z legacy reason\n")
         self.assertIn("\nscope all: the standing halt has no id", self.halt("scan red", "h7", "launches"))
-        self.assertRegex(self.marker(), r"\Alegacy reason\nupdate \S+ scan red\n\Z")
+        self.assertRegex(self.marker(), r"\AT legacy reason\nupdate \S+ scan red\n\Z")
+
+    def test_the_reason_read_back_is_the_one_given(self) -> None:
+        reason = "scan red at abc1234, test=foo.bar, no run reads it"
+        for scope in ("launches", "all"):
+            self.write(self.wave_halt, None)
+            self.halt(reason, "0a1b2c3d-1111-4222-8333-44445555aaaa", scope)
+            with open(self.wave_halt, encoding="utf-8") as f:
+                read = registry.halt_reason(f.read())
+            self.assertEqual((read, tiprun.halt_shapes(read)), (reason, (["abc1234"], ["foo.bar"])), "its commit and test, none of the id's")
 
     def test_a_scoped_halt_reads_as_any_halt_to_whoever_does_not_know_the_scope(self) -> None:
         gate_args = ["LAUNCH", "test", "0", "mine", "1", "o/r"]
@@ -222,7 +229,7 @@ class HaltScope(unittest.TestCase):
     def test_a_wave_s_triage_owner_is_not_launched_past_a_fleet_wide_halt(self) -> None:
         self.write(self.fleet_halt, self.LAUNCHES.replace("w1", "f1"))
         self.write(self.wave_halt, self.ALL)
-        for pin, why in (("w1", "halted fleet-wide, and the triage was appointed under halt w1, not this one -- 2026-12-29T00:00:00Z id=f1"),
+        for pin, why in (("w1", "halted fleet-wide, and the triage was appointed under halt w1, not this one -- 2026-12-29T00:00:00Z,scope=launches id=f1"),
                          ("f1", "halted, and the triage was appointed under halt f1, not this one -- 2026-12-29T00:00:00Z id=w1")):
             rc, out = self.anchor(lease.ANCHOR_GATE, "LAUNCH", "test", "0", "mine", "1", "o/r", pin)
             self.assertEqual((rc, why in out), (1, True), out)
