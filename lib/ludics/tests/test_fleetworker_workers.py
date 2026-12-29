@@ -1928,6 +1928,32 @@ check() (
                     self.assertIn("no command is printed, since the server's socket could not be read as a plain absolute path", result.stdout)
                     self.assertNotRegex(result.stdout, "set-environment|kill-server|`")
 
+    def test_a_token_refusals_command_stands_whole_in_what_the_driver_relays(self) -> None:
+        """wavedrive.py keeps 300 characters of a refused launch and the last 200 of a failed unstick (#588)."""
+        box, unset = "minix-amd-linux", "set-environment -gu "
+        env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN", "BASH_ENV")}
+        server = "tmux -S /private/tmp/tmux-501/default "
+        startup = "grep -Hnosi token ~/.zshenv ~/.bashrc ~/.config/fleet/env.sh"
+        for names, held, command in (("GH_TOKEN", "GH_TOKEN", f"{server}{unset}GH_TOKEN"),
+                                     ("GH_TOKEN and GITHUB_TOKEN", "GH_TOKEN GITHUB_TOKEN", f"{server}{unset}GH_TOKEN \\; {unset}GITHUB_TOKEN"),
+                                     ("GH_TOKEN", "", startup)):
+            with self.subTest(names=names, held=held):
+                script = f"""{farside.HELPERS}{farside.ghprobe("5")}
+tmux_command() {{ printf %s "tmux -S /private/tmp/tmux-501/default"; }}
+proc_start() {{ echo 0; }}
+tm() {{ case "$1" in show-environment) for v in {held}; do echo "$v=fixture"; done ;; *) return 1 ;; esac; }}   # its probe session is over at once
+tm_new() {{ return 0; }}
+gh_read() {{ ghst=ok gitst=ok ghlast=me ghenv={shlex.quote(names)}; }}
+tmux_gh_check me; echo "$? $tmux_gh_msg"
+"""
+                done = subprocess.run(["bash", "-c", script], text=True, capture_output=True,
+                                      env={**env, "STATE": self.id(), "TMUX_SOCKET": "", "BOX": box, "BOX_IS_LOCAL": "0"})
+                said = done.stdout.rstrip("\n")
+                self.assertTrue(said.startswith("1 "), done)
+                self.assertIn(f"`{command}`", f"LAUNCH REFUSED {box}/t1234: PREFLIGHT REFUSED {box}: {said[2:]}"[:300])
+                self.assertIn(f"`{command}`", f"UNSTICK REFUSED {box}/t1234: {said[2:]}"[-200:])
+                self.assertNotIn("fixture", done.stdout + done.stderr)
+
     def linux_refusal(self, environment: str | None) -> str:
         """check 1's refusal on a Linux box whose /etc/environment is the text given (None: absent)."""
         write = "" if environment is None else f'printf %s {shlex.quote(environment)} > "$HOME/environment"\n'

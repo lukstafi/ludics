@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ludics.fleetworker.farside import PREFLIGHT
+from ludics.fleetworker.farside import GHPROBE, PREFLIGHT
 
 TOKEN_CHECK = 'tokf="' + PREFLIGHT.split('tokf="', 1)[1].split('gh_bound=$gh_timeout', 1)[0]
 
@@ -30,8 +30,8 @@ class TokenFile(unittest.TestCase):
             gh.chmod(0o755)
             uid = os.getuid() if owned else os.getuid() + 1
             listing = f"{mode} 1 {uid} 0 0 Jan 1 00:00 {token}"
-            script = f"""set -eu
-BOX=testbox BOX_IS_LOCAL=1 gh_timeout=5 tok_grep=grep
+            script = GHPROBE + f"""set -eu
+BOX=testbox BOX_IS_LOCAL=1 gh_timeout=5
 bounded() {{ shift; "$@"; }}
 note() {{ printf '%s\\n' "$*"; }}
 ls() {{
