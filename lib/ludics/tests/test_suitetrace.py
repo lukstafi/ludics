@@ -1,6 +1,7 @@
 """ludics.suitetrace (#2036): what the hook records, which names a call reaches, and the verdict on a map."""
 
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -11,7 +12,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from unittest.mock import patch
 
 from ludics import cijobs, cli, owed, proc, suitetrace
@@ -21,6 +22,11 @@ from ludics.checkprompts.registers import SKILL_SCRIPTS
 from ludics.checkprompts.tree import Tree
 
 ROOT = Path(__file__).resolve().parents[3]
+spec = importlib.util.spec_from_file_location("unitrunner", ROOT / "scripts/run-python-tests.py")
+assert spec and spec.loader
+runner: Any = importlib.util.module_from_spec(spec)
+sys.modules["unitrunner"] = runner  # its dataclasses look their module up
+spec.loader.exec_module(runner)
 ONE, TWO = "scripts/test-one.sh", "scripts/test-two.sh"
 # The jobs and suites of a small checkout; `python` and `python-unit` must be there for cijobs.
 SHARED = "Shared setup is what at least 2/3 of a suite's sections reach."
@@ -519,7 +525,21 @@ class Files(Checkout):
         self.assertEqual(suitetrace.was_read(self.tree, names), [])
 
 
+def untraced(root: Path) -> set[str]:
+    """The unit modules that CI's shards run and no trace does."""
+    ran = {f"lib/{module.replace('.', '/')}.py" for module in cast(list[str], runner.modules(root / "lib"))}
+    return ran - {*suitemap.suites(Tree(str(root)))}
+
+
 class Runs(unittest.TestCase):
+    def test_every_unit_module_that_the_shards_run_is_traced(self) -> None:
+        """The shards find a module anywhere below lib/, and the trace and the map in UNITS alone (#2255)."""
+        self.assertEqual(untraced(ROOT), set(), f"put each directly in {owed.UNITS}, where a trace finds it")
+        root, elsewhere = scratch(self), {"lib/test_probe.py", "lib/ludics/tests/sub/test_probe.py"}
+        write(root, dict.fromkeys(elsewhere | {"lib/ludics/__init__.py", "lib/ludics/tests/__init__.py",
+                                               "lib/ludics/tests/sub/__init__.py", "lib/ludics/tests/test_probe.py"}, ""))
+        self.assertEqual(untraced(root), elsewhere)
+
     def test_every_run_of_the_live_jobs_is_dealt_once_and_a_section_by_its_exact_name(self) -> None:
         tree = Tree(str(ROOT))
         jobs = cijobs.read_jobs(tree)

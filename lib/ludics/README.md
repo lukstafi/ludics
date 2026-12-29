@@ -591,6 +591,7 @@ scripts/run-python-tests.py
     scripts/test-python-shards.py
     lib/ludics/tests/test_owed.py
     lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_suitetrace.py
 
 scripts/run-against-base.sh
     scripts/test-run-against-base.sh

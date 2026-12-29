@@ -81,8 +81,8 @@ unit modules reach a name. The exit status is of those traces. So for a unit mod
 
 THE CHANGED MODULES (#2255). ``--changed BASE`` stands for each unit module that differs from BASE, as ``owed``
 reads a diff: added, edited, or renamed to its name here. They are traced and judged as ONE SUITE says of a unit
-module, in one report. With none, both commands say so and exit 0; a removed one is none. A pull request's
-``python`` job runs both, so one that breaks its own module's trace is red there, and not first on a Sunday. Not seen
+module, in one report. With none, both commands say so and exit 0; a removed one is none. The ``python`` job of a
+pull request with one runs both, so one that breaks its own module's trace is red there, and not first on a Sunday. Not seen
 there, and left to the weekly run: a trace that a change to anything else breaks (a harness, the code under test),
 a LEFT OUT line that depends on how many unit modules reach a name, and a fault under another Python than that job's.
 
@@ -254,8 +254,8 @@ def of_suite(found: list[Item], path: str) -> list[Item]:
 
 def of_changes(found: list[Item], base: str) -> list[Item]:
     """THE CHANGED MODULES' runs."""
-    changed = {change.path for change in owed.changes(["--base", base])}
-    return [item for item in found if item.unit and item.suite in changed]
+    changed = cijobs.unit_modules(owed.changes(["--base", base]), Tree("."))
+    return [item for item in found if item.suite in changed]
 
 
 SELECT: Mapping[str, Callable[[list[Item], str], list[Item]]] = {"--only": of_suite, "--changed": of_changes}

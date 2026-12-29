@@ -104,7 +104,7 @@ TOP = frozenset(("name", "on", "permissions", "concurrency", "jobs"))
 JOB_KEYS = frozenset(("name", "needs", "if", "runs-on", "timeout-minutes", "strategy", "env", "steps"))
 STEP_KEYS = frozenset(("name", "if", "uses", "with", "env", "run", "timeout-minutes"))
 ALWAYS = "${{ !cancelled() }}"
-PULL_REQUEST = "${{ !cancelled() && github.event_name == 'pull_request' }}"
+PULL_REQUEST = cijobs.TRACE_STEP.removeprefix("if: ")
 AFTER_FAILURE = "failure() || cancelled()"
 KEY = re.compile(r"([A-Za-z_][A-Za-z0-9_-]*):(?: +(.*))?")
 PLAIN = re.compile(r"[^\s\[\]{}&*!|>%@`'\"#,?:-].*")

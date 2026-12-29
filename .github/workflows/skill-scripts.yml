@@ -298,13 +298,14 @@ jobs:
     timeout-minutes: 5
     outputs:
       skip: ${{ steps.classify.outputs.skip }}
+      units: ${{ steps.classify.outputs.units }}
     steps:
       - uses: actions/checkout@v4
         with:
           # The merge ref and its two parents: the first is the base, so the diff from it is what
           # the pull request changes.
           fetch-depth: 2
-      - name: Name the jobs this pull request can skip
+      - name: Name the jobs this pull request can skip, and whether it changes a unit module
         id: classify
         run: scripts/py -m ludics.cijobs --base HEAD^1 --output "$GITHUB_OUTPUT"
 
@@ -610,7 +611,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2 # as the `changes` job: the base is the merge ref's first parent
+          fetch-depth: ${{ github.event_name == 'pull_request' && needs.changes.outputs.units != 'none' && 2 || 1 }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -620,7 +621,8 @@ jobs:
         run: npx --yes pyright@1.1.414 --pythonplatform Darwin
       - name: Trace the unit modules this pull request changes, as suite-map-weekly.yml will
         # Red when a module fails under the trace or shows a missing job; a LEFT OUT line is only printed.
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        # Skipped once the classification has said that the pull request changes no unit module.
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.units != 'none' }}
         env:
           TRACES: ${{ runner.temp }}/traces
         run: |
