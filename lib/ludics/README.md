@@ -1242,7 +1242,7 @@ fleetworker/farside.py:HOLDERS_READ
     lib/ludics/tests/test_bash_fragments.py
     lib/ludics/tests/test_fleetworker_workers.py
 
-fleetworker/farside.py:LOG fleetworker/farside.py:LOG_LAST_RESULT
+fleetworker/farside.py:LOG fleetworker/farside.py:LOG_LAST_RESULT fleetworker/farside.py:LOG_SINCE_MESSAGE
     issue-wave/scripts/test-fleet-worker.sh "launch /" "codex workers" "gemini workers" "log --last-result"
     issue-wave/scripts/test-cache-misses.py
     lib/ludics/tests/test_bash_fragments.py

@@ -846,12 +846,16 @@ def cmd_log(cfg: Config, args: list[str]) -> int:
     if not valid_name(name):
         die("log: name must be [A-Za-z0-9._-]+")
     lines = "40"
-    last_result = n_given = False
+    last_result = since_message = n_given = False
     rest = args[2:]
     i = 0
     while i < len(rest):
         if rest[i] == "--last-result":
             last_result = True
+            i += 1
+            continue
+        if rest[i] == "--results-since-message":
+            since_message = True
             i += 1
             continue
         if rest[i] != "-n":
@@ -863,7 +867,11 @@ def cmd_log(cfg: Config, args: list[str]) -> int:
     # coordinator parses it for (EXECUTION_REQUEST / EXECUTION_RESULT, the hand-back report).
     if last_result and n_given:
         die("log: --last-result prints the whole final message; -n does not apply to it")
-    if last_result:
+    if since_message and (last_result or n_given):
+        die("log: --results-since-message takes no other option")
+    if since_message:
+        done = run_on(cfg, box, prelude(cfg, box) + farside.LOG_SINCE_MESSAGE, [name])
+    elif last_result:
         done = run_on(cfg, box, prelude(cfg, box) + farside.LOG_LAST_RESULT, [name])
     else:
         done = run_on(cfg, box, prelude(cfg, box) + farside.LOG, [name, lines])

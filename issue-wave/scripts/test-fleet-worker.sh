@@ -4143,6 +4143,30 @@ expect_exact "a claude stream with no result event is one NO RESULT line, exit 1
 jq -cn '{type:"result",subtype:"error_max_turns",is_error:true}' | fixture_stream lr-notext claude
 expect "a last result with no text names its subtype" 1 "^NO RESULT testbox/lr-notext: the latest turn ended (error_max_turns) with no result text$" -- "$FW" log testbox lr-notext --last-result
 expect "an unknown worker stays UNKNOWN, exit 3" 3 "^UNKNOWN testbox/lr-nope" -- "$FW" log testbox lr-nope --last-result
+# log --results-since-message (farside.LOG_SINCE_MESSAGE, ludics#2311): the turns ended since the echo
+# of the message meta `awaiting` names. The CLI's own notice (a replayed user event nobody sent) is
+# no message, and neither a repeated result nor one from before the echo is a turn since.
+since_record() { printf 'awaiting=%s\n' "$2" >> "$ISSUE_WAVE_STATE/workers/$1/meta"; printf '{"type":"user","uuid":"%s"}\n' u1 u2 > "$ISSUE_WAVE_STATE/workers/$1/input.jsonl"; }
+jq -cn '
+  {type:"user",isReplay:true,uuid:"u1",message:{content:"the brief"}},
+  {type:"result",subtype:"success",is_error:false,uuid:"r1",result:"HANDBACK before the message"},
+  {type:"user",isReplay:true,uuid:"u2",message:{content:"continue"}},
+  {type:"result",subtype:"success",is_error:false,uuid:"r2",result:"PLAN_READY\nthe plan\nEND_PLAN_READY"},
+  {type:"user",isReplay:true,uuid:"n1",origin:{kind:"task-notification"},message:{content:"a task finished"}},
+  {type:"result",subtype:"success",is_error:true,uuid:"r3",result:"a limit"},
+  {type:"result",subtype:"success",is_error:false,uuid:"r1",result:"HANDBACK before the message"},
+  {type:"result",subtype:"success",is_error:false,uuid:"r4",result:"Nothing changes."},
+  {type:"assistant",message:{content:[{type:"text",text:"a turn in progress"}]}}' | fixture_stream ls-turns claude
+since_record ls-turns u2
+printf '%s\n' '["PLAN_READY\nthe plan\nEND_PLAN_READY",null,"Nothing changes."]' > "$TMP/want-since"
+expect_exact "--results-since-message lists each turn since the latest message's echo" 0 "$TMP/want-since" -- "$FW" log testbox ls-turns --results-since-message
+printf 'Nothing changes.\n' > "$TMP/want-last"
+expect_exact "...and --last-result still prints the last alone" 0 "$TMP/want-last" -- "$FW" log testbox ls-turns --last-result
+expect "...with no other option beside it" 2 "log: --results-since-message takes no other option" -- "$FW" log testbox ls-turns --results-since-message --last-result
+jq -cn '{type:"user",isReplay:true,uuid:"u1"}, {type:"result",subtype:"success",is_error:false,uuid:"r1",result:"HANDBACK"}' | fixture_stream ls-unread claude
+since_record ls-unread u2
+expect "a message the CLI has not echoed is NO RESULT, never the whole stream" 1 "^NO RESULT testbox/ls-unread: the CLI has not echoed the latest message sent$" -- "$FW" log testbox ls-unread --results-since-message
+expect "...as is a record that names no message" 1 "^NO RESULT testbox/lr-turns: the record names no message sent to it$" -- "$FW" log testbox lr-turns --results-since-message
 # codex: a turn is turn.started .. turn.completed|turn.failed; each resume appends one.
 jq -cn '
   {type:"thread.started",thread_id:"t1"}, {type:"turn.started"},
@@ -4158,6 +4182,7 @@ expect_exact "a codex stream prints the last agent_message of the last completed
 printf '%s\n' '{"type":"thread.started","thread_id":"t1"}' '{"type":"turn.started"}' '{"type":"turn.failed","error":{"message":"Selected model is at capacity"}}' >> "$ISSUE_WAVE_STATE/workers/lr-codex/stream.jsonl"
 expect "...and a latest turn that failed is NO RESULT naming the failure" 1 "^NO RESULT testbox/lr-codex: the latest turn ended turn.failed: Selected model is at capacity$" -- "$FW" log testbox lr-codex --last-result
 jq -cn '{type:"thread.started",thread_id:"t2"}, {type:"turn.started"}, {type:"item.completed",item:{type:"agent_message",text:"mid-turn"}}' | fixture_stream lr-codex-none codex
+expect "a codex stream does not say which message a turn had read" 1 "^NO RESULT testbox/lr-codex: only a claude worker's stream" -- "$FW" log testbox lr-codex --results-since-message
 expect "a codex stream with no ended turn is NO RESULT" 1 "^NO RESULT testbox/lr-codex-none: no turn.completed or turn.failed in the stream" -- "$FW" log testbox lr-codex-none --last-result
 # gemini: every agy turn ends with one result event; each resume appends one.
 jq -cn '
