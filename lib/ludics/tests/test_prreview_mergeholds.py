@@ -67,8 +67,8 @@ class EvidenceBase(MergeCase):
                        f"if {call!r} in line and not os.path.exists(moved):\n    open(moved, 'w').close()\n{then}")
         try:
             yield
-        finally:  # a second before_gh over this one would exec itself for ever
-            os.replace(os.path.join(self.dir, "gh-plain"), os.path.join(self.dir, "gh"))
+        finally:
+            self.plain_gh()
             if os.path.exists(moved):
                 os.remove(moved)
 
@@ -353,7 +353,7 @@ class Holds(MergeCase):
                                    f"    open({failed!r}, 'w').close()\n"
                                    "    sys.stderr.write('gh: HTTP 503\\n')\n    sys.exit(1)\n")
                     done = self.run_cmd(self.entries()[0], "merge", "o/r#7")
-                    os.replace(os.path.join(self.dir, "gh-plain"), os.path.join(self.dir, "gh"))
+                    self.plain_gh()
                     self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
                     self.assertTrue(os.path.exists(failed), "the read was made")
                     self.assertEqual(done.stderr.count("EARLY READ of o/r#7's holds failed"), 1 if listed else 0, done.stderr)

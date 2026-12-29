@@ -92,12 +92,21 @@ class MergeCase(unittest.TestCase):
         return subprocess.run([*entry, *args], capture_output=True, text=True, env=environ, cwd=cwd or self.dir, check=False)
 
     def before_gh(self, code: str) -> None:
-        """Run ``code`` (whole lines, with os and sys imported) before each answer of the fake gh."""
+        """Run ``code`` (whole lines, with os and sys imported) before each answer of the fake gh, until
+        ``plain_gh``. A later call replaces this one, as ``route`` does: wrapped twice, gh would exec
+        itself for ever."""
+        self.plain_gh()
         gh = Path(self.dir, "gh")
         plain = gh.rename(gh.with_name("gh-plain"))
         gh.write_text(f"#!{sys.executable}\nimport os, sys\n{code}"
                       f"os.execv(sys.executable, [sys.executable, {str(plain)!r}, *sys.argv[1:]])\n", encoding="utf-8")
         gh.chmod(0o755)
+
+    def plain_gh(self) -> None:
+        """Undo ``before_gh``, where one stands."""
+        plain = Path(self.dir, "gh-plain")
+        if plain.exists():
+            plain.replace(plain.with_name("gh"))
 
     def entries(self) -> list[list[str]]:
         return [[PY, "-m", "ludics.prreview"], [PR_REVIEW]]
