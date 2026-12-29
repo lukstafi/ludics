@@ -382,8 +382,9 @@ PS
 
 # The probe of a held WSL box's guest: who is in it beside the header's closed list. It prints
 # guest=clear once two passes in a row over /proc find nobody (a process can start another and end
-# while one pass is under way), and otherwise the names the last pass counted. A probe whose own
-# session scope is not known cannot leave itself out, and prints nothing.
+# while one pass is under way), and otherwise the names the last pass counted. It prints nothing
+# when its own session scope is not known, since it cannot leave itself out, or when a pass did not
+# list pid 1: a /proc that hides other users' processes, or a listing that failed.
 IFS= read -r -d '' GUEST_PROBE <<'SH'
 # Each reader leaves its answer in a variable, empty when it did not read: the shell's own `read`
 # forks nothing, so a pass over a guest's processes is short.
@@ -417,7 +418,6 @@ known() {
 }
 cgroup_of self; own=$cg
 case "$own" in /user.slice/user-*.slice/session-*.scope) ;; *) exit 1 ;; esac
-[ -r /proc/1/status ] || exit 1
 clear=0
 for look in 1 2 3 4 5 6; do
   names= listed=
