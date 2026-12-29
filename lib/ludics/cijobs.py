@@ -142,8 +142,8 @@ def read_jobs(tree: Tree) -> Jobs:
     return Jobs(suites, texts)
 
 
-def package_jobs(path: str) -> frozenset[str]:
-    return PACKAGE_JOBS if owed.reads(owed.PYRIGHT, "", path) else PACKAGE_JOBS - {PYRIGHT_JOB}
+def package_jobs(path: str, tree: Tree) -> frozenset[str]:
+    return PACKAGE_JOBS if owed.reads(owed.PYRIGHT, "", path, tree) else PACKAGE_JOBS - {PYRIGHT_JOB}
 
 
 def unit_modules(diff: list[owed.Change], tree: Tree) -> list[str]:
@@ -160,10 +160,10 @@ def reached(change: owed.Change, diff: list[owed.Change], tree: Tree, mapping: s
     if path in EVERY:
         return None
     if path.startswith(owed.UNITS) and path.endswith(".py"):
-        return package_jobs(path)
+        return package_jobs(path, tree)
     if path in known:
         name = path.rsplit("/", 1)[-1]
-        return package_jobs(path) | jobs.running({path} | {s for s, text in jobs.texts.items() if name in text})
+        return package_jobs(path, tree) | jobs.running({path} | {s for s, text in jobs.texts.items() if name in text})
     keys: list[str] = []
     if path.startswith(sm.TEMPLATES) and sm.TEMPLATES in mapping:
         keys = [sm.TEMPLATES]
@@ -172,7 +172,7 @@ def reached(change: owed.Change, diff: list[owed.Change], tree: Tree, mapping: s
     elif module != path and module in mapping:
         keys = owed.module_keys(change, module, mapping, diff)
     if keys:
-        return package_jobs(path) | jobs.running({run[0] for key in keys for run in mapping[key]})
+        return package_jobs(path, tree) | jobs.running({run[0] for key in keys for run in mapping[key]})
     return frozenset() if path.endswith(".md") else None
 
 

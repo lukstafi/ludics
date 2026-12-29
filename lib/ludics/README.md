@@ -402,7 +402,10 @@ What a suite reads, for `--carry`, is `INPUTS` and `SECTION_READS` in `owed.py` 
 that leaves out part of the package belongs to a suite that copies the rest, so a module it comes to
 need fails there as missing: the launcher suite, whose "fixture copy" section pins what its setup
 copies, `test-pr-review-lib.sh`, `test-post-merge-cleanup.sh` and `scripts/test-py.sh`. A new file
-that such a suite reads needs its entry.
+that such a suite reads needs its entry. The other `test-pr-review-*.sh` run the checkout's own copy, and
+`LOADS` there names the `pr-review` verbs each one runs (#2332). `owed` follows what those import, so a new
+import needs no entry, and a verb that a suite starts to run needs its name: the weekly trace is red
+on a file that a suite reads past its entry.
 
 The suites of the lint guards also judge files across the checkout, each by its guard's scope.
 `owed` names them in one fixed note,

@@ -880,6 +880,28 @@ class CommittedRange(unittest.TestCase):
         self.assertEqual(owed.outside("a\nPART\nb\n", "a\nPART\nMORE\nc\n", {"p": (2, 7)}, {"p": (2, 12)}),
                          "the versions first differ outside its parts at old line 3, new line 4")
 
+    def test_a_new_part_owes_its_own_line(self) -> None:
+        """#2315: one constant with its comment, on the map, owed the whole launcher and the merge suites."""
+        path = "lib/ludics/fleetworker/farside.py"
+        text = (ROOT / path).read_text(encoding="utf-8")
+        [block] = re.findall(r'(?ms)^(?:#[^\n]*\n)+LOG_SINCE_MESSAGE = .*?^"""\n\n\n', text)
+        for case, edit, whole in (("alone", ("", ""), False), ("beside another", WHOLE, True)):
+            with self.subTest(case):
+                git(self.tmp, "checkout", "-q", "-B", "before", "main")
+                for branch, version in (("before", text.replace(block, "")), ("edit", text.replace(*edit, 1))):
+                    git(self.tmp, "checkout", "-q", "-B", branch)
+                    (Path(self.tmp) / path).write_text(version, encoding="utf-8")
+                    commit(self.tmp)
+                git(self.tmp, "checkout", "-q", "main")
+                done = proc.run_tool(str(ROOT / "scripts/py"),
+                                     ["-m", "ludics.owed", "--base", "before", "--head", "edit"], cwd=self.tmp)
+                self.assertEqual(done.rc, 0, done.stderr)
+                lines = runs(done.stdout)
+                self.assertEqual(any(line.startswith("# whole file") for line in lines), whole)
+                self.assertEqual(LAUNCH in lines, whole)
+                if not whole:
+                    self.assertCountEqual(launched(lines), launch("launch /", "codex workers", "gemini workers", "log --last-result"))
+
     def test_parts_of_the_configuration_and_the_transport(self) -> None:
         config, transport = "lib/ludics/fleetworker/config.py", "lib/ludics/fleetworker/transport.py"
         execution = f"{BASH} python3 issue-wave/scripts/test-fleet-execution.py"
@@ -939,6 +961,21 @@ class CommittedRange(unittest.TestCase):
         self.assertRegex(fleet, rf"^# void .* 'execution slot' .* usage, which reads {module}$")
         self.assertIn("# still counts ship-pr/scripts/test-post-merge-cleanup.sh", notes)
         self.assertFalse([line for line in lines if "post-merge-cleanup" in line])
+
+    def test_carry_after_an_edited_module_that_a_review_suite_never_loads(self) -> None:
+        """#2317: each review fix to leg.py voided every pr-review suite the PR owed."""
+        first = ["lib/ludics/prreview/core.py"]
+        notes, lines = self.carried(first, ["lib/ludics/fleetworker/leg.py", "lib/ludics/fleetworker/slot.py"])
+        suites = [suite for suite in owed.LOADS if any(f" {suite}" in note for note in notes)]
+        self.assertGreater(len(suites), 10)
+        for suite in suites:
+            self.assertIn("# still counts " + suite, notes)
+        self.assertFalse([line for line in lines if "test-pr-review-" in line])
+        notes, lines = self.carried(first, ["lib/ludics/fleetworker/sshlog.py"])
+        for name, void in (("watch", True), ("merge", True), ("reply", False), ("rounds", False)):
+            suite = f"ship-pr/scripts/test-pr-review-{name}.sh"
+            self.assertIn(f"# void {suite}, which reads lib/ludics/fleetworker/sshlog.py" if void else "# still counts " + suite, notes)
+            self.assertEqual(f"{BASH} {suite}" in lines, void)
 
     def test_carry_after_an_edited_unit_module(self) -> None:
         """#2098: wave_harness.py imports the edited module and test_owed copies it; the Mac suites leave it out."""
@@ -1110,6 +1147,7 @@ class Inputs(unittest.TestCase):
                 self.assertEqual(shlex.split(note.replace(",", " ,")), ["#", *head, "at", "abc:", name, *tail])
 
     def test_what_a_run_reads(self) -> None:
+        tree = Tree(str(ROOT))
         template, build = "issue-wave/templates/shared/landing.md", "lib/ludics/prreview/mergebuild.py"
         review = "ship-pr/scripts/test-pr-review-"
         for suite, section, path, want in (
@@ -1122,13 +1160,57 @@ class Inputs(unittest.TestCase):
             (owed.PYRIGHT, "", "scripts/run-python-tests.py", False), (owed.PYRIGHT, "", "lib/ludics/README.md", False),
             (owed.PYRIGHT, "", "pyrightconfig.json", True),
             (review + "lib.sh", "", "lib/ludics/proc.py", True), (review + "lib.sh", "", "lib/ludics/fleetworker/board.py", False),
-            (review + "merge.sh", "", "lib/ludics/fleetworker/board.py", True),
+            # What a suite's verbs import, at any depth and inside a function, and what they never load.
+            (review + "merge.sh", "", "lib/ludics/fleetworker/registry.py", True),
+            (review + "merge.sh", "", "lib/ludics/fleetworker/leg.py", False),
+            (review + "status.sh", "", "lib/ludics/fleetworker/graces.py", True),
+            (review + "status.sh", "", "lib/ludics/fleetworker/registry.py", False),
+            (review + "status.sh", "", "lib/ludics/prreview/localreview.py", False), (review + "watch.sh", "", "lib/ludics/prreview/mergedry.py", True),
+            (review + "reply.sh", "", "lib/ludics/fleetworker/transport.py", False),
+            (review + "reply.sh", "", "lib/ludics/prreview/__init__.py", True),
+            (review + "reply.sh", "", "lib/ludics/bytecode.py", True),  # of the checkout at ~/ludics alone
+            (review + "reply.sh", "", "lib/ludics/planclaim.py", False),
+            (review + "reply.sh", "", "issue-wave/scripts/fleet-worker.sh", True),
+            (review + "new.sh", "", "lib/ludics/planclaim.py", True),  # no entry in LOADS
             (review + "merge.sh", "", review + "lib.sh", True), (review + "merge.sh", "", review + "watch.sh", False),
             ("scripts/test-preflight.sh", "", "after-merge/SKILL.md", True),
             (owed.HOSTILE_RUNNER, "1/4", SKILL_SCRIPTS, True), (owed.HOSTILE_RUNNER, "1/4", "after-merge/SKILL.md", False),
         ):
             with self.subTest(suite=suite, section=section, path=path):
-                self.assertEqual(owed.reads(suite, section, path), want)
+                self.assertEqual(owed.reads(suite, section, path, tree), want)
+
+    def test_every_suite_that_loads_less_names_modules(self) -> None:
+        tree = Tree(str(ROOT))
+        reviews = {suite for suite in owed.mac_suites(tree) if fnmatchcase(suite, owed.PR_REVIEW)}
+        self.assertEqual({*owed.LOADS}, reviews - {"ship-pr/scripts/test-pr-review-lib.sh"})
+        for name in {name for roots in owed.LOADS.values() for name in roots}:
+            self.assertTrue(tree.is_file(f"lib/ludics/{name if '/' in name else 'prreview/' + name}.py"), name)
+        for module, function in owed.DEFERRED.items():
+            text = tree.read("lib/ludics/" + module) or ""
+            self.assertLess(owed.imported(text, but=function), owed.imported(text), module)
+
+    def test_what_loading_a_module_reads(self) -> None:
+        files = {
+            "__init__.py": "if True:\n    from ludics import start\n", "start.py": "", "unread.py": "",
+            "a.py": "import os\nfrom ludics.pack import one as other\n", "pack/__init__.py": "",
+            "pack/one.py": "def go():\n    from .two import NAME\n    import ludics.deep.three\n", "pack/two.py": "NAME = 1\n",
+            "deep/__init__.py": "from ludics.deep import four\n", "deep/three.py": "from ludics.a import go\n", "deep/four.py": "",
+        }
+        for case, change, roots, want in (
+            ("every import", {}, ("a.py",), {*files} - {"unread.py"}),
+            ("a deferred one", {owed.MAIN: "def _run():\n    from ludics import unread\n", "prreview/__init__.py": ""},
+             (owed.MAIN,), {owed.MAIN, "prreview/__init__.py", "__init__.py", "start.py"}),
+            ("one that does not parse", {"pack/two.py": "NAME =\n"}, ("a.py",), None),
+        ):
+            with self.subTest(case), tempfile.TemporaryDirectory() as tmp:
+                for name, text in (files | change).items():
+                    path = Path(tmp, "lib/ludics", name)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text, encoding="utf-8")
+                found = owed.loaded(tmp, roots)
+                self.assertEqual(found, want and {"lib/ludics/" + name for name in want})
+        with patch.object(owed, "loaded", return_value=None):
+            self.assertTrue(owed.reads("ship-pr/scripts/test-pr-review-reply.sh", "", "lib/ludics/planclaim.py", Tree(str(ROOT))))
 
 
 class Narrowing(unittest.TestCase):
@@ -1160,6 +1242,55 @@ class Narrowing(unittest.TestCase):
         for mixed in ("# extra\n" + new, new[10:], new + "g = 0\n", new + "def f(): pass\n",
                       new.replace("X = 2", "X = 2; Y = 1"), new + "!!!"):
             self.assertEqual(keys(mixed), ["m.py"])
+
+    def test_a_part_of_the_new_version_alone(self) -> None:
+        mapping: suitemap.SuiteMap = {key: [] for key in ("m.py", "m.py:f", "m.py:X", "m.py:NEW", "m.py:g")}
+        old = "import os\nX = 1\n\n\ndef f():\n    return 1\n\n\nother = 2\n"
+
+        def keys(new: str, old: str = old) -> list[str]:
+            compile(new, "m.py", "exec")
+            with patch.object(owed.Change, "sources", return_value=(old, new)):
+                return owed.module_keys(owed.Change("lib/ludics/m.py", ("a", "b")), "m.py", mapping)
+
+        one, two = "# Why.\n# And how.\nNEW = 1\n", "@wraps\ndef g():\n    pass\n"
+        for case, new in (("in a block", old.replace("X = 1\n", "X = 1\n" + one)), ("before one", old.replace("X = 1\n", one + "X = 1\n")),
+                          ("on its own", old.replace("\n\ndef f", "\n\n" + one + "\n\ndef f")),
+                          ("a line apart", old.replace("X = 1\n", "X = 1\n\n" + one)),
+                          ("at the end", old + "\n\n" + one), ("at the start", one + "\n" + old)):
+            with self.subTest(case):
+                self.assertEqual(keys(new), ["m.py:NEW"])
+        both = old.replace("X = 1\n", "X = 1\n" + one + "\n\n" + two)
+        self.assertEqual(keys(both), ["m.py:NEW", "m.py:g"])
+        # The rest is judged as without it, and a new part's line is owed beside the whole one.
+        self.assertEqual(keys(both.replace("return 1", "return 2")), ["m.py:NEW", "m.py:g", "m.py:f"])
+        for case, new in (("the text before", both.replace("import os", "import sys")), ("the text after", both.replace("other = 2", "other = 3")),
+                          ("a blank line elsewhere", both.replace("\n\n\nother", "\n\nother")),
+                          ("an unnamed one", both + "h = 0\n"), ("a comment of its own", both.replace("# Why.", "# Of X.\n\n# Why.")),
+                          ("another order", two + "\n\n" + one + "\ndef f():\n    return 1\nX = 1\nother = 2\n")):
+            with self.subTest(case):
+                self.assertCountEqual(keys(new), ["m.py", "m.py:NEW", "m.py:g"])
+        # The last line of a string is no comment, and a comment that was there is the next statement's.
+        self.assertEqual(keys('s = """\n# a\n# b"""\nNEW = 1\nX = 1\n', 's = """\n# b"""\nX = 1\n'), ["m.py", "m.py:NEW"])
+        self.assertEqual(keys("# Of X.\nNEW = 1\nX = 1\n", "# Of X.\nX = 1\n"), ["m.py", "m.py:NEW"])
+        # A removed one, the first one of a module, and an old version that does not parse.
+        self.assertEqual(keys(old, both), ["m.py"])
+        self.assertEqual(keys(one, "other = 1\n"), ["m.py"])
+        self.assertEqual(keys(both, old + "!"), ["m.py"])
+
+    def test_a_new_default_beside_its_field(self) -> None:
+        """The one form that narrows Config keeps doing so when the map names the default."""
+        old, new = (("class Config:\n    a: str\n" + field + "\n\n" + default + "def load_config(env):\n"
+                     "    return Config(\n        a=env.get('A', ''),\n" + keyword + "    )\n") for field, default, keyword in (
+                         ("", "", ""), ("    b: str\n", "DEFAULT_B = 'x'\n", "        b=_or_default(env, 'B', DEFAULT_B),\n")))
+        mapping: suitemap.SuiteMap = {key: [] for key in (owed.CONFIG, *owed.CONFIG_PARTS, owed.CONFIG + ":DEFAULT_B", "r.py")}
+        diff = [owed.Change(f"lib/ludics/{name}", (name, name)) for name in (owed.CONFIG, "r.py")]
+
+        def sources(change: owed.Change) -> tuple[str, str]:
+            return (old, new) if change is diff[0] else ("", "cfg.b\n")
+
+        with patch.object(owed.Change, "sources", sources):
+            self.assertEqual(owed.module_keys(diff[0], owed.CONFIG, mapping, diff),
+                             [*owed.CONFIG_PARTS, "r.py", owed.CONFIG + ":DEFAULT_B"])
 
     def test_dispatch_arm(self) -> None:
 

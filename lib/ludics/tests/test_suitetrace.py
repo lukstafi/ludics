@@ -87,7 +87,7 @@ def called(command: list[str], out: Path, tree: Path) -> tuple[int, str]:
 
 
 class Hook(unittest.TestCase):
-    def test_calls_and_texts_are_recorded_and_imports_are_not(self) -> None:
+    def test_calls_texts_and_imports_are_recorded_each_as_what_it_is(self) -> None:
         root = scratch(self)
         hits = root / "hits"
         hits.mkdir()
@@ -108,7 +108,7 @@ class Hook(unittest.TestCase):
         # A copy of the package under an emptied environment is traced all the same.
         subprocess.run([sys.executable, "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); " + program,
                         str(copy / "lib")], env={}, check=True, stdin=subprocess.DEVNULL)
-        want = {"used.py": ["Box.get", "read"], "sub/shipped.py": ["(text)"]}
+        want = {"idle.py": ["(import)"], "used.py": ["(import)", "Box.get", "read"], "sub/shipped.py": ["(text)"]}
         self.assertEqual(suitetrace.recorded(hits), want)
         # A copy that is traced for another run records for both, as test_suitetrace.py's own do.
         (root / "again").mkdir()
@@ -473,8 +473,33 @@ class Files(Checkout):
             with patch.object(suitetrace, "not_inputs", return_value={"NEW": {*runs}}):
                 self.assertIn(f"NOT AN INPUT NEW: read by {', '.join(runs)}", self.judge()[1])
             self.assertEqual(self.judge()[1][1], "1 files read that owed.INPUTS gives no entry")
-            self.assertEqual(self.judge()[0], 0)
-        self.assertEqual(self.judge()[1][0], NO_INPUTS)  # without an entry it reads every path
+            self.assertEqual(self.judge()[0], 1)
+        rc, lines = self.judge()  # without an entry it reads every path
+        self.assertEqual((rc, lines[0]), (0, NO_INPUTS))
+
+    def test_a_module_that_a_run_only_imports_is_read_and_not_run(self) -> None:
+        """One that the access times miss, since git made the copy that was imported."""
+        self.map(f"a.py\n    {ONE}\n    {TWO}\n\nb.py\n    {TWO}\n")
+        self.trace(ONE, {"b.py": ["(import)"]}, files=(ONE,))
+        self.trace(TWO, {})
+        self.assertEqual(self.judge(), (0, [NO_INPUTS, NONE_LEFT, "0 missing jobs in the suite map, 2 of 2 runs traced"]))
+        with patch.dict(owed.INPUTS, {ONE: ("lib/ludics/a.py",)}):
+            rc, lines = self.judge()
+        self.assertEqual((rc, lines[0]), (1, f"NOT AN INPUT lib/ludics/b.py: read by {ONE}"))
+
+    def test_a_verb_or_an_import_that_an_entry_lacks_is_red(self) -> None:
+        write(self.tree, {"lib/ludics/prreview/" + name: text for name, text in {
+            "__init__.py": "", "__main__.py": "def _run():\n    from ludics.prreview import one, two\n",
+            "one.py": "def go():\n    from ludics.b import LIMIT\n", "two.py": ""}.items()})
+        commit(self.tree)
+        self.map(f"a.py\nb.py\nprreview/__main__.py\nprreview/one.py\nprreview/two.py\n    {TWO}\n")
+        self.trace(ONE, {}, files=("lib/ludics/b.py", "lib/ludics/prreview/one.py"))
+        self.trace(TWO, {})
+        for roots, unread in ((("one",), []), (("two",), ["b.py", "prreview/one.py"])):
+            with self.subTest(roots), patch.dict(owed.LOADS, {ONE: roots}):
+                rc, lines = self.judge()
+                self.assertEqual((rc, [line for line in lines if line.startswith("NOT AN INPUT")]),
+                                 (1 if unread else 0, [f"NOT AN INPUT lib/ludics/{name}: read by {ONE}" for name in unread]))
 
     def test_a_printed_name_is_one_word_of_its_line(self) -> None:
         """A file's, and a suite's own: bash reads each back, by whichever form the locale gives it."""
