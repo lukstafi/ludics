@@ -70,8 +70,9 @@ A worker that reports one of these tests before the merge waits for the notice.
 If its worker can clear the refusal within minutes, it merges again under the same holds. Otherwise
 let its turn end, take back an auto-merge that its `merge` reports as armed, and restore the old
 version as in step 3. Then read the PR on GitHub once more: if it landed after all, update the box
-again and go on at step 4. If not, delete the holds, start the loops, and tell a worker that
-reported the failure to repeat its run. Whoever adopts the wave in the middle of the step reads the
-PR, the board and the installed version, and goes on from there.
+again and go on at step 4. If not, undo step 2 (delete the holds, answer the workers they stopped,
+remove `loops.stop`, start the loops) and tell a worker that reported the failure to repeat its run.
+Whoever adopts the wave in the middle of the step reads the PR, the board and the installed version,
+and goes on from there.
 
 Once the PR has merged, the way back is a PR that reverts it, by this same procedure.
