@@ -110,6 +110,8 @@ class Specs(unittest.TestCase):
                          ["rog-nv-linux", "tuf-amd-linux"])
         self.assertEqual((box_correctness_slots(default, "rog-nv-linux"), box_gpu_tokens(default, "rog-nv-linux")), (4, 2))
         self.assertEqual((box_correctness_slots(default, "tuf-amd-linux"), box_gpu_tokens(default, "tuf-amd-linux")), (5, 3))
+        # elite-nv-wsl (ludics#2399) is narrowed too and not named: no --cpu batch takes its one token.
+        self.assertEqual((box_correctness_slots(default, "elite-nv-wsl"), box_gpu_tokens(default, "elite-nv-wsl")), (3, 1))
         emptied = load_config(SCRIPT, {"FLEET_BOX_CPU_ON_TOKENS": ""}, host="h")
         self.assertFalse(box_cpu_on_tokens(emptied, "tuf-amd-linux"))
         narrowed = load_config(SCRIPT, {"FLEET_BOX_CPU_ON_TOKENS": "tuf-amd-linux"}, host="h")

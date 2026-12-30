@@ -2303,7 +2303,7 @@ expect "mac-studio with the default roster notes a sleeping TUF and still passes
 # this file as a statement of the site default, and this is a count the fixture configured.
 PFROSTER="mac-studio rog-nv-linux minix-amd-linux tuf-amd-linux macbook-pro elite-nv-wsl"
 PFM=(env FLEET_LOCAL_BOX=mac-studio "$FW" preflight mac-studio --no-probe --no-cross)
-expect "preflight prints the site default's slot counts under an exported default roster" 0 "^PREFLIGHT SLOTS mac-studio=6(lane=5) rog-nv-linux=4(gpu=2,cpu-on-tokens,lane=3) minix-amd-linux=4(lane=3) tuf-amd-linux=5(gpu=3,cpu-on-tokens,lane=4) macbook-pro=4(lane=3) elite-nv-wsl=1 (site default)$" -- \
+expect "preflight prints the site default's slot counts under an exported default roster" 0 "^PREFLIGHT SLOTS mac-studio=6(lane=5) rog-nv-linux=4(gpu=2,cpu-on-tokens,lane=3) minix-amd-linux=4(lane=3) tuf-amd-linux=5(gpu=3,cpu-on-tokens,lane=4) macbook-pro=4(lane=3) elite-nv-wsl=3(gpu=1,lane=2) (site default)$" -- \
   env -u FLEET_BOX_CORRECTNESS_SLOTS FLEET_BOXES="$PFROSTER" "${PFM[@]}"
 grep -q "WARNING" <<<"$out" && ko "...and warns about a configuration that is the site default -- $out" || ok "...and warns about nothing"
 # The other direction of that pairing: the boxes the site default widens, read off its own line,
@@ -2324,16 +2324,17 @@ grep -q "^PREFLIGHT OK mac-studio" <<<"$out" && grep -q "^PREFLIGHT SLOTS mac-st
 expect "...as is an explicitly empty spec" 0 "PREFLIGHT SLOTS WARNING: .* does not name mac-studio" -- \
   env FLEET_BOX_CORRECTNESS_SLOTS="" FLEET_BOXES="$PFROSTER" "${PFM[@]}"
 expect "a spec naming every widened box at one slot is a choice, printed without a warning" 0 "^PREFLIGHT SLOTS mac-studio[=]1 rog-nv-linux[=]1 minix-amd-linux[=]1 tuf-amd-linux[=]1 macbook-pro[=]1 elite-nv-wsl[=]1 (FLEET_BOX_CORRECTNESS_SLOTS)$" -- \
-  env FLEET_BOX_CORRECTNESS_SLOTS="mac-studio=1 rog-nv-linux=1 minix-amd-linux=1 tuf-amd-linux=1 macbook-pro=1" FLEET_BOXES="$PFROSTER" "${PFM[@]}"
+  env FLEET_BOX_CORRECTNESS_SLOTS="mac-studio=1 rog-nv-linux=1 minix-amd-linux=1 tuf-amd-linux=1 macbook-pro=1 elite-nv-wsl=1" FLEET_BOXES="$PFROSTER" "${PFM[@]}"
 grep -q "WARNING" <<<"$out" && ko "a spec naming every widened box at one slot drew a collapse warning -- $out" || ok "...and no warning"
 # The hub's 2026-09-23 mitigation shape: a spec naming only the Mac collapses the native GPU boxes
-# (ludics-lite#316) and the MacBook (ludics#538), so it warns about each of them and not about mac-studio.
-expect "a spec naming only mac-studio warns about each native GPU box it leaves at one slot" 0 "does not name rog-nv-linux, which falls to one slot" -- \
+# (ludics-lite#316), the MacBook (ludics#538) and elite (ludics#2399), so it warns about each of them and not about mac-studio.
+expect "a spec naming only mac-studio warns about each box it leaves at one slot" 0 "does not name rog-nv-linux, which falls to one slot" -- \
   env FLEET_BOX_CORRECTNESS_SLOTS="mac-studio=4" FLEET_BOXES="$PFROSTER" "${PFM[@]}"
 grep -q "does not name minix-amd-linux, which falls" <<<"$out" && grep -q "does not name tuf-amd-linux, which falls" <<<"$out" \
-  && grep -q "does not name macbook-pro, which falls" <<<"$out" && ! grep -q "does not name mac-studio" <<<"$out" \
-  && ok "...minix-amd-linux, tuf-amd-linux and macbook-pro too, and not the Mac it names" || ko "the per-box collapse warnings are wrong -- $out"
-expect "a roster over several lines prints every box" 0 "^PREFLIGHT SLOTS mac-studio=6(lane=5) rog-nv-linux=4(gpu=2,cpu-on-tokens,lane=3) minix-amd-linux=4(lane=3) tuf-amd-linux=5(gpu=3,cpu-on-tokens,lane=4) macbook-pro=4(lane=3) elite-nv-wsl=1 (site default)$" -- \
+  && grep -q "does not name macbook-pro, which falls" <<<"$out" && grep -q "does not name elite-nv-wsl, which falls" <<<"$out" \
+  && ! grep -q "does not name mac-studio" <<<"$out" \
+  && ok "...minix-amd-linux, tuf-amd-linux, macbook-pro and elite-nv-wsl too, and not the Mac it names" || ko "the per-box collapse warnings are wrong -- $out"
+expect "a roster over several lines prints every box" 0 "^PREFLIGHT SLOTS mac-studio=6(lane=5) rog-nv-linux=4(gpu=2,cpu-on-tokens,lane=3) minix-amd-linux=4(lane=3) tuf-amd-linux=5(gpu=3,cpu-on-tokens,lane=4) macbook-pro=4(lane=3) elite-nv-wsl=3(gpu=1,lane=2) (site default)$" -- \
   env -u FLEET_BOX_CORRECTNESS_SLOTS FLEET_BOXES="mac-studio rog-nv-linux
 minix-amd-linux tuf-amd-linux
 macbook-pro elite-nv-wsl" "${PFM[@]}"
@@ -2352,13 +2353,13 @@ expect "an empty GPU-token spec under the default roster warns about each box it
 pf_twarned=$(sed -n 's/^PREFLIGHT SLOTS WARNING: .*FLEET_BOX_GPU_TOKENS=.* does not name \([^,]*\), so all.*/\1/p' <<<"$out" | sort | tr '\n' ' ')
 [ -n "$pf_tokened" ] && [ "$pf_tokened" = "$pf_twarned" ] && ok "...about exactly the boxes the site default narrows: $pf_twarned" \
   || ko "the token warning names '$pf_twarned', the site default narrows '$pf_tokened'"
-grep -q "^PREFLIGHT SLOTS mac-studio=6(lane=5) rog-nv-linux=4(lane=3) minix-amd-linux=4(lane=3) tuf-amd-linux=5(lane=4) macbook-pro=4(lane=3) elite-nv-wsl=1 (site default; FLEET_BOX_GPU_TOKENS)$" <<<"$out" \
+grep -q "^PREFLIGHT SLOTS mac-studio=6(lane=5) rog-nv-linux=4(lane=3) minix-amd-linux=4(lane=3) tuf-amd-linux=5(lane=4) macbook-pro=4(lane=3) elite-nv-wsl=3(lane=2) (site default; FLEET_BOX_GPU_TOKENS)$" <<<"$out" \
   && ok "...beside a slots line with no tokens and the override named" || ko "the un-narrowed slots line is wrong -- $out"
 expect "a token spec naming the narrowed boxes at every slot is a choice, printed without a warning" 0 "^PREFLIGHT SLOTS mac-studio=6(lane=5) rog-nv-linux=4(lane=3) minix" -- \
-  env -u FLEET_BOX_CORRECTNESS_SLOTS FLEET_BOX_GPU_TOKENS="rog-nv-linux=4 tuf-amd-linux=5" FLEET_BOXES="$PFROSTER" "${PFM[@]}"
+  env -u FLEET_BOX_CORRECTNESS_SLOTS FLEET_BOX_GPU_TOKENS="rog-nv-linux=4 tuf-amd-linux=5 elite-nv-wsl=3" FLEET_BOXES="$PFROSTER" "${PFM[@]}"
 grep -q "WARNING" <<<"$out" && ko "a token spec naming the narrowed boxes drew a warning -- $out" || ok "...and no warning"
 expect "...and so is a slot spec that leaves rog-nv-linux no more slots than the token default" 0 "rog-nv-linux=2(lane=2) minix" -- \
-  env FLEET_BOX_CORRECTNESS_SLOTS="mac-studio=6 rog-nv-linux=2 minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4" FLEET_BOX_GPU_TOKENS="" FLEET_BOXES="$PFROSTER" "${PFM[@]}"
+  env FLEET_BOX_CORRECTNESS_SLOTS="mac-studio=6 rog-nv-linux=2 minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4 elite-nv-wsl=1" FLEET_BOX_GPU_TOKENS="" FLEET_BOXES="$PFROSTER" "${PFM[@]}"
 grep -q "WARNING" <<<"$out" && ko "a two-slot rog-nv-linux drew a token warning -- $out" || ok "...with no warning"
 expect "a malformed token spec is a warning on the preflight, which still passes" 0 "PREFLIGHT SLOTS WARNING: FLEET_BOX_GPU_TOKENS names stale-box, which is not in FLEET_BOXES" -- \
   env FLEET_BOX_GPU_TOKENS="stale-box=1" FLEET_BOXES="testbox otherbox" "$FW" preflight testbox --no-probe --no-cross
@@ -9643,8 +9644,8 @@ expect "the site default gives mac-studio six run-time slots" 0 "slot 1 of 6" --
   env -u FLEET_BOX_CORRECTNESS_SLOTS -u FLEET_BOXES "${FWM[@]}" "$FW" execution slot --wait 0 -- echo default-cap
 # The native GPU boxes' measured counts (ludics-lite#316, #344, #391): four on rog-nv-linux, of
 # which two hold a GPU token, four on minix-amd-linux, five on tuf-amd-linux, three with a token, and the MacBook's
-# provisional four (ludics#538); elite-nv-wsl, unnamed, keeps one. Each box is its own anchor here, so the registry read stays local.
-for pair in rog-nv-linux:4 minix-amd-linux:4 tuf-amd-linux:5 macbook-pro:4 elite-nv-wsl:1; do
+# provisional four (ludics#538) and elite-nv-wsl's three (ludics#2399). Each box is its own anchor here, so the registry read stays local.
+for pair in rog-nv-linux:4 minix-amd-linux:4 tuf-amd-linux:5 macbook-pro:4 elite-nv-wsl:3; do
   box=${pair%%:*} n=${pair#*:}
   expect "...and $box $n" 0 "slot 1 of $n" -- \
     env -u FLEET_BOX_CORRECTNESS_SLOTS -u FLEET_BOXES FLEET_LOCAL_BOX=$box FLEET_ANCHOR=$box "$FW" execution slot --wait 0 -- echo default-cap
@@ -9683,6 +9684,23 @@ expect "the site default gives rog-nv-linux two GPU tokens among its four slots"
   env -u FLEET_BOX_CORRECTNESS_SLOTS -u FLEET_BOXES FLEET_LOCAL_BOX=rog-nv-linux FLEET_ANCHOR=rog-nv-linux "$FW" execution slot --wait 0 -- echo default-tokens
 expect "...and a batch declared --cpu takes the highest free slot there, not a token" 0 "slot 4 of 4 held" -- \
   env -u FLEET_BOX_CORRECTNESS_SLOTS -u FLEET_BOXES FLEET_LOCAL_BOX=rog-nv-linux FLEET_ANCHOR=rog-nv-linux "$FW" execution slot --wait 0 --cpu -- echo default-cpu
+# elite-nv-wsl (ludics#2399): one token, so its bridge never sees a second GPU batch, and no --cpu batch takes it.
+SITE_ELITE=(env -u FLEET_BOX_CORRECTNESS_SLOTS -u FLEET_BOX_GPU_TOKENS -u FLEET_BOX_CPU_ON_TOKENS -u FLEET_BOXES
+  FLEET_LOCAL_BOX=elite-nv-wsl FLEET_ANCHOR=elite-nv-wsl "$FW" execution slot)
+"${SITE_ELITE[@]}" -- sleep 60 > "$TMP/slot-e1.log" 2>&1 &
+e1=$!
+if held "$TMP/slot-e1.log" "slot 1 of 3, GPU token 1 of 1 held"; then
+  expect "the site default refuses elite-nv-wsl a second GPU batch, though slots are free" 1 "all 1 GPU tokens (slots 1-1 of 3) busy after 0s" -- \
+    "${SITE_ELITE[@]}" --wait 0 -- echo elite-gpu
+  expect "...and runs a --cpu batch beside the first" 0 "slot 3 of 3 held for: echo elite-cpu" -- "${SITE_ELITE[@]}" --wait 0 --cpu -- echo elite-cpu
+fi
+kill -9 "$e1" 2>/dev/null; wait "$e1" 2>/dev/null
+"${SITE_ELITE[@]}" --cpu -- sleep 60 > "$TMP/slot-e2.log" 2>&1 &
+e2=$!
+held "$TMP/slot-e2.log" "slot 3 of 3 held" &&
+  expect "...and a second --cpu batch there is refused the free token" 1 "slot 1 is a GPU token, which no --cpu batch takes" -- \
+    "${SITE_ELITE[@]}" --wait 0 --cpu -- echo elite-token
+kill -9 "$e2" 2>/dev/null; wait "$e2" 2>/dev/null
 expect "a box with as many tokens as slots is unchanged (the tokens cannot bind there)" 0 "slot 1 of 6 held" -- \
   env -u FLEET_BOX_CORRECTNESS_SLOTS -u FLEET_BOXES "${FWM[@]}" "$FW" execution slot --wait 0 --cpu -- echo mac-no-token
 grep -q "GPU token" <<<"$out" && ko "mac-studio named a GPU token -- $out" || ok "...(no token named)"

@@ -102,7 +102,7 @@ from ludics.peerplan import plan
 # #316). Spelled here as well as in the default, on purpose: the preflight fixture checks both
 # directions -- the site default draws no warning, and an empty spec warns about exactly the boxes
 # the site default gives more than one slot -- so a box added to one and not the other fails there.
-WIDENED = ["mac-studio", "rog-nv-linux", "minix-amd-linux", "tuf-amd-linux", "macbook-pro"]
+WIDENED = ["mac-studio", "rog-nv-linux", "minix-amd-linux", "tuf-amd-linux", "macbook-pro", "elite-nv-wsl"]
 
 CLAUDE_AUTH = re.compile(
     r"login reached its time limit and cannot be renewed|not logged in|please run /login|"

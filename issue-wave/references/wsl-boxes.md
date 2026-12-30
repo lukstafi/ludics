@@ -14,6 +14,6 @@ Check `wake-lab.sh status <box>` for the OS actually reached and the guest probe
 The WSL CUDA/HIP PATH prefix in `tools/sweep.sh` is needed for non-login shells. In the worker
 brief, name the backend, require evidence that it ran on that backend, and keep one dune per
 `_build`. A single-process GPU probe does not rule out dxg bridge refusal under concurrent
-GPU processes. The per-box `FLEET_BOX_CORRECTNESS_SLOTS` value of one for WSL boxes is the
-measured limit; a fresh VM alone does not raise it. See `scripts/wake-lab-wsl.sh` for the
-Windows-side restart, holder, active-hours and dxg observations.
+GPU processes, nor does a fresh VM, so `elite-nv-wsl` has one GPU token; its three slots are
+provisional, an estimate, not measured. See `scripts/wake-lab-wsl.sh` for the Windows-side
+restart, holder, active-hours and dxg observations.

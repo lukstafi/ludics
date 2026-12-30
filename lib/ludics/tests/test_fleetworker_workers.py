@@ -1487,15 +1487,15 @@ def report(env: dict[str, str]) -> tuple[str, str]:
 class SlotsReport(unittest.TestCase):
     def test_the_site_default_is_printed_with_its_tokens_and_no_warning(self) -> None:
         out, err = report({"FLEET_BOXES": ROSTER})
-        self.assertEqual(out, "PREFLIGHT SLOTS mac-studio=6(lane=5) rog-nv-linux=4(gpu=2,cpu-on-tokens,lane=3) minix-amd-linux=4(lane=3) tuf-amd-linux=5(gpu=3,cpu-on-tokens,lane=4) macbook-pro=4(lane=3) elite-nv-wsl=1 (site default)\n")
+        self.assertEqual(out, "PREFLIGHT SLOTS mac-studio=6(lane=5) rog-nv-linux=4(gpu=2,cpu-on-tokens,lane=3) minix-amd-linux=4(lane=3) tuf-amd-linux=5(gpu=3,cpu-on-tokens,lane=4) macbook-pro=4(lane=3) elite-nv-wsl=3(gpu=1,lane=2) (site default)\n")
         self.assertEqual(err, "")
 
     def test_an_empty_spec_under_the_default_roster_warns_box_by_box(self) -> None:
         out, err = report({"FLEET_BOXES": ROSTER, "FLEET_BOX_CORRECTNESS_SLOTS": ""})
         self.assertTrue(out.endswith("(FLEET_BOX_CORRECTNESS_SLOTS)\n"), out)
         warned = [line.split(" does not name ")[1].split(",")[0] for line in err.splitlines()]
-        # Exactly the boxes the site default gives more than one slot: elite-nv-wsl has one either way.
-        self.assertEqual(warned, [b for b in ROSTER.split() if b != "elite-nv-wsl"])
+        # Exactly the boxes the site default gives more than one slot: every one of them.
+        self.assertEqual(warned, ROSTER.split())
 
     def test_the_spec_spelling_of_a_count_is_kept(self) -> None:
         out, _ = report({"FLEET_BOXES": "a b", "FLEET_BOX_CORRECTNESS_SLOTS": "a=007"})

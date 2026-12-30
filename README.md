@@ -187,6 +187,8 @@ hold --request <id>`, inside which its runner's own slot runs (ludics-lite#480) 
 session's `wake-lab.sh sleep` is refused by the OS (ludics-lite#317). The native GPU boxes take
 measured counts: four on rog-nv-linux, of which two may hold its GPU (`FLEET_BOX_GPU_TOKENS`),
 four on minix-amd-linux, five on tuf-amd-linux, of which three may hold its GPU (ludics-lite#316, #344, #391).
+elite-nv-wsl takes three provisionally, an estimate: one may hold its GPU, since WSL's
+bridge refuses more than about two GPU processes at once (#2399).
 A batch declared `execution slot --cpu` takes a slot that may not hold the GPU, and on rog-nv-linux and
 tuf-amd-linux may take a free one that may (`FLEET_BOX_CPU_ON_TOKENS`, #1981, #2018).
 One slot of a box of three or more is the
