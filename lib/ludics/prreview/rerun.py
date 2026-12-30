@@ -3,8 +3,8 @@ head's workflow runs, and the re-run of the failed jobs of the ones named (with 
 job), or their cancel, inside the polling budget (ludics#1111, #1484). ``rerun tip <owner/name>
 <branch> [<run-id>... [--all]]``: the same listing and re-run for a branch tip's runs (#1489,
 THE TIP FORM below), and ``rerun tip <owner/name> <branch> wait <run-id> [seconds]`` the verdict of
-one run of the branch (#2378, THE BRANCH RUN'S WAIT below). A pull_request rerun keeps the merge commit the original run built
-(#1831), so the PR listing and rerun name how to pick up a repaired base.
+one run of the branch (#2378, THE BRANCH RUN'S WAIT below). A pull_request rerun keeps the merge
+commit the original run built (#1831), so the PR listing and rerun name how to pick up a repaired base.
 
 Why. In the OCANNL wave of 2026-11-11 the fleet's one token reached 0 of 5000 core requests with
 20 PRs open during an apt-mirror outage. The budget's hold worked for every ``pr-review.sh``
