@@ -47,8 +47,9 @@ Read, a closed list, from the log's end up:
   no such value is a fact missing; an unknown key is ignored.
 
 Not read: any other line, and a ``checks: run=`` anywhere else. One that names another run directory, or none, is
-not taken as this run's, so nothing in it is shown. The commit is the PR's head as GitHub served it, never a
-checkout's: a CI wait reads no tree, and the evidence says so (``NO_TREE``). The environment is not told
+not taken as this run's, so nothing in it is shown; nor is one that starts before the log's last ``TAIL`` bytes (a
+``--check`` of some 60 KB). The commit is the PR's head as GitHub served it, never a checkout's: a CI wait judges
+no working tree, and the evidence says so (``NO_TREE``). The environment is not told
 (``SHIP_PR_ADVISORY_CHECKS`` or ``REPO``, say), and what else the run did is not either (``ALONE``).
 
 Exit: 0 every fact found, whatever the runs' own verdicts; 1 a fact missing or a directory not read;
@@ -76,13 +77,14 @@ TAIL = 1 << 16  # bytes of a log's end, far over THE CLOSING LINE's length
 MISSING = "MISSING "
 FACTS = "command, commit, tree at start and box"
 ALONE = "this states that check alone, not what else the run did"
-NO_TREE = "a CI wait judges the head GitHub serves and reads no checkout, so it has no tree at start"
+NO_TREE = "a CI wait judges the head GitHub serves, not a checkout, so it has no tree at start"
 NO_DIRECTORY = "no run directory (its output goes to no bg-run.sh log)"
 _CLOSING = re.compile(
     rf"merge-build --recheck-only: head ({SHA}), base ({SHA}) \((.*)\), exit ([0-9]+), (?:run directory (.*)|no run directory .*)"
 )
 CI_RUN = "checks: run="
-_CI_TRAILER = re.compile(r"checks: (verdict=[a-z]+(?: runners=[a-z,-]+)? branch=[a-z]+)")
+_CI_TRAILER = re.compile(r"checks: (verdict=[a-z]+(?: runners=(?:no-runner|never-started|no-runner,never-started))?"
+                         r" branch=(?:current|behind|unread))")
 _CI_BETWEEN = ("checks: held: ", "checks: --head: ")  # from the trailer up, in this order
 
 
