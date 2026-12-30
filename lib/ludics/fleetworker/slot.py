@@ -1333,7 +1333,7 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
               measuring: Callable[[], str] | None = None, own_checkout: str = "",
               lane: int | None = None, short: bool = False, leg_read: LegRead | None = None,
               cpu_on_tokens: bool = False, logged: batchlog.BatchLine | None = None, words: Sequence[str] = (),
-              around: str = "",
+              around: int | None = None,
               confirm: Callable[[], tuple[int, Sequence[str]] | None] | None = None) -> NoReturn:
     """Wait up to ``wait`` seconds for a slot (a GPU token unless ``cpu``), then run the command in it;
     from the first pass that finds none free, under a WaitingRecord (``waiting``, when the window
@@ -1351,7 +1351,7 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
     hold is (ludics#1745), and is the checkout THE TREE LINES read. ``lane`` is THE SHORT LANE's slot (``lane_slot``, resolved by the caller;
     None: no lane), ``short`` whether this batch declared ``--short``, ``cpu_on_tokens`` whether the
     box is under THE SHARED TOKENS. ``logged`` is THE BATCH LOG's, told when the slot is taken.
-    ``words`` is what this process was called with, for THE RUN'S FACTS, and ``around`` the run it is an inner batch of.
+    ``words`` is what this process was called with, for THE RUN'S FACTS, and ``around`` the open directory of the run it is an inner batch of.
     ``confirm`` (THE CHECK BEFORE THE HOLD) is asked once, with the slot in hand: a status and lines
     it returns give the slot back and refuse the batch."""
     order = slot_order(cap, tokens, cpu, reservation, lane, short, cpu_on_tokens)
@@ -1454,14 +1454,14 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
             # The marker a nested `execution slot` (and a runner that takes its own slot) reads.
             os.environ["FLEET_SLOT_HELD"] = f"{box} {index} {cap} {'gpu' if not tokens or index <= tokens else 'cpu'}"
             tree = treestate.TreeLines(f"{SLOT_PREFIX} {box}", own_checkout) if own_checkout else (
-                treestate.UnloggedTree() if around else None)
+                treestate.UnloggedTree() if around is not None else None)
             name = secrets.token_hex(8)
 
             def inner(**end: int) -> None:
-                if around and tree is not None:
+                if around is not None and tree is not None:
                     line = {"batch": name, "command": list(command), "box": box, **tree.facts, **end}
                     with contextlib.suppress(OSError):
-                        batchlog.append(os.path.join(around, runfacts.INNER), line)
+                        batchlog.append(runfacts.INNER, line, around)
 
             def started() -> None:
                 counting()
@@ -2687,7 +2687,7 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
                 assert_never(verdict)
     own = parsed.own_checkout
     # Before the batch log takes the variable out of the environment.
-    around = "" if batchlog.LEG_ENV in os.environ else runfacts.run_around(os.environ, bg_run_path(cfg))
+    around = None if batchlog.LEG_ENV in os.environ else runfacts.run_around(os.environ, bg_run_path(cfg))
     # THE BATCH LOG: its wait counts from here, past this batch's own admission read.
     logged = batchlog.BatchLine(directory, box, command, "cpu" if cpu else "gpu", parsed.request, own)
     batch.append(logged)

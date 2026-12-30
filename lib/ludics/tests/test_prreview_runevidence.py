@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -372,9 +373,10 @@ class SlotBatch(treestate.Fixture):
         self.ran("true")
         over = self.run_dir
         me = f"{os.getpid()}\n"
-        # One killed before it could publish a status, its pids since another live process's.
+        # One killed before it could publish a status, its pids since another live process's. The start is spelt as ps
+        # does, which bg-run.sh judges on every system.
         reused, live = os.path.join(self.dir, "reused"), os.path.join(self.dir, "live")
-        for where, start in ((reused, "1\n"), (live, "\n")):
+        for where, start in ((reused, "ThuJan100:00:001970\n"), (live, "\n")):
             os.mkdir(where)
             for name in ("pid", "cpid"):
                 Path(where, name).write_text(me + start)
@@ -410,14 +412,56 @@ class SlotBatch(treestate.Fixture):
         self.inner(got, "true")
         # A run that is over is swept away and its path given out again, to a run that is live as the old one's child asks.
         self.ran(self.script(self.outliving("child")))
+        got = self.at_the_same_path(self.script(self.await_batch("child")))
+        self.assertTrue(Path(self.dir, "child.said").read_text().endswith("\nran\n"))
+        self.unstated(got)
+
+    def at_the_same_path(self, *command: str) -> tuple[str, bool]:
+        """``ran``, once the last run is swept away, in a new run given its path."""
         old = self.run_dir
         shutil.rmtree(os.path.dirname(old))
         for _ in range(int(os.path.basename(old).removeprefix("run-")) - 1):
             subprocess.run([self.BG_RUN, "new", os.path.dirname(old)], capture_output=True, check=True)
-        got = self.ran(self.script(self.await_batch("child")))
+        got = self.ran(*command)
         self.assertEqual(self.run_dir, old)
-        self.assertTrue(Path(self.dir, "child.said").read_text().endswith("\nran\n"))
+        return got
+
+    def test_a_batch_whose_runs_path_is_given_out_again_writes_nothing_there(self) -> None:
+        # The run ends with one batch between its two lines and one still queued for the box's only slot, both checked
+        # while it was live. They go on once another run has its path.
+        go, running, queued = (os.path.join(self.dir, name) for name in ("go", "running", "queued"))
+        holder = shlex.join(self.slot("sh", "-c", f"while [ ! -e {go} ]; do sleep 0.1; done; echo ran"))
+        waiter = shlex.join(self.slot("echo", "ran")).replace("--wait 0", "--wait 60")
+        self.ran(self.script(f"({holder} > {running} 2>&1; touch {running}.done) &",
+                             'while [ ! -s "$BG_RUN_DIR/inner" ]; do sleep 0.1; done',
+                             f"({waiter} > {queued} 2>&1; touch {queued}.done) &",
+                             f"until grep -q 'waiting up to' {queued}; do sleep 0.1; done"))
+        self.assertEqual([batch.get("exit") for batch in runfacts.inner_batches(self.run_dir)[0]], [None], "the first line of one")
+        got = self.at_the_same_path(self.script(f"touch {go}", f"while [ ! -e {running}.done ] || [ ! -e {queued}.done ]; do sleep 0.1; done"))
+        for said in (running, queued):
+            self.assertIn("\nran\n", Path(said).read_text())
+        self.assertEqual(runfacts.inner_batches(self.run_dir), ([], 0))
         self.unstated(got)
+
+    def test_the_open_run_directory_is_the_slots_alone(self) -> None:
+        # Nothing the batch starts may hold it.
+        held = "import os, sys; run = os.stat(os.environ['BG_RUN_DIR']); sys.exit(any(os.path.samestat(run, os.fstat(int(fd))) " \
+               "for fd in os.listdir('/dev/fd') if os.path.exists(f'/dev/fd/{fd}')))"
+        batch = [sys.executable, "-c", held]
+        self.inner(self.ran(self.script(shlex.join(self.slot(*batch)))), shlex.join(batch))
+
+    def test_a_system_with_no_opens_in_a_directory_gets_no_batch(self) -> None:
+        Path(self.dir, "cpid").write_text(f"{os.getpid()}\n")
+
+        def asked(argv: Sequence[str]) -> tuple[int, str]:
+            return (3, "") if "wait" in argv else (127, "")
+
+        with unittest.mock.patch.object(runfacts, "asked", asked):
+            directory = runfacts.run_around({"BG_RUN_DIR": self.dir}, "bg-run.sh")
+            assert directory is not None
+            os.close(directory)
+            with unittest.mock.patch.object(os, "supports_dir_fd", set[object]()):
+                self.assertIsNone(runfacts.run_around({"BG_RUN_DIR": self.dir}, "bg-run.sh"))
 
     def test_a_line_that_cannot_be_written_changes_nothing_of_an_inner_batch(self) -> None:
         batch = shlex.join(self.slot("sh", "-c", "echo ran; exit 3", own=False))

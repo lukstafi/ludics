@@ -36,7 +36,11 @@ what else the run did, so ``inner_batches`` is never the whole run, also where a
 Whose directory (``run_around``). ``BG_RUN_DIR`` is inherited, so it may name a run that is over, one that has its
 path since, or a live one that only started the server this slot's session is in. So a slot writes there only when,
 before it is queued for, it descends from that run's own command (``cpid``, by parent pids) and ``bg-run.sh wait``
-says that the run is live, which judges its pids with their start times. A process that outlived its parent
+says that the run is live, which judges its pids with their start times. It opens the directory first, reads ``cpid``
+in it and writes both lines in it, never by its path again: a path given out again, at any moment, is another
+directory, which no line reaches. So the lines reach only the directory that was checked. That its run is the
+right one rests on ``cpid`` and the parent pids: a pid the system gives out again between those reads is outside
+this. A system with no opens relative to a directory (Windows) writes no line. A process that outlived its parent
 descends from no run, so a batch it starts is not told. A run with an ``argv`` is a slot or a leg, which leaves its
 own facts, so nothing inside it writes a line; nor does the slot of a ``merge-build --recheck-only``, which takes
 the variable away from it, since its closing line states that batch (prreview/mergebuild.py).
@@ -71,10 +75,11 @@ ASK = 5  # seconds ps, and bg-run.sh, may take to say whether a slot is inside a
 _LIVE = 3  # `bg-run.sh wait`'s status for RUNNING
 
 
-def command_pid(run_dir: str) -> str:
-    """The pid of ``run_dir``'s own command, or empty."""
+def command_pid(run_dir: str, directory: int | None = None) -> str:
+    """The pid of the own command of ``run_dir``, or of the open ``directory`` where ``run_dir`` is empty; or empty."""
     try:
-        with open(os.path.join(run_dir, "cpid"), encoding="utf-8", errors="replace") as f:
+        with open(os.path.join(run_dir, "cpid"), encoding="utf-8", errors="replace",
+                  opener=lambda path, flags: os.open(path, flags, dir_fd=directory)) as f:
             return f.readline().rstrip("\n")
     except OSError:
         return ""
@@ -107,14 +112,24 @@ def descends_from(pid: str) -> bool:
     return True
 
 
-def run_around(env: Mapping[str, str], bg_run: str) -> str:
-    """The live bg-run.sh directory an inner batch of this process belongs to, or empty (AN INNER BATCH).
-    ``bg_run`` is the bg-run.sh that is asked."""
+def run_around(env: Mapping[str, str], bg_run: str) -> int | None:
+    """The live bg-run.sh directory an inner batch of this process belongs to, open, or None (AN INNER BATCH).
+    ``bg_run`` is the bg-run.sh that is asked. The descriptor is not inherited, and stays open to the process's end."""
     run_dir = env.get("BG_RUN_DIR", "")
-    if not os.path.isabs(run_dir) or os.path.lexists(os.path.join(run_dir, ARGV)):
-        return ""
-    inside = descends_from(command_pid(run_dir)) and asked([bg_run, "wait", run_dir, "--within", "0"])[0] == _LIVE
-    return run_dir if inside else ""
+    if not os.path.isabs(run_dir) or os.open not in os.supports_dir_fd:
+        return None
+    try:
+        directory = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return None
+    try:
+        if (ARGV not in os.listdir(directory) and descends_from(command_pid("", directory))
+                and asked([bg_run, "wait", run_dir, "--within", "0"])[0] == _LIVE):
+            return directory
+    except OSError:
+        pass
+    os.close(directory)
+    return None
 
 
 def place_run_file(run_dir: str, name: str, text: str | bytes) -> bool:
