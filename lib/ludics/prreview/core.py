@@ -94,6 +94,8 @@ class Config:
     # Only --repo makes the repository explicit. That determines how base.positional_target
     # reads a lone slashed word (#1526) and whether pr_arg must refuse a different repo (#1643).
     repo_flag: bool = False
+    # That option as typed, ``--repo`` or ``--repo=``, whose value may be empty: a call that states itself (#2365).
+    repo_word: str = ""
 
 
 def _env(env: Mapping[str, str], name: str, default: str) -> str:
@@ -129,6 +131,7 @@ def load_config(env: Mapping[str, str]) -> Config:
     return Config(
         repo=env.get("REPO", ""),
         repo_flag=bool(env.get("REPO", "")) and env.get("LUDICS_PR_REPO_FLAG", "") == "1",
+        repo_word=env.get("LUDICS_PR_REPO_WORD", ""),
         reviewer=_env(env, "REVIEWER", "chatgpt-codex-connector"),
         round_threshold=threshold,
         round_gap=int(gap_text),

@@ -251,7 +251,8 @@ def run(session: GhSession, args: list[str]) -> int:
         if warning:
             cli.say(warning)
     if directory := own_directory(os.environ):
-        named = ["--repo", session.config.repo] if session.config.repo_flag else []
+        word, repo = session.config.repo_word, session.config.repo
+        named = [word + repo] if word.endswith("=") else [word, repo] if word else []
         cli.say(CiWait([*named, "checks", *args], f"{target.repo}#{target.num}", gate.check_sha,
                        this_box(os.environ), rc, directory).line())
     if not_served:

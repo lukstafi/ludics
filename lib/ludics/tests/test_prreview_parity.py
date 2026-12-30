@@ -256,6 +256,7 @@ class VerbListTest(unittest.TestCase):
 KNOBS: Mapping[str, tuple[str, str]] = {
     "REPO": ("free", "REPO"),
     "LUDICS_PR_REPO_FLAG": ("private", ""),
+    "LUDICS_PR_REPO_WORD": ("private", ""),
     "REVIEWER": ("free", "REVIEWER"),
     "SHIP_PR_ROUND_THRESHOLD": ("checked", "SHIP_PR_ROUND_THRESHOLD"),
     "SHIP_PR_ROUND_GAP": ("checked", "SHIP_PR_ROUND_GAP"),

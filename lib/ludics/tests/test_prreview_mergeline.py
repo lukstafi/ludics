@@ -37,19 +37,26 @@ class CommandLine(MergeCase):
             for when, rc, out, err in GREEN]
         red: list[Route] = [(["check-runs"], 0, "ci\tfailure\thttps://u\t1\n", ""), *green]
         unread: list[Route] = [([".updated_at"], 1, "", "gh: HTTP 502\n"), *green]
+        # `--repo=` clears the caller's REPO, and the number is then the checkout's own PR.
+        own: list[Route] = [([".head.ref // \"\", .head.repo.full_name"], 0, "topic\no/r\no/r\n", ""), *green]
+        work = os.path.join(self.dir, "work")
+        subprocess.run(["git", "init", "-q", "-b", "topic", work], check=True)
+        subprocess.run(["git", "-C", work, "remote", "add", "origin", "https://github.com/o/r.git"], check=True)
         for entry in self.entries():
             for routes, rc, trailer, lead, args, commit in (
                 (green, 0, "verdict=green branch=current", (), ("o/r#7", "--wait=60", "--head", sha), f"commit {sha}, the head judged"),
                 (red, 1, "verdict=red branch=current", ("--repo", "o/r"), ("7", "--check", "^c i|ci$"), f"commit {sha}, the head judged"),
+                (green, 0, "verdict=green branch=current", ("--repo=o/r",), ("7",), f"commit {sha}, the head judged"),
+                (own, 0, "verdict=green branch=current", ("--repo=",), ("7",), f"commit {sha}, the head judged"),
                 (unread, 3, "verdict=unknown branch=unread", (), ("o/r#7",), "MISSING commit: the wait judged no head"),
             ):
-                with self.subTest(entry=entry[0], rc=rc):
+                with self.subTest(entry=entry[0], rc=rc, lead=lead):
                     self.route(routes)
-                    plain = self.run_cmd(entry, *lead, "checks", *args, BG_RUN_DIR=self.dir)
+                    plain = self.run_cmd(entry, *lead, "checks", *args, cwd=work, REPO="x/y", BG_RUN_DIR=self.dir)
                     self.assertEqual((plain.returncode, plain.stdout.splitlines()[-1]), (rc, f"checks: {trailer}"), plain.stderr)
                     self.assertNotIn(runevidence.CI_RUN, plain.stdout, "an inherited BG_RUN_DIR is another run's")
                     run = subprocess.run([bg_run, "new", os.path.join(self.dir, "runs")], capture_output=True, text=True, check=True).stdout.strip()
-                    done = self.run_cmd([bg_run, "start", run, "--", *entry], *lead, "checks", *args, FLEET_LOCAL_BOX="testbox")
+                    done = self.run_cmd([bg_run, "start", run, "--", *entry], *lead, "checks", *args, cwd=work, REPO="x/y", FLEET_LOCAL_BOX="testbox")
                     self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
                     said = Path(run, "log").read_text().splitlines()
                     self.assertTrue(said[-2].startswith(runevidence.CI_RUN), said)

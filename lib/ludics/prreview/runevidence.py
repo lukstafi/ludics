@@ -40,7 +40,8 @@ THE CI WAIT (ludics#2365). ``checks``, with ``--wait`` or without, leaves its fa
 line, ``checks: run=`` and a JSON object (``CiWait``, written by checks.py and read back here), above its trailer.
 Read, a closed list, from the log's end up:
 
-- the last line, the trailer ``checks: verdict=<v> [runners=<kinds>] branch=<agreement>``, shown as it stands;
+- the last line, the trailer ``checks: verdict=<v> [runners=<kinds>] branch=<agreement>``, shown as it stands: its
+  kinds and agreement are the closed ones, and ``<v>`` is any lowercase word, so that a verdict checks.py gains is read;
 - above it, at most one line ``checks: held: ...`` and above that at most one ``checks: --head: ...``, skipped;
 - then ``checks: run={...}`` with the keys ``args`` (the words after ``pr-review.sh``), ``pr`` (``owner/name#n``),
   ``head`` (the commit judged, empty when none was), ``box``, ``exit`` and ``directory``. A key that is absent or
@@ -69,7 +70,7 @@ from typing import Any, cast
 from ludics import cli
 from ludics.fleetworker import holdrecord, runfacts
 from ludics.fleetworker.config import DEFAULT_HOSTNAME_MAP, detect_local_box, short_hostname
-from ludics.prreview.core import GhSession, die, shell_quote
+from ludics.prreview.core import GhSession, die, parse_ref, shell_quote
 from ludics.shellquote import shell_line
 
 SHA = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
@@ -203,7 +204,8 @@ def ci_facts(wait: Mapping[str, Any], verdict: str, status: str) -> list[str]:
     args, pr, head, code = runfacts.strings(wait.get("args")), wait.get("pr"), wait.get("head"), wait.get("exit")
     ran = f"exit {code}" if type(code) is int and 0 <= code <= 255 else missing("the wait's exit status", "its line does not state it")
     facts = [span(shell_line(["pr-review.sh", *args])) if args else missing("command", "the wait's line does not state it"), ran, verdict,
-             f"pull request {plain(pr)}" if isinstance(pr, str) and pr else missing("pull request", "the wait's line does not state it"),
+             f"pull request {pr}" if isinstance(pr, str) and (ref := parse_ref(pr)) and ref.repo else
+             missing("pull request", "the wait's line states no owner/name#number"),
              f"commit {head}, the head judged" if isinstance(head, str) and re.fullmatch(SHA, head) else
              missing("commit", "the wait judged no head"), NO_TREE, box_fact(wait.get("box")), ALONE]
     if status != ran:

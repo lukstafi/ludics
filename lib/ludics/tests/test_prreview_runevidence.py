@@ -107,7 +107,7 @@ class CiWait(Directory):
             self.assertTrue(whole)
 
     def test_a_fact_its_line_lacks_is_missing(self) -> None:
-        for key, bad, fact in (("args", "checks", "command"), ("pr", 7, "pull request"), ("head", "", "commit"), ("head", "abc", "commit"),
+        for key, bad, fact in (("args", "checks", "command"), ("pr", 7, "pull request"), ("pr", "o#7", "pull request"), ("pr", "7", "pull request"), ("head", "", "commit"), ("head", "abc", "commit"),
                                ("box", "", "box"), ("exit", True, "the wait's exit status")):
             for value in (None, bad):
                 with self.subTest(key=key, value=value):
