@@ -9,9 +9,7 @@ of the table below.
 
 | Routine | Kind | Fires | Runs in | Model | Feeds |
 | --- | --- | --- | --- | --- | --- |
-| `ocannl-ci-red-triage` | cloud routine | on a master red: a `ci-env.yml` push run, or a `ci.yml` run other than a PR or a dispatch naming its commit (its daily schedule), each fired by its workflow; backstop daily 05:17 UTC (`17 5 * * *`) | Anthropic cloud, sources `lukstafi/ocannl-staging` and `ahrefs/ocannl` | Sonnet | the claiming issues OCANNL's mergers defer to, and its cache-health issues |
-
-Its cron is UTC.
+| `ocannl-ci-red-triage` | cloud routine | on a master red: a `ci-env.yml` push run, a `ci.yml` run other than a PR or a dispatch naming its commit (its daily schedule), or a scheduled `legality-crosscheck.yml` run (weekly), each fired by its workflow; backstop daily 07:17 Zurich time (`CRON_TZ=Europe/Zurich 17 7 * * *`) | Anthropic cloud, sources `lukstafi/ocannl-staging` and `ahrefs/ocannl` | Sonnet | the claiming issues OCANNL's mergers defer to, and its cache-health issues |
 
 Planning and the OCANNL sweep are skills, not routines: a session starts
 `issue-planning` or `ocannl-sweep`, and `scripts/age-check.sh` tells when one is overdue.
@@ -33,12 +31,12 @@ Its non-prompt configuration, for re-creating it:
 
 | Setting | Value |
 | --- | --- |
-| Model | `claude-sonnet-5-5` |
+| Model | `claude-sonnet-5-6` |
 | Environment | "Full access" (`anthropic_cloud`) |
 | Sources | `https://github.com/lukstafi/ocannl-staging`, `https://github.com/ahrefs/ocannl` |
 | Allowed tools | `Bash`, `Read`, `Write`, `Edit`, `Glob`, `Grep` (the GitHub MCP tools, `actions_run_trigger` among them, load through `ToolSearch` regardless) |
 | MCP | `Claude_Code_Remote` (`https://api.anthropic.com/v1/code/mcp/meta`) |
-| Fire API | the `notify-triage-routine` job of `ci-env.yml` (push reds) and of `ci.yml` (scheduled reds), with the `ROUTINE_FIRE_URL` and `ROUTINE_FIRE_TOKEN` repository secrets |
+| Fire API | the `notify-triage-routine` job of `ci-env.yml` (push reds), of `ci.yml` and of `legality-crosscheck.yml` (scheduled reds), with the `ROUTINE_FIRE_URL` and `ROUTINE_FIRE_TOKEN` repository secrets |
 | Notifications | none; findings reach people as issues on `ahrefs/ocannl` |
 
 ## Site configuration
