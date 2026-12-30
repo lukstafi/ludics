@@ -563,19 +563,21 @@ quote a few lines, do not paste the whole thing). Also include the skip-coverage
 these are the zero-coverage findings this sweep is the only channel for. Then list step 4's
 uncovered units.
 
-Outcomes are `pass`, `fail`, `skip`, `gate`, `timeout` and `error`. `gate` is tuf's and elite's: the box
-was not up (`gate (<box> not up: <its status fields>)`), or answered its status and then not the unit
-(`gate (unreachable)`). It is non-coverage of that one unit and not a failure; report it on
-that unit's line with the status fields. `error` means the harness could not put that machine's
-worktree on the commit under test, or lost the connection or the device before the suite was judged,
-so nothing there counts as tested — report it as non-coverage rather than as a test failure, and
-treat it as notify-worthy. For an `error` (or a `skip (unreachable)`) on a GPU box, check whether
-the box restarted under it before diagnosing the harness. For a native Linux box, inspect its boot
-history and journal when reachable (for example, `journalctl --list-boots` and `journalctl -b -1`)
-and report whether a reboot or suspend interrupted the lane. For a WSL box, System event 1074 on the
-`-win` side inside the unit's window, from `MoUsoCoreWorker.exe` or `TrustedInstaller.exe`, is a
-Windows Update restart, which takes the VM and its holder with it (reach back past the unit's start:
-raise the 12 hours where it is older):
+Outcomes are `pass`, `fail`, `skip`, `gate`, `timeout` and `error`. `gate` is tuf's and elite's: the
+box was not up (`gate (<box> not up: <its status fields>)`), or answered its status and then not the
+unit (`gate (unreachable)`). It is non-coverage, not a failure: report it with the status fields.
+`error` means the harness could not put that machine's worktree on the commit under test, or lost
+the connection or the device before the suite was judged, so nothing there counts as tested: report
+it as notify-worthy non-coverage, not as a test failure. Read the box's `switch check:` line first.
+`OPAM SWITCH BEHIND` is the cause: quote the package and commits from its log, and point to "A
+switch that lags the tree's version floors" in OCANNL's `docs/agent-notes/build-and-test.md`. Report
+`could not run` and `compared nothing`: those units ran unchecked. For any other `error` (or a `skip
+(unreachable)`) on a GPU box, check whether the box restarted under it before diagnosing the
+harness. For a native Linux box, inspect its boot history and journal (`journalctl --list-boots`,
+`journalctl -b -1`) and report whether a reboot or suspend interrupted the lane. For a WSL box,
+System event 1074 on the `-win` side inside the unit's window, from `MoUsoCoreWorker.exe` or
+`TrustedInstaller.exe`, is a Windows Update restart, which takes the VM and its holder with it
+(raise the 12 hours for an older unit):
 
     ssh rog-nv-win "powershell -NoProfile -Command \"Get-WinEvent -FilterHashtable @{LogName='System';Id=1074;StartTime=(Get-Date).AddHours(-12)} | Format-List TimeCreated,Message\""
 
@@ -583,8 +585,7 @@ raise the 12 hours where it is older):
 `wake-lab.sh` names the one that answered when it kicked the box.)
 
 Report a WSL update restart as such, name the active-hours values step 1 read, and file the fix as
-re-pinning active hours on that box. For native Linux, report the corresponding journal evidence and
-the cause it supports. If the script itself exits 2 at startup, no sweep happened at all: report
+re-pinning active hours on that box. If the script exits 2 at startup, no sweep happened: report
 that as the finding and do not read the history file as though the run had completed. The two kinds
 that come after testing (step 2) are the exception. Report every row the run recorded as for a
 completed run, the stopped lane's own included, since it may have finished a unit (minix's hip)
