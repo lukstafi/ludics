@@ -19,19 +19,39 @@ candidate. The order is where assign starts: recorded run times rearrange it (as
 The same regular-blob rules at the same commit apply to ``.github/fleet-leg`` (ludics#1856).
 Its disk settings and its merge-checks (mergecheck.py) are used, read with leg.PIN's grammar. Absence means no placement
 disk check. The grammar is checked even when no order file exists.
+
+THE BOX RULES (ludics#2377) are the coordinator's, in ``box-rules.json`` beside the wave file: how many runs of
+a need a box takes at once, and which boxes are closed, for a need or altogether. They are no keys of the wave
+file, whose reader refuses a key it does not know: a driver started before such a key would prepare no queued
+task until it was restarted. ``read_rules`` reads the file afresh for each call. Its grammar, a closed list:
+
+  {"limits": {"<box>": {"<need>": <n>}},      n, a whole number >= 1: the unconcluded runs of the need
+                                              that the box takes at once (registry.py, THE NEED)
+   "closed": {"<box>": {"<need>": "<why>"}}}  why, a nonempty printable line: the box takes no run of it;
+                                              the need ``*``: no request that names the box
+
+Both keys may be left out. A box is on the roster, a need is a plain word (``NEED``), and no object gives a key
+twice. Anything else is a problem that names the key (``Rules.problem``), never a rule passed over. The file
+kinds: an absent path is no rules; a regular file, or a link to one, is read; a dangling link, a directory, a
+FIFO, a device and a file that cannot be read are problems. A box the wave does not place, or a need it places
+nowhere, is no problem, since a request can name both.
 """
 
+import json
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
-from ludics import proc
+from ludics import fs, proc
 from ludics.fleetworker import leg
 from ludics.fleetworker.registry import checkout_key
+from ludics.fleetworker.wavedefaults import unique_keys
 
 PLACEMENT_FILE = ".github/fleet-placement"
+RULES_FILE = "box-rules.json"
+EVERY_REQUEST = "*"  # THE BOX RULES: under ``closed`` alone
 NEED = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SHA40 = re.compile(r"[0-9a-f]{40}")
 BLOB_MODES = ("100644", "100755")
@@ -47,6 +67,73 @@ class Order:
     source: str = ""
     disk: leg.DiskPolicy = leg.DiskPolicy()
     checks: dict[str, str] = field(default_factory=lambda: {})  # need -> its merge-check command
+
+
+@dataclass(frozen=True)
+class Rules:
+    """THE BOX RULES as read; ``problem`` is why the file could not be (then it holds no rule)."""
+    limits: dict[str, dict[str, int]] = field(default_factory=lambda: {})
+    closed: dict[str, dict[str, str]] = field(default_factory=lambda: {})
+    problem: str = ""
+
+    def limit(self, box: str, need: str) -> int | None:
+        return self.limits.get(box, {}).get(need)
+
+    def shut(self, box: str, need: str = "") -> str:
+        """Why ``box`` is closed to a request of ``need`` ('' for one that names none), or ''."""
+        reasons = self.closed.get(box, {})
+        return reasons.get(need) or reasons.get(EVERY_REQUEST, "")
+
+
+def rules_path(directory: str) -> str:
+    return os.path.join(directory, RULES_FILE)
+
+
+def read_rules(directory: str, roster: Sequence[str]) -> Rules:
+    """``box-rules.json`` of the wave ``directory`` (THE BOX RULES)."""
+    path = rules_path(directory)
+    try:
+        if fs.absent(path):
+            return Rules()
+        fs.require_regular(path)
+        with open(path, encoding="utf-8") as f:
+            return parse_rules(json.load(f, object_pairs_hook=unique_keys), roster)
+    except OSError as exc:
+        return Rules(problem=f"{RULES_FILE} cannot be read as a regular file ({exc.strerror})")
+    except (ValueError, RecursionError) as exc:  # malformed JSON, bytes that are no UTF-8, a repeated key
+        return Rules(problem=f"{RULES_FILE}: {exc}")
+
+
+def parse_rules(data: Any, roster: Sequence[str]) -> Rules:
+    """The grammar of THE BOX RULES over the file's JSON; a ValueError names the key outside it."""
+    top = rule_keys(data, "its top level")
+    if unknown := sorted(top.keys() - {"limits", "closed"}):
+        raise ValueError(f"unknown key {json.dumps(unknown[0])}: its keys are limits and closed")
+    limits: dict[str, dict[str, int]] = {}
+    closed: dict[str, dict[str, str]] = {}
+    for part, boxes in top.items():
+        for box, needs in rule_keys(boxes, part).items():
+            if box not in roster:
+                raise ValueError(f"{part}.{json.dumps(box)} is no box of the roster (FLEET_BOXES)")
+            for need, value in rule_keys(needs, f"{part}.{box}").items():
+                what = f"{part}.{box}.{json.dumps(need)}"
+                if not NEED.fullmatch(need) and (part, need) != ("closed", EVERY_REQUEST):
+                    raise ValueError(f"{what} is no need: a plain word" + (f", or {EVERY_REQUEST}" if part == "closed" else ""))
+                if part == "limits":
+                    if type(value) is not int or value < 1:
+                        raise ValueError(f"{what} must be a whole number >= 1 (close the box under closed)")
+                    limits.setdefault(box, {})[need] = value
+                else:
+                    if not (isinstance(value, str) and value.strip() and value.isprintable()):
+                        raise ValueError(f"{what} must be the reason, a nonempty printable line")
+                    closed.setdefault(box, {})[need] = value
+    return Rules(limits, closed)
+
+
+def rule_keys(value: Any, what: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{what} must be an object")
+    return cast(dict[str, Any], value)
 
 
 def parse_order(text: str, source: str) -> Order:

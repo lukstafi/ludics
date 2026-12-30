@@ -2517,6 +2517,24 @@ class Queue(DriveCase):
         self.assertEqual(rc, 0, out + err)
         return out
 
+    def test_box_rules_that_come_and_go_mid_drive_are_no_drift(self) -> None:
+        """assign.py's THE BOX RULES: a driver that keeps running never sees the file, whatever is in it."""
+        self.queue({"task": "t50", "profile": "sol", "host": "mac"})
+        for made in ("logs", "msgs"):
+            os.makedirs(os.path.join(self.wavedir, made), exist_ok=True)
+        driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+        with self.world():
+            for text in ('{"limits": {"mac": {"cc": 1}}}', '{"closed": {"mac": {"*": "kept"}}}', "{"):
+                with self.subTest(text), open(os.path.join(self.wavedir, "box-rules.json"), "w") as f:
+                    f.write(text)
+                    f.flush()
+                    self.rows = []
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(os.path.join(self.wavedir, "logs", "drive.jsonl"))
+                    self.tick(driver)
+                    self.assertEqual([c[1] for c in self.launched()], ["prep", "launch"])
+                    self.assertEqual(self.attention(), [])
+
     def test_a_wave_file_edited_mid_drive_prepares_nothing_and_is_told_once_until_it_agrees(self) -> None:
         def model(data: dict[str, Any]) -> None:
             data["profiles"]["sol"]["model"] = "gpt-7-sol"

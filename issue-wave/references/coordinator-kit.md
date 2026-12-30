@@ -146,13 +146,18 @@ refuses a copy that is no variant.
 
 ## Owed runs placed by need
 
-`--wave` places correctness runs by need (e.g. `cc-full`) on free `places` boxes: earliest
-finish, else `.github/fleet-placement` (`need <name> <box>...` at `origin/<MAIN>`), then roster.
-`.github/fleet-leg`'s `run-writes-gib` skips disk-short boxes (assign.py, THE PLACEMENT).
-Give the clone unless `hosts`, `legs` or the agent's `checkout` supplies it:
+`--wave` places correctness runs by need on free `places` boxes: earliest finish, else
+`.github/fleet-placement`, else roster (assign.py, THE PLACEMENT).
+Give the clone unless `hosts`, `legs` or `checkout` supplies it:
 
 ```json
 "places": {"minix-amd-linux": {"needs": ["cc-full"]}, "macbook-pro": {"needs": ["cc-full"], "checkout": "/Users/lukstafi/ocannl-staging"}}
+```
+
+`box-rules.json` beside it limits or closes boxes (placement.py, THE BOX RULES):
+
+```json
+{"limits":{"minix-amd-linux":{"cc-full":1}},"closed":{"macbook-pro":{"*":"why"}}}
 ```
 
 ## A mixed wave

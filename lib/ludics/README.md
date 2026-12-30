@@ -801,6 +801,7 @@ fs.py
     lib/ludics/tests/test_prreview_mergedry.py
     lib/ludics/tests/test_agecheck.py
     lib/ludics/tests/test_planclaim.py
+    lib/ludics/tests/test_fleetworker_assign.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
     lib/ludics/tests/test_prreview_mergeholds.py

@@ -4,6 +4,7 @@
 import ast
 import contextlib
 import errno
+import functools
 import inspect
 import io
 import json
@@ -2068,6 +2069,167 @@ class Placement(AssignHarness):
         self.assertIn("ASSIGN REFUSED a: no box took it (full: tuf rog minix)", err)
         self.assertEqual(self.placements, [])
 
+    def rules(self, data: Any) -> None:
+        self.write(placement.RULES_FILE, json.dumps(data))
+
+    @staticmethod
+    def at_limit(n: int = 1) -> StepResult:
+        return StepResult(ASSIGN_CAPACITY, json.dumps({"limit": {"need": "cc", "limit": n, "runs": ["x"]}}))
+
+    def test_without_a_rule_for_it_a_run_is_placed_as_before(self) -> None:
+        """THE BOX RULES (ludics#2377): no file, one with no rule, and rules for other needs or boxes change nothing."""
+        full, seen = StepResult(ASSIGN_CAPACITY, ""), list[Any]()
+        files: tuple[Any, ...] = (None, {}, {"limits": {}, "closed": {}}, {
+            "limits": {"rog": {"cuda": 1}, "mac": {"cc": 1}}, "closed": {"minix": {"cuda": "kept"}, "mac": {"*": "kept"}}})
+        for rules in files:
+            if rules is not None:
+                self.rules(rules)
+            for home, first in (("tuf", "a"), (None, "a.on-minix")):
+                self.events.clear()
+                self.payloads.clear()
+                answered = self.place(owed("a", host=home), answers={first: full, "a.on-rog": full, "a.on-minix": StepResult(0, "{}")})
+                seen.append((home, answered, list(self.events), list(self.payloads)))
+        self.assertEqual([s for s in seen if s[0]], [seen[0]] * 4)
+        self.assertEqual([s for s in seen if not s[0]], [seen[1]] * 4)
+        self.assertEqual([(p["need"], "need_limit" in p) for s in seen[:2] for p in s[3]], [("cc", False)] * 5,
+                         "each run tells its need, so a limit set later counts it")
+
+    def test_a_box_at_its_limit_is_passed_and_the_answer_says_so(self) -> None:
+        self.rules({"limits": {"tuf": {"cc": 1}, "rog": {"cc": 2}}})
+        rc, out, err = self.place(owed("a"), answers={"a": self.at_limit(), "a.on-rog": StepResult(ASSIGN_CAPACITY, ""),
+                                                      "a.on-minix": StepResult(0, "{}")})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([(p["execution_host"], p.get("need_limit")) for p in self.payloads], [("tuf", 1), ("rog", 2), ("minix", None)])
+        self.assertIn("ASSIGN AT LIMIT a tuf: box-rules.json lets it take 1 of need cc at once (above); asking the next box", err)
+        self.assertNotIn("ASSIGN FULL a tuf", err)
+        self.assertIn("placed: minix (request a; full: rog; at its limit: tuf (1 of need cc at once); ", out)
+
+    def test_a_run_over_every_limit_waits_as_on_full_boxes(self) -> None:
+        self.rules({"limits": {box: {"cc": 1} for box in ("tuf", "rog", "minix")}})
+        status, took, over = os.path.join(self.dir, "status.json"), StepResult(0, "{}"), self.at_limit()
+        limits = "tuf (1 of need cc at once), rog (1 of need cc at once), minix (1 of need cc at once)"
+        rc, out, err = self.place(owed("a"), answers={"a": over, "a.on-rog": over, "a.on-minix": over}, extra=["--status", status])
+        self.assertEqual((rc, out, self.placements), (1, "", []))
+        self.assertIn(f"ASSIGN REFUSED a: no box took it (at its limit: {limits}); nothing assigned: the same call asks again", err)
+        self.assertNotIn("windows", self.status(status))
+        rc, out, err = self.place(owed("b"), owed("a"), answers={"b": took, "a": over, "a.on-rog": over, "a.on-minix": over},
+                                  extra=["--status", status, "--queue"])
+        self.assertEqual((rc, self.status(status)["queued"]), (1, ["a"]), err)
+        self.assertIn(f"EXECUTION_QUEUED a: no slot or window is free for it yet, and nothing is reserved. At its limit: a: {limits}."
+                      " Once those results", out)
+
+    def test_a_limit_binds_a_box_that_cannot_be_left(self) -> None:
+        """A request with a need is limited on the box it names where it is not placed: no project order."""
+        self.order = placement.Order(problem="unread")
+        self.rules({"limits": {"tuf": {"cc": 1}}})
+        rc, _, err = self.place(owed("a"), answers={"a": self.at_limit()})
+        self.assertEqual((rc, [p.get("need_limit") for p in self.payloads]), (1, [1]))
+        self.assertIn("ASSIGN AT LIMIT a tuf: box-rules.json lets it take 1 of need cc at once (above)\n", err)
+
+    def test_a_reserved_run_waits_for_the_limit_on_its_own_box(self) -> None:
+        self.rules({"limits": {"tuf": {"cc": 1}}})
+        own = {"request_id": "a", "state": "reserved", "request": {**BASE, **owed(), "worker": WORKER}, "checkout": owed()["checkout"]}
+        rc, _, err = self.place(owed("a"), answers={"a": self.at_limit()}, records=[own])
+        self.assertEqual((rc, [c[-1] for c in self.calls]), (1, ["a"]), err)
+        self.assertIn("ASSIGN AT LIMIT a tuf: box-rules.json lets it take 1 of need cc at once (above); already reserved here", err)
+        self.assertIn("no box took it (at its limit: tuf (1 of need cc at once))", err)
+
+    def test_a_request_that_names_a_closed_box_is_refused_with_the_files_reason(self) -> None:
+        self.rules({"closed": {"tuf": {"cc": "kept for the sweep"}, "rog": {"*": "not ours until Wed"}}})
+        plain = block("p", "rog", command="true")
+        for name, asked, said in (
+            ("by need", owed("a"), "a: tuf is closed to need cc by box-rules.json: kept for the sweep"),
+            ("altogether, a need", owed("a", host="rog", needs="cuda"), "a: rog is closed to need cuda by box-rules.json: not ours until Wed"),
+            ("altogether, no need", plain, "p: rog is closed to this request by box-rules.json: not ours until Wed"),
+            ("altogether, a measurement", {**plain, "kind": "measurement"}, "p: rog is closed to this request by box-rules.json: not ours until Wed"),
+        ):
+            with self.subTest(name), mock.patch.object(assign, "probe", return_value=("asleep", "timed out")) as probe:
+                self.events.clear()
+                rc, out, err = self.place(owed("z", host=None), asked, answers={})
+                self.assertEqual((rc, out, self.events), (ASSIGN_ACTION_REQUIRED, "", ["listing"]), err)
+                self.assertTrue(err.endswith(f"ASSIGN ACTION REQUIRED {said}\n"), err)
+                probe.assert_not_called()
+
+    def test_what_a_closed_box_already_has_or_is_not_closed_to_goes_on(self) -> None:
+        self.rules({"closed": {"tuf": {"cuda": "kept"}}})
+        for asked in (owed("a"), {k: v for k, v in owed("b").items() if k != "needs"}):
+            self.assertEqual(self.place(asked, answers=self.first("a", "b"))[0], 0)
+        self.assertEqual([c[-1] for c in self.calls], ["a", "b"])
+        self.rules({"closed": {"tuf": {"*": "kept"}}})
+        own = {"request_id": "a", "state": "running", "request": {**BASE, **owed(), "worker": WORKER}, "checkout": owed()["checkout"]}
+        rc, _, err = self.place(owed(), answers={}, records=[own])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("ASSIGN ALREADY a", err)
+
+    def test_a_request_that_names_no_box_passes_over_a_closed_one(self) -> None:
+        self.rules({"closed": {"rog": {"cc": "kept"}}})
+        self.boxes = {box: self.timed(m, box=box) for box, m in (("rog", 10), ("minix", 30), ("tuf", 40))}
+        rc, out, err = self.place(owed("a", host=None), answers=self.first("a.on-minix"))
+        self.assertEqual((rc, sorted(self.reads)), (0, ["minix", "tuf"]), err)
+        self.assertIn("placed: minix (request a; closed: rog; of those left, expected to finish first of the 2 boxes", out)
+        self.rules({"closed": {"rog": {"cc": "kept"}, "minix": {"cc": "broken fan"}, "tuf": {"*": "asleep"}}})
+        self.events.clear()
+        rc, out, err = self.place(owed("a", host=None), answers={})
+        self.assertEqual((rc, out, self.events), (ASSIGN_ACTION_REQUIRED, "", ["listing"]))
+        self.assertIn("a: box-rules.json closes every box that serves need cc: rog (kept), minix (broken fan), tuf (asleep)\n", err)
+
+    def test_the_rules_are_read_at_each_call(self) -> None:
+        for rules, taken in (({}, "rog"), ({"closed": {"rog": {"cc": "kept"}}}, "minix"), ({"limits": {"rog": {"cc": 1}}}, "rog"), (None, "rog")):
+            with self.subTest(rules=rules):
+                self.payloads.clear()
+                if rules is None:
+                    os.unlink(os.path.join(self.dir, placement.RULES_FILE))
+                else:
+                    self.rules(rules)
+                rc, _, err = self.place(owed("a", host=None), answers=self.first(f"a.on-{taken}"))
+                self.assertEqual((rc, [p.get("need_limit") for p in self.payloads]), (0, [1 if rules and "limits" in rules else None]), err)
+
+    def test_a_rule_for_a_need_placed_nowhere_is_a_note(self) -> None:
+        self.rules({"limits": {"tuf": {"cc-ful": 1, "cc": 1}}, "closed": {"rog": {"*": "kept"}}})
+        rc, _, err = self.place(owed("a"), answers=self.first("a"))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("ASSIGN NOTE: box-rules.json has a rule for need cc-ful, which the wave file places on no box\n", err)
+
+    def test_rules_outside_the_grammar_refuse_the_call(self) -> None:
+        whole, reason = "must be a whole number >= 1", "must be the reason, a nonempty printable line"
+        cases: list[tuple[str, str]] = [
+            ("{", "box-rules.json: Expecting"), ("[]", "its top level must be an object"),
+            ('{"limits": {}, "limits": {}}', 'the key "limits" is given twice in one object'),
+            ('{"limit": {}}', 'unknown key "limit": its keys are limits and closed'),
+            ('{"limits": []}', "limits must be an object"), ('{"limits": {"tuff": {"cc": 1}}}', 'limits."tuff" is no box of the roster'),
+            ('{"closed": {"tuf": "kept"}}', "closed.tuf must be an object"),
+            ('{"limits": {"tuf": {"*": 1}}}', 'limits.tuf."*" is no need: a plain word\n'),
+            ('{"closed": {"tuf": {"c c": "kept"}}}', 'closed.tuf."c c" is no need: a plain word, or *'),
+            *((f'{{"limits": {{"tuf": {{"cc": {n}}}}}}}', f'limits.tuf."cc" {whole}') for n in ("0", "-1", "1.5", "true", '"1"', "null")),
+            *((f'{{"closed": {{"tuf": {{"cc": {why}}}}}}}', f'closed.tuf."cc" {reason}') for why in ('""', '" "', '"a\\nb"', "1", "true")),
+        ]
+        path = os.path.join(self.dir, placement.RULES_FILE)
+        status = os.path.join(self.dir, "status.json")
+
+        def refused(said: str) -> None:
+            self.events.clear()
+            rc, out, err = self.place(owed("a"), answers={}, extra=["--status", status])
+            self.assertEqual((rc, out, self.events), (ASSIGN_ACTION_REQUIRED, "", []), err)
+            self.assertIn(said, err)
+            self.assertEqual((err.count("\n"), self.status(status)["exit"]), (2, ASSIGN_ACTION_REQUIRED), err)
+
+        for text, said in cases:
+            with self.subTest(text):
+                self.write(placement.RULES_FILE, text)
+                refused(said)
+        with open(path, "wb") as f:
+            f.write(b"\xff")
+        refused("box-rules.json: 'utf-8' codec can't decode")
+        os.unlink(path)
+        for kind, made in (("directory", os.mkdir), ("fifo", os.mkfifo), ("dangling link", functools.partial(os.symlink, "nowhere"))):
+            with self.subTest(kind):
+                made(path)
+                refused("box-rules.json cannot be read as a regular file")
+                (os.rmdir if kind == "directory" else os.unlink)(path)
+        os.symlink(self.write("shared-rules.json", '{"closed": {"tuf": {"cc": "kept"}}}'), path)
+        _, _, err = self.place(owed("a"), answers={})
+        self.assertIn("tuf is closed to need cc by box-rules.json: kept", err, "a link to a regular file is read")
+
     def test_a_batch_that_fills_its_box_is_queued_with_its_worker(self) -> None:
         """THE QUEUE (ludics#1967): only what full boxes alone kept back, beside an assignment, and only when asked."""
         full, took, status = StepResult(ASSIGN_CAPACITY, ""), StepResult(0, "{}"), os.path.join(self.dir, "status.json")
@@ -2436,6 +2598,13 @@ class Placement(AssignHarness):
             with self.subTest(flag=flag), self.assertRaises(cli.Exit) as caught:
                 parse([self.base, requests, "--wave", self.wave, flag, self.wave])
             self.assertIn(f"{flag} names a file of its own", caught.exception.message)
+            for made in (False, True):  # THE BOX RULES beside it, there or not
+                if made:
+                    self.rules({})
+                with self.subTest(flag=flag, made=made), self.assertRaises(cli.Exit) as caught:
+                    parse([self.base, requests, "--wave", self.wave, flag, os.path.join(self.dir, placement.RULES_FILE)])
+                self.assertIn(f"{flag} names a file of its own", caught.exception.message)
+            os.unlink(os.path.join(self.dir, placement.RULES_FILE))
         far = tempfile.mkdtemp()  # dirlink/.. is far's parent to a stat, and self.dir to load_wave
         self.addCleanup(os.rmdir, far)
         os.symlink(far, os.path.join(self.dir, "dirlink"))

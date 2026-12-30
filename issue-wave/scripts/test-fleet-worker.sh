@@ -6559,7 +6559,27 @@ fixture_done as-metal
 as_place as-again
 [ "$rc" -eq 0 ] && grep -qx 'EXECUTION_ASSIGNED as-again.on-testbox' <<<"$msg" && ! grep -q 'asked last' <<<"$msg$said" &&
   ok "...where another placed run moves nothing" || ko "beside a placed run (rc=$rc): $msg -- $said"
-fixture_done as-beside.on-other; fixture_done as-again.on-testbox
+# ludics#2377, THE BOX RULES beside the wave file: as-again and as-beside each hold a box's one place, though slots are free.
+printf '{"limits":{"testbox":{"cc":1}}}\n' > "$TMP/box-rules.json"
+fixture_done as-beside.on-other
+as_place as-over
+[ "$rc" -eq 0 ] && grep -qx 'EXECUTION_ASSIGNED as-over.on-other' <<<"$msg" &&
+  grep -q '^placed: other (request as-over; at its limit: testbox (1 of need cc at once)' <<<"$msg" &&
+  ok "a box at the wave's limit for the need is passed over with slots free" || ko "a limited box (rc=$rc): $msg -- $said"
+printf '{"limits":{"testbox":{"cc":1},"other":{"cc":1}}}\n' > "$TMP/box-rules.json"
+as_place as-wait
+[ "$rc" -eq 1 ] && [ -z "$msg" ] && [ -z "$(state_as as-wait.on-testbox)$(state_as as-wait.on-other)" ] &&
+  grep -q 'no box took it (at its limit: testbox (1 of need cc at once), other (1 of need cc at once))' <<<"$said" &&
+  ok "...and with every box at its limit the run waits, unreserved, the limits named" || ko "every box limited (rc=$rc): $msg -- $said"
+fixture_done as-over.on-other
+printf '{"closed":{"other":{"cc":"kept for the sweep"}}}\n' > "$TMP/box-rules.json"
+as_run "$(as_base subagent)" "$(as_msg shut "$(as_block as-shut other correctness "$asha" \
+  '{"runner":"tools/gate.sh all","needs":"cc","clone":"/srv/ot/proj","checkout":"/srv/ot/wt"}')")" --wave "$TMP/as-wave2.json"
+[ "$rc" -eq 5 ] && [ -z "$msg" ] && [ -z "$(state_as as-shut)" ] &&
+  grep -qx 'ASSIGN ACTION REQUIRED as-shut: other is closed to need cc by box-rules.json: kept for the sweep' <<<"$said" &&
+  ok "...and a request that names a closed box is refused with the file's reason" || ko "a closed box (rc=$rc): $msg -- $said"
+rm -f "$TMP/box-rules.json"
+fixture_done as-again.on-testbox
 # ludics#1476: THE TRIAGE BASE under a halt -- the owner's assignment admitted as the halt's triage,
 # everyone else's refused, and after the lift the owner's assignments are ordinary ones.
 "$FW" halt "cc red at abc, owner w869t" >/dev/null || ko "could not halt (setup)"
