@@ -64,7 +64,8 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
   and on another box it is a leg's, always detached (leg.py), so it could name no branch.
     A request cannot give itself another task's branch: nothing of its text is read for this but the
   measured commit, which only narrows. And a worktree that is on such a branch gives none: one that
-  another prep manifest of the wave names, or another worker's record in the listing, or the wave's vars.MAIN.
+  another prep manifest of the wave names, or another worker's record of the repository in the listing, or the
+  wave's vars.MAIN. Nor does a worktree that another worker's outstanding standing reservation records too.
   Manifests that cannot be read exclude every branch. Not covered: a branch of another task that neither names.
     When no branch is recorded and the worktree was not simply on the base's, an ``ASSIGN NOTE`` says why: no
   such reservation, a box that did not answer within THE PROBE's bound, a worktree that is gone, a detached HEAD, a
@@ -616,7 +617,7 @@ from ludics.fleetworker.wave import WINDOW_ATTENTION, load_wave
 from ludics.fleetworker.transport import (BoxRefused, Done, Unforwardable, aside, err, far_argv, fleet_box_of, is_local, prelude,
                                           run_on)
 from ludics.prreview.core import GhSession, load_config as load_pr_config
-from ludics.prreview.measurement import hits, open_rows
+from ludics.prreview.measurement import hits, measures, open_rows
 
 USAGE = ("execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap] [--deadline <seconds>]"
          " [--allow-suspend <id>]... [--allow-drift <id>]... [--owed <id>]... [--wake] [--wave <wave.json>] [--skip <box>]... [--message <file>]"
@@ -1656,14 +1657,22 @@ def wave_branches(directory: str) -> set[str] | str:
 # holds the measured commit too. Args: worktree, measured commit, the base's branch.
 WORKTREE_BRANCH = r"""wt=$(expand_tilde "$1")
 no() { printf '%s\n' "$1" >&2; exit 3; }
-at() { git -C "$wt" merge-base --is-ancestor "$1" "$2" </dev/null 2>/dev/null; }
+at() { git --no-replace-objects -C "$wt" merge-base --is-ancestor "$1" "$2" </dev/null 2>/dev/null; }
 prefix=$(git -C "$wt" rev-parse --show-prefix </dev/null) || exit 3
 [ -z "$prefix" ] || no "it is no worktree of its own"
 ref=$(git -C "$wt" symbolic-ref --quiet HEAD </dev/null) || no "it is on no branch"
 case "$ref" in refs/heads/*) ;; *) no "its HEAD names no branch" ;; esac
 if [ "$ref" != "refs/heads/$3" ]; then
   at "$2" "$ref" || no "its branch ${ref#refs/heads/} does not hold the measured commit"
-  if at "$2" "refs/heads/$3"; then no "it is on ${ref#refs/heads/}, and the base's branch holds the measured commit"; fi
+  # 1 is git's answer that it does not; a branch that is gone (renamed, or deleted once merged) holds nothing.
+  if git -C "$wt" rev-parse --verify --quiet "refs/heads/$3" </dev/null >/dev/null; then
+    at "$2" "refs/heads/$3"
+    case $? in
+      0) no "it is on ${ref#refs/heads/}, and the base's branch holds the measured commit" ;;
+      1) ;;
+      *) no "it is on ${ref#refs/heads/}, and whether the base's branch holds the measured commit could not be read" ;;
+    esac
+  fi
 fi
 printf '%s\n' "${ref#refs/heads/}"
 """
@@ -1679,12 +1688,22 @@ def measured_branch(cfg: Config, base: dict[str, Any], records: list[dict[str, A
     def only(why: str) -> tuple[str, str]:
         return "", f"only a PR from the base's branch {execution.shown(own)} is its own: {one_line(why)}"
 
-    trees = {checkout_key(path): path for record, path in standing_checkouts(records, base)
-             if record.get("state") != "concluded" and execution.field(record, "request", "execution_host") == box}
+    worker = (base["wave"], base["worker"])
+
+    def of(record: dict[str, Any]) -> tuple[Any, ...]:
+        return tuple(execution.field(record, "request", name) for name in ("wave", "worker"))
+
+    def live(record: dict[str, Any]) -> bool:
+        return record.get("state") != "concluded" and execution.field(record, "request", "execution_host") == box
+
+    trees = {checkout_key(path): path for record, path in standing_checkouts(records, base) if live(record)}
     if len(trees) != 1:
         return only(f"{len(trees) or 'no'} worktree{'s are' if trees else ' is'} recorded for its worker on {execution.shown(box)}")
-    [tree] = trees.values()
+    [(key, tree)] = trees.items()
     where = f"the worker's worktree {execution.shown(tree)} on {execution.shown(box)}"
+    if any(live(record) and of(record) != worker and execution.field(record, "request", "standing") is True
+           and checkout_key(execution.recorded_checkout(record) or "/") == key for record in records):
+        return only(f"{where} is another worker's standing one too")
     try:
         argv = far_argv(cfg, box, [tree, measured, own])
         read = proc.run_tool(argv[0], argv[1:], stdin=(prelude(cfg, box) + WORKTREE_BRANCH).encode("utf-8", "surrogateescape"),
@@ -1702,9 +1721,8 @@ def measured_branch(cfg: Config, base: dict[str, Any], records: list[dict[str, A
     others = wave_branches(facts.directory)
     if isinstance(others, str):
         return only(f"{where} is on {execution.shown(branch)}, and whether that is another task's is not known ({others})")
-    worker = (base["wave"], base["worker"])
-    others |= {record.get(key) for record in records for key in ("owner_branch", "measured_branch")
-               if tuple(execution.field(record, "request", name) for name in ("wave", "worker")) != worker}
+    others |= {str(record.get(key)) for record in records for key in ("owner_branch", "measured_branch")
+               if of(record) != worker and measures(record, base["repository"])}
     if branch in others or branch == facts.main:
         return only(f"{where} is on {execution.shown(branch)}, which is another task's or the main branch")
     return branch, (f"a PR from {execution.shown(branch)} is its own too, beside the base's branch {execution.shown(own)}:"

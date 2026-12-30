@@ -3277,6 +3277,13 @@ class InputDrift(AssignHarness):
                 got, err = self.owner_of(*records)
                 self.assertIsNone(got)
                 self.assertIn(f"is on {branch}, which is another task's or the main branch", err)
+        self.on_branch("third")
+        abroad = {**theirs, "measured_branch": "third",
+                  "request": {**BASE, "worker": "other", "execution_host": "tuf", "kind": "measurement", "repository": "o/else"}}
+        self.assertEqual(self.owner_of(standing, abroad)[0], "third", "another repository's branch of the same name is no claim")
+        shared = {**standing, "request_id": "t", "request": {**standing["request"], "worker": "other"}}
+        self.assertIn("is another worker's standing one too", self.no_branch(standing, shared))
+        self.assertEqual(self.owner_of(standing, {**shared, "state": "concluded"})[0], "third")
         # Another task's worktree, named as the request's checkout, is not the one that is read.
         theirs_tree = os.path.join(self.dir, "theirs")
         self.git("worktree", "add", "-q", "-f", theirs_tree, "third")
@@ -3295,8 +3302,18 @@ class InputDrift(AssignHarness):
         self.git("-C", self.tree, "merge", "-q", "--no-edit", "second")
         self.on_branch("second")
         self.assertIn("the base's branch holds the measured commit", self.no_branch(standing))
-        self.git("branch", "-f", "first", self.fork)
+        lost = os.path.join(self.repo, ".git", "refs", "heads", "first")
+        with open(lost, "w", encoding="utf-8") as f:
+            f.write("c" * 40 + "\n")  # a branch whose commit is missing: git's 128, which is no "it does not"
+        self.assertIn("whether the base's branch holds the measured commit could not be read", self.no_branch(standing))
+        self.git("branch", "-D", "first")
+        self.assertEqual(self.owner_of(standing)[0], "second", "a first branch deleted once it merged holds nothing")
+        self.git("branch", "first", self.fork)
         self.git("branch", "aside", self.fork)
+        self.git("replace", "--graft", self.fork, self.measured)
+        self.on_branch("aside")
+        self.assertIn("does not hold the measured commit", self.no_branch(standing), "a replacement is no history")
+        self.git("replace", "-d", self.fork)
         self.on_branch("aside")
         self.assertIn("its branch aside does not hold the measured commit", self.no_branch(standing))
         self.on_branch("")
