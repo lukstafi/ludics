@@ -2126,6 +2126,14 @@ class Placement(AssignHarness):
         self.assertEqual((rc, [p.get("need_limit") for p in self.payloads]), (1, [1]))
         self.assertIn("ASSIGN AT LIMIT a tuf: box-rules.json lets it take 1 of need cc at once (above)\n", err)
 
+    def test_a_reserved_run_waits_for_the_limit_on_its_own_box(self) -> None:
+        self.rules({"limits": {"tuf": {"cc": 1}}})
+        own = {"request_id": "a", "state": "reserved", "request": {**BASE, **owed(), "worker": WORKER}, "checkout": owed()["checkout"]}
+        rc, _, err = self.place(owed("a"), answers={"a": self.at_limit()}, records=[own])
+        self.assertEqual((rc, [c[-1] for c in self.calls]), (1, ["a"]), err)
+        self.assertIn("ASSIGN AT LIMIT a tuf: box-rules.json lets it take 1 of need cc at once (above); already reserved here", err)
+        self.assertIn("no box took it (at its limit: tuf (1 of need cc at once))", err)
+
     def test_a_request_that_names_a_closed_box_is_refused_with_the_files_reason(self) -> None:
         self.rules({"closed": {"tuf": {"cc": "kept for the sweep"}, "rog": {"*": "not ours until Wed"}}})
         plain = block("p", "rog", command="true")

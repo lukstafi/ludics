@@ -1677,10 +1677,32 @@ class NeedLimit(RegistryCase):
             self.assertIn('request_id already names a different need ("cc")', err)
         rc, record, err = self.ask("a")
         self.assertEqual((rc, record["state"], record["need"]), (0, "launching", "cc"), err)
+
+    def test_a_reserved_record_that_did_not_count_is_judged_when_its_dispatch_makes_it(self) -> None:
+        self.assertEqual(self.ask("a")[0], 0)
         self.assertEqual(self.call("reserve", request("b"), slots="mac=4")[0], 0)
+        self.assertEqual(self.ask("b")[:2], (7, {"limit": {"need": "cc", "limit": 1, "runs": ["a"]}}))
+        b = next(r for r in self.call("list", {})[1] if r["request_id"] == "b")
+        self.assertEqual((b["state"], "need" in b), ("reserved", False), "the reservation stands as it was")
+        done = {"request_id": "a", "verdict": "not-launched", "log": "l", "evidence": "never launched"}
+        self.assertEqual(self.call("conclude", done)[0], 0)
         rc, record, err = self.ask("b")
-        self.assertEqual((rc, record["need"]), (0, "cc"), "a record from before the field holds its place, and is counted from its dispatch")
-        self.assertEqual(self.ask("c", 2)[1]["limit"]["runs"], ["a", "b"])
+        self.assertEqual((rc, record["state"], record["need"]), (0, "launching", "cc"), err)
+        self.assertEqual(self.ask("c")[1]["limit"]["runs"], ["b"])
+        # One that counted already, though from before the field, holds its place.
+        self.assertEqual(self.call("reserve", {**request("d"), "movable": True}, slots="mac=4")[0], 0)
+        self.assertEqual(self.ask("d")[0], 0)
+
+    def test_a_limit_is_said_before_a_worktree_two_calls_chose(self) -> None:
+        def placed(identity: str, limit: int | None) -> tuple[int, Any, str]:
+            return self.ask(f"{identity}.on-mac", limit, placed_for=identity, checkout="/r-placed/w-1")
+
+        self.assertEqual(placed("a", 1)[0], 0)
+        self.assertEqual(placed("b", 1)[:2], (7, {"limit": {"need": "cc", "limit": 1, "runs": ["a.on-mac"]}}))
+        rc, _, err = placed("b", 2)
+        self.assertEqual(rc, 5, "with room under the limit the worktree is still no second run's")
+        self.assertIn("a.on-mac holds the checkout /r-placed/w-1 on mac", err)
+        self.assertEqual(placed("a.on-mac", 1)[0], 5, "an id's collision is said first, limit or none")
 
     def test_the_shape(self) -> None:
         for fields in ({"need": "c c"}, {"need": 1}, {"need": "cc", "standing": True, "checkout": "/w"}, {"need": "cc", "kind": "measurement"}):

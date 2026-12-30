@@ -569,7 +569,8 @@ or `placed_for`: an assign from before this field wrote it, for some need, and a
 waits where one counted too few would not. Any other record without one does not count: a request that
 named no need, a hand-made `run`, a standing reservation, a loop's run.
   The boundary: a limit binds only the calls that carry it, so another wave's runs are counted here and
-not limited; a `reserved` record holds its place and is not judged again at its dispatch.
+not limited; a `reserved` record that counts holds its place and is not judged again at its dispatch,
+and one that does not is judged there, since the need its dispatch names makes it count.
 
 THE PENDING WINDOW (ludics#1187). A new window whose box holds outstanding non-standing correctness
 records (a loop run, a worker's leg) cannot open, and once a loop runs back to back it would never
@@ -1113,21 +1114,28 @@ def checkout_key(path: str) -> str:
     return os.path.normpath(re.sub(r"\A/+", "/", unicodedata.normalize("NFC", path))).casefold()
 
 
-def check_placed_unique(identity: str, placed_for: str | None, records: dict[str, Record], host: str,
-                        checkout: str | None) -> None:
-    """THE PLACED REQUEST's rules for a NEW record: none of its two ids (its own, the one it answers) is
-    either id of another record, and a placed run's checkout is no other outstanding record's on its box,
-    whichever of the two came second."""
+def check_placed_unique(identity: str, placed_for: str | None, records: dict[str, Record]) -> None:
+    """THE PLACED REQUEST's rule for a NEW record's two ids (its own, the one it answers): neither is
+    either id of another record."""
     mine = {identity.casefold(), (placed_for or identity).casefold()}
-    key = checkout_key(checkout) if checkout is not None else None
     for other in records.values():
         if other["request_id"] == identity:
             continue
         if mine & {logical_identity(other), other["request_id"].casefold()}:
             raise AssignmentInput(f"{other['request_id']} already answers or names request {placed_for or identity}"
                                   f" (state {other['state']}); one request is dispatched once, on one box")
+
+
+def check_placed_checkout(identity: str, placed_for: str | None, records: dict[str, Record], host: str,
+                          checkout: str | None) -> None:
+    """THE PLACED REQUEST's rule for a NEW record's checkout: a placed run's is no other outstanding record's
+    on its box, whichever of the two came second."""
+    if checkout is None:
+        return
+    key = checkout_key(checkout)
+    for other in records.values():
         held = other.get("checkout")
-        if (key is not None and isinstance(held, str) and (placed_for is not None or other.get("placed_for"))
+        if (other["request_id"] != identity and isinstance(held, str) and (placed_for is not None or other.get("placed_for"))
                 and other["state"] != "concluded" and other["request"]["execution_host"] == host
                 and checkout_key(held) == key):
             raise AssignmentInput(f"{other['request_id']} holds the checkout {held} on {host}; a placed run's worktree"
@@ -1911,10 +1919,7 @@ def check_capacity(data: Record, records: dict[str, Record], canonical_hosts: se
     if data.get("standing"):
         return None
     if need is not None and need_limit is not None:
-        runs = [r for r in outstanding if not r["request"].get("standing") and of_need(r, data, need)]
-        if len(runs) >= need_limit:
-            raise LimitRefusal(f"{host} has {len(runs)} of the {need_limit} runs of need {need} it takes at once; held by"
-                               f" {owner_list(runs)}", need, need_limit, runs)
+        check_need_limit(data, records, need, need_limit)
     counted = [r for r in outstanding if not r["request"].get("standing")]
     cap = slots.get(host, 1)
     reserved = reservation_on(records, host)
@@ -1931,6 +1936,16 @@ def check_capacity(data: Record, records: dict[str, Record], canonical_hosts: se
     if len(counted) >= cap:
         raise CapacityRefusal(f"correctness slots {len(counted)}/{cap} on {host} taken{slot_holders(outstanding, counted, None)}")
     return None
+
+
+def check_need_limit(request: Record, records: dict[str, Record], need: str, limit: int) -> None:
+    """THE NEED's refusal (see the header) of one more run of ``need`` on the box of ``request``."""
+    host = request["execution_host"]
+    runs = [r for r in records.values() if r["state"] != "concluded" and r["request"]["execution_host"] == host
+            and not r["request"].get("standing") and of_need(r, request, need)]
+    if len(runs) >= limit:
+        raise LimitRefusal(f"{host} has {len(runs)} of the {limit} runs of need {need} it takes at once; held by"
+                           f" {owner_list(runs)}", need, limit, runs)
 
 
 def owner_list(records: list[Record]) -> str:
@@ -2620,6 +2635,8 @@ def main(argv: list[str]) -> None:
                 # A repeated `run` never repeats a launch: the connection that dropped after the
                 # first one may have started the runner. Only a still-reserved own record proceeds.
                 check_dispatchable(identity, record, records, token)
+                if need is not None and need_limit is not None and not of_need(record, request, need):
+                    check_need_limit(request, records, need, need_limit)   # this dispatch makes it one more
                 # The dispatch step, rechecked: a reservation can wait hours for its launch.
                 if record["request"]["kind"] == "measurement":
                     check_lane_lock(record["request"]["execution_host"], map_spec, anchor, lab)
@@ -2631,7 +2648,7 @@ def main(argv: list[str]) -> None:
             if checkout is not None and dotted(checkout):  # a new record's alone: THE CHECKOUT (see the header)
                 raise AssignmentInput(f"checkout {json.dumps(checkout)} must have no .. component: name the directory itself")
             # THE PLACED REQUEST (see the header): one request is dispatched once, on one box.
-            check_placed_unique(identity, placed_for, records, request["execution_host"], checkout)
+            check_placed_unique(identity, placed_for, records)
             if request.get("integration") and (facts := lease_facts()) is not None:
                 held = cast(list[str], facts[cast(str, my_lease())])[2:]
                 if request["repository"].lower() not in held:
@@ -2648,6 +2665,9 @@ def main(argv: list[str]) -> None:
             queued = None if blockers else check_capacity(request, records, canonical_hosts, slots_spec,
                                                           window=action == "window", reserved_by=reserved_by,
                                                           need=need, need_limit=need_limit)
+            # After the box: two calls can choose one worktree for two runs, and a box that takes no second one
+            # says so, which sends the later run on, where a taken worktree would stop it.
+            check_placed_checkout(identity, placed_for, records, request["execution_host"], checkout)
             if slot_reservation:
                 check_slot_reservation(request, records, slots_spec, canonical_hosts)
             if request["kind"] == "measurement":

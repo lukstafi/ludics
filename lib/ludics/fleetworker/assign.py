@@ -1236,24 +1236,23 @@ def window_refusal(request: str, answer: StepResult, deadline: int) -> dict[str,
                 "facts": one_line(f"window {mark.get('id')} is pending behind {', '.join(map(str, mark.get('blockers') or []))}")}
     if answer.rc not in (1, ASSIGN_CAPACITY):
         return None
-    try:
-        decoded: Any = json.loads(answer.out)
-    except ValueError:
-        return None
-    held = execution.record_list(cast(dict[str, Any], decoded).get("held")) if isinstance(decoded, dict) else None
+    held = execution.record_list(refusal_answer(answer).get("held"))
     return soonest([{"request": request, "pending": False, "left": h["left"], "facts": one_line(h.get("facts"))}
                     for h in held or [] if type(h.get("left")) is int])
 
 
-def limit_refusal(answer: StepResult) -> str:
-    """THE BOX RULES: the limit that alone refused a step, in the registry's structured answer, or ''."""
-    if answer.rc != ASSIGN_CAPACITY:
-        return ""
+def refusal_answer(answer: StepResult) -> dict[str, Any]:
+    """The one JSON object a refused step answers on stdout (registry.py, THE HELD BOX and THE NEED), or {}."""
     try:
         decoded: Any = json.loads(answer.out)
     except ValueError:
-        return ""
-    limit: Any = cast(dict[str, Any], decoded).get("limit") if isinstance(decoded, dict) else None
+        return {}
+    return cast(dict[str, Any], decoded) if isinstance(decoded, dict) else {}
+
+
+def limit_refusal(answer: StepResult) -> str:
+    """THE BOX RULES: the limit that alone refused a step, or ''."""
+    limit: Any = refusal_answer(answer).get("limit") if answer.rc == ASSIGN_CAPACITY else None
     if not isinstance(limit, dict):
         return ""
     told = cast(dict[str, Any], limit)
@@ -2068,12 +2067,14 @@ def ask_boxes(cfg: Config, call: Admitted, turn: Turn, question: Question, *, ta
         if at_limit := limit_refusal(answer):
             asked.limited[box] = at_limit
             err(f"ASSIGN AT LIMIT {shown_id} {execution.shown(box)}: {placement.RULES_FILE} lets it take {at_limit} (above)"
-                + ("; asking the next box" if question.movable else ""))
+                + ("; already reserved here" if record is not None else "; asking the next box" if question.movable else ""))
         if answer.rc == ASSIGN_CAPACITY and question.movable:
             if not at_limit:
                 err(f"ASSIGN FULL {shown_id} {execution.shown(box)}: no correctness slot is free there now, or a"
                     " measurement holds it (above); asking the next box")
             asked.full.append(box)
+            if record is not None:
+                break  # reserved here: the registry refuses it a second record on another box
             continue
         if answer.rc == ASSIGN_CAPACITY:
             turn.crowded.append(request_id)
