@@ -26,8 +26,8 @@ A `correctness` reservation shares its host with other correctness reservations 
 slots, and where the bound is the GPU and not the box, some of those slots are GPU tokens.
 `fleet-worker.sh preflight` prints both for every roster box, and the slot kept for `--short`
 batches: `mac-studio=6(lane=5) rog-nv-linux=4(gpu=2,cpu-on-tokens,lane=3) minix-amd-linux=4(lane=3)
-tuf-amd-linux=5(gpu=3,cpu-on-tokens,lane=4) macbook-pro=4(lane=3)` with the default roster, and one slot for a box it
-does not name.
+tuf-amd-linux=5(gpu=3,cpu-on-tokens,lane=4) macbook-pro=4(lane=3) elite-nv-wsl=3(gpu=1,lane=2)`
+with the default roster, and one slot for a box it does not name.
 
 The slot count is a RUN-TIME count, and `execution slot` is the single run-time mechanism: every
 correctness run on a box, assigned or standing, is wrapped on that box in
@@ -751,7 +751,7 @@ fleet-worker.sh execution leg --request <wave>-<issue>-<box>-iterate --rev <sha>
 
 A standing record carries no per-batch revision, so the `<sha>` in the command is what binds a
 batch to the code it judged; the leg prints it as `observed_sha`, and the worker reports it with
-the run. A GPU batch passes no `-j` (above), so the box's GPU tokens (rog-nv-linux: 2, tuf-amd-linux: 3) still
+the run. A GPU batch passes no `-j` (above), so the box's GPU tokens (`preflight` prints them) still
 bound it however many standing records the box holds. Whether the leg is detached under
 `bg-run.sh spawn` on the agent host is the caller's
 [form](#exclusivity-and-the-run-time-slots): a native Claude worker's every leg is.
