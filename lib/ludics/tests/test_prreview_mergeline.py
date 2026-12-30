@@ -11,7 +11,8 @@ import os
 import subprocess
 from pathlib import Path
 
-from ludics.tests.merge_harness import GREEN, MergeCase, PR_REVIEW, Route
+from ludics.prreview import runevidence
+from ludics.tests.merge_harness import GREEN, MergeCase, PR_REVIEW, ROOT, Route
 
 
 class CommandLine(MergeCase):
@@ -26,6 +27,45 @@ class CommandLine(MergeCase):
                 done = self.run_cmd(entry, "checks", "o/r#7")
                 self.assertEqual((done.returncode, done.stdout.splitlines()[-1]), (1, "checks: verdict=red branch=current"))
                 self.assertIn("  RED      ci (failure)  https://u", done.stdout)
+
+    def test_a_checks_under_bg_run_leaves_its_facts_above_its_trailer(self) -> None:
+        """#2365: read back by ``run-evidence``. Output that is not the run directory's log is as it was."""
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        bg_run = os.path.join(ROOT, "issue-wave", "scripts", "bg-run.sh")
+        green: list[Route] = [
+            ([w.replace("headsha", sha) for w in when] if isinstance(when, list) else when, rc, out.replace("headsha", sha), err)
+            for when, rc, out, err in GREEN]
+        red: list[Route] = [(["check-runs"], 0, "ci\tfailure\thttps://u\t1\n", ""), *green]
+        unread: list[Route] = [([".updated_at"], 1, "", "gh: HTTP 502\n"), *green]
+        # `--repo=` clears the caller's REPO, and the number is then the checkout's own PR.
+        own: list[Route] = [([".head.ref // \"\", .head.repo.full_name"], 0, "topic\no/r\no/r\n", ""), *green]
+        work = os.path.join(self.dir, "work")
+        subprocess.run(["git", "init", "-q", "-b", "topic", work], check=True)
+        subprocess.run(["git", "-C", work, "remote", "add", "origin", "https://github.com/o/r.git"], check=True)
+        for entry in self.entries():
+            for routes, rc, trailer, lead, args, commit in (
+                (green, 0, "verdict=green branch=current", (), ("o/r#7", "--wait=60", "--head", sha), f"commit {sha}, the head judged"),
+                (red, 1, "verdict=red branch=current", ("--repo", "o/r"), ("7", "--check", "^c i|ci$"), f"commit {sha}, the head judged"),
+                (green, 0, "verdict=green branch=current", ("--repo=o/r",), ("7",), f"commit {sha}, the head judged"),
+                (own, 0, "verdict=green branch=current", ("--repo=",), ("7",), f"commit {sha}, the head judged"),
+                (unread, 3, "verdict=unknown branch=unread", (), ("o/r#7",), "MISSING commit: the wait judged no head"),
+            ):
+                with self.subTest(entry=entry[0], rc=rc, lead=lead):
+                    self.route(routes)
+                    plain = self.run_cmd(entry, *lead, "checks", *args, cwd=work, REPO="x/y", BG_RUN_DIR=self.dir)
+                    self.assertEqual((plain.returncode, plain.stdout.splitlines()[-1]), (rc, f"checks: {trailer}"), plain.stderr)
+                    self.assertNotIn(runevidence.CI_RUN, plain.stdout, "an inherited BG_RUN_DIR is another run's")
+                    run = subprocess.run([bg_run, "new", os.path.join(self.dir, "runs")], capture_output=True, text=True, check=True).stdout.strip()
+                    done = self.run_cmd([bg_run, "start", run, "--", *entry], *lead, "checks", *args, cwd=work, REPO="x/y", FLEET_LOCAL_BOX="testbox")
+                    self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
+                    said = Path(run, "log").read_text().splitlines()
+                    self.assertTrue(said[-2].startswith(runevidence.CI_RUN), said)
+                    self.assertEqual(said[-1], f"checks: {trailer}")
+                    self.assertEqual(sorted([*said[:-2], said[-1]]), sorted((plain.stdout + plain.stderr).splitlines()), "and nothing else")
+                    words = runevidence.shell_line(["pr-review.sh", *lead, "checks", *args])
+                    self.assertEqual(runevidence.evidence(run), (
+                        f"`{words}`; exit {rc}; {trailer}; pull request o/r#7; {commit}; {runevidence.NO_TREE}; on testbox;"
+                        f" {runevidence.ALONE}; run directory `{run}`", rc != 3))
 
     def test_the_variable_list_is_the_callers_and_skips_the_file(self) -> None:
         red_claude = [(["check-runs"], 0, "claude\tfailure\tu\t1\nci\tsuccess\tu\t1\n", ""), *GREEN]

@@ -1,7 +1,8 @@
 """``pr-review.sh run-evidence`` (prreview/runevidence.py, ludics#2275).
 
 A merged-tree check's log comes from the real ``merge-build`` in test_prreview_mergedry.py; here its last line
-is written by hand. A slot batch's directory comes from the real bg-run.sh and slot (``SlotBatch``), a hold's from
+is written by hand, as a CI wait's lines are, which come from the real ``checks`` in test_prreview_mergeline.py.
+A slot batch's directory comes from the real bg-run.sh and slot (``SlotBatch``), a hold's from
 the real ``RunRecord``, and a leg's ``batch`` is written by hand: the launcher suite runs a real leg.
 """
 
@@ -72,6 +73,71 @@ class MergedTree(Directory):
     def test_the_end_of_a_long_log_is_where_it_is_read(self) -> None:
         line = f"{self.LINE}run directory {self.dir}"
         self.assertEqual(self.of("x" * 3 * runevidence.TAIL + f"\n{line}\n", "1"), (f"{line}; {runevidence.ALONE}", True))
+
+
+class CiWait(Directory):
+    TRAILER = "checks: verdict=green branch=current"
+    ARGS = ["checks", "o/r#7", "--wait", "--head", SHA]
+    SAID = f"`pr-review.sh checks 'o/r#7' --wait --head {SHA}`; exit 0; "
+    JUDGED = f"pull request o/r#7; commit {SHA}, the head judged; {runevidence.NO_TREE}; on testbox; {runevidence.ALONE}"
+
+    def said(self, **other: object) -> str:
+        facts = {"args": self.ARGS, "pr": "o/r#7", "head": SHA, "box": "testbox", "exit": 0, "directory": self.dir, **other}
+        return runevidence.CI_RUN + json.dumps({key: value for key, value in facts.items() if value is not None})
+
+    def test_its_line_above_the_trailer_is_the_evidence_of_the_directory_it_names(self) -> None:
+        want = f"{self.SAID}verdict=green branch=current; {self.JUDGED}"
+        where = f"; run directory `{self.dir}`"
+        held, late = "checks: held: quota", "checks: --head: o/r#7's head is another"
+        for between in ([], [held], [late], [late, held]):
+            with self.subTest(between=between):
+                log = "\n".join(["green", self.said(), *between, self.TRAILER, "", ""])
+                self.assertEqual(self.of(log), (want + where, True))
+        self.assertEqual(self.of(f"{self.said(later='key')}\n{self.TRAILER}\n", "1"),
+                         (f"{want}; the run's own exit 1{where}", True))
+        link = self.dir + ".link"
+        os.symlink(self.dir, link)
+        self.addCleanup(os.remove, link)
+        self.assertEqual(self.of(f"{self.said(directory=link)}\n{self.TRAILER}\n"), (want + where, True))
+
+    def test_a_red_or_starved_heads_trailer_is_shown_as_it_stands(self) -> None:
+        for code, words in ((1, "verdict=red branch=behind"), (4, "verdict=pending runners=no-runner,never-started branch=unread")):
+            line, whole = self.of(f"{self.said(exit=code)}\nchecks: {words}\n", str(code))
+            self.assertIn(f"; exit {code}; {words}; pull request ", line)
+            self.assertTrue(whole)
+
+    def test_a_fact_its_line_lacks_is_missing(self) -> None:
+        for key, bad, fact in (("args", "checks", "command"), ("pr", 7, "pull request"), ("pr", "o#7", "pull request"), ("pr", "7", "pull request"), ("head", "", "commit"), ("head", "abc", "commit"),
+                               ("box", "", "box"), ("exit", True, "the wait's exit status")):
+            for value in (None, bad):
+                with self.subTest(key=key, value=value):
+                    line, whole = self.of(f"{self.said(**{key: value})}\n{self.TRAILER}\n")
+                    self.assertEqual((line.count("MISSING "), whole), (1, False), line)
+                    self.assertIn(f"MISSING {fact}: ", line)
+
+    def test_what_is_not_read_as_this_runs_wait(self) -> None:
+        said, end = self.said(), self.TRAILER
+        for what, lines in (
+            ("another run's", [self.said(directory="/elsewhere"), end]),
+            ("no directory", [self.said(directory=None), end]),
+            ("no trailer", [said]),
+            ("a line after the trailer", [said, end, "more"]),
+            ("a line between", [said, "more", end]),
+            ("the two lines between the other way round", [said, "checks: held: x", "checks: --head: x", end]),
+            ("another trailer", [said, end + " more"]),
+            ("a trailer cut short", [said, end[:-3]]),
+            ("runners no trailer has", [said, "checks: verdict=pending runners=never-started,no-runner branch=unread"]),
+            ("a line that starts before the log's end that is read", [self.said(args=["checks", "x" * runevidence.TAIL]), end]),
+            ("no object", [runevidence.CI_RUN + "[]", end]),
+            ("no JSON", [said[:-1], end]),
+            ("no line, as from an older checks", ["green", end]),
+            ("a trailer alone", [end]),
+        ):
+            with self.subTest(what=what):
+                line, whole = self.of("\n".join(lines) + "\n")
+                self.assertTrue(line.startswith(MISSING), line)
+                self.assertNotIn(SHA, line)
+                self.assertFalse(whole)
 
 
 class SlotBatch(treestate.Fixture):
@@ -380,7 +446,7 @@ class Closed(Directory):
 
     def test_it_loads_where_python_has_no_fcntl(self) -> None:
         """Git Bash's native Python: ``merge-build`` imports this module there (#2275's first review)."""
-        code = "import sys; sys.modules['fcntl'] = None; import ludics.prreview.mergedry, ludics.prreview.runevidence"
+        code = "import sys; sys.modules['fcntl'] = None; import ludics.prreview.mergedry, ludics.prreview.checks, ludics.prreview.runevidence"
         done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False,
                               env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2])})
         self.assertEqual((done.returncode, done.stderr), (0, ""))

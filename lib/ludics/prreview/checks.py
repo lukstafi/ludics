@@ -18,6 +18,11 @@ or no compared tip (including a closed PR, Gone, Unread or a skipped comparison)
 Right above the trailer, ``checks: held: <why>`` when the polling budget stopped a read, whatever the
 exit: the build can read green and the branch comparison after it be the read that was held (#1628).
 
+``checks: run={...}`` states this call for ``run-evidence`` (runevidence.py, THE CI WAIT; ludics#2365), only
+when stdout is the ``log`` of the bg-run.sh directory ``BG_RUN_DIR`` names: any other call prints what it did
+without it. It is above the ``--head`` and ``held`` lines, whose readers count from the trailer. A call refused
+before it reads anything, or ended by an error, prints no trailer and no such line.
+
 Boundary (#990): immediately before the trailer, one fresh ``branchtip.read_tip`` compares the
 PR head with its branch and prints its warning, unless policy refused evaluation or the build
 read ended unread (no further reads after a budget/state-directory failure). This also qualifies a completed ``--wait``;
@@ -116,6 +121,7 @@ from ludics.prreview.budget import held_line
 from ludics.prreview.clock import clock_from_env, fmt_age
 from ludics.prreview.core import GhSession, die, fail, pr_arg
 from ludics.prreview.gate import Gate, load_gate_config, running_list
+from ludics.prreview.runevidence import CiWait, own_directory, this_box
 from ludics.prreview.shtext import is_digits
 
 USAGE = "usage: checks <pr> [--wait[=seconds]] [--head <sha>] [--settle] [--check <ERE>]"
@@ -244,6 +250,11 @@ def run(session: GhSession, args: list[str]) -> int:
         warning = branchtip.warning(tip, target.repo, target.num)
         if warning:
             cli.say(warning)
+    if directory := own_directory(os.environ):
+        word, repo = session.config.repo_word, session.config.repo
+        named = [word + repo] if word.endswith("=") else [word, repo] if word else []
+        cli.say(CiWait([*named, "checks", *args], f"{target.repo}#{target.num}", gate.check_sha,
+                       this_box(os.environ), rc, directory).line())
     if not_served:
         cli.say(not_served)
     if session.held():

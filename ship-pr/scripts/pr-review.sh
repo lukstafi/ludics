@@ -355,7 +355,8 @@
 #                                          # batch or an `execution leg` under bg-run.sh, or an
 #                                          # `execution hold --record` directory, its command, exit,
 #                                          # commit, tree and box (#2291); of a merge-build
-#                                          # --recheck-only its own last line (#2275); of any other
+#                                          # --recheck-only its own last line (#2275); of a `checks`
+#                                          # the call, PR, head judged, verdict and box (#2365); of any other
 #                                          # bg-run.sh run the exit status. MISSING names what the
 #                                          # worker supplies (see prreview/runevidence.py).
 #                                          # It prints only. Exit 0 nothing missing, 1 something is.
@@ -603,6 +604,8 @@ REPO="${REPO:-}"
 # Set by main's --repo alone, never read from the environment: it tells the Python an explicit
 # --repo from a session's REPO= (#1526: base reads a lone slashed word by it).
 REPO_FLAG=""
+# The option as it was typed, `--repo` or `--repo=`: `checks` states its own call (#2365).
+REPO_WORD=""
 REVIEWER="${REVIEWER:-chatgpt-codex-connector}"
 ROUND_THRESHOLD="${SHIP_PR_ROUND_THRESHOLD:-6}"
 # Reviews of one round land within seconds of each other; a re-requested round on the SAME head
@@ -837,7 +840,8 @@ esac
 # caller's environment sets at all (THREADS_PAGE_CAP): its LUDICS_ name is the forward's alone.
 # lib/ludics/tests/test_prreview_parity.py classifies every pair and feeds each knob the caller
 # sets the same values here and in the Python's validators: both must accept or refuse alike.
-PY_FORWARD_VARS=(REPO=REPO REPO_FLAG=LUDICS_PR_REPO_FLAG REVIEWER=REVIEWER ROUND_THRESHOLD=SHIP_PR_ROUND_THRESHOLD
+PY_FORWARD_VARS=(REPO=REPO REPO_FLAG=LUDICS_PR_REPO_FLAG REPO_WORD=LUDICS_PR_REPO_WORD
+  REVIEWER=REVIEWER ROUND_THRESHOLD=SHIP_PR_ROUND_THRESHOLD
   ROUND_GAP=SHIP_PR_ROUND_GAP API_ATTEMPTS=SHIP_PR_API_ATTEMPTS API_BACKOFF=SHIP_PR_API_BACKOFF
   GRACE=SHIP_PR_REVIEW_GRACE STALL=SHIP_PR_REVIEW_STALL STALE_BASE=SHIP_PR_STALE_BASE
   CHECKS_INTERVAL=SHIP_PR_CHECKS_INTERVAL CHECKS_WAIT=SHIP_PR_CHECKS_WAIT
@@ -1027,9 +1031,9 @@ main() {
       [ -z "$repo_set" ] || die "--repo is given twice before the subcommand; give it once"
       repo_set=1
       if [ "$1" = --repo ]; then
-        REPO="${2:?--repo owner/name}" && REPO_FLAG=1 && shift 2
+        REPO="${2:?--repo owner/name}" && REPO_FLAG=1 REPO_WORD=--repo && shift 2
       else
-        REPO="${1#--repo=}" && REPO_FLAG=1 && shift
+        REPO="${1#--repo=}" && REPO_FLAG=1 REPO_WORD=--repo= && shift
       fi
       ;;
     -C)

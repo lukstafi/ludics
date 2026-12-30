@@ -84,6 +84,7 @@ def dispatch(argv: list[str]) -> int:
     if repo is not None:
         env["REPO"] = repo
         env["LUDICS_PR_REPO_FLAG"] = "1"
+        env["LUDICS_PR_REPO_WORD"] = "--repo" if "--repo" in argv[: len(argv) - len(args)] else "--repo="
     config = load_config(env)
     # The polling budget every subcommand's own calls share (its knobs validated here, for every
     # subcommand, as the shell validated them when it was sourced). The observer lock a command
