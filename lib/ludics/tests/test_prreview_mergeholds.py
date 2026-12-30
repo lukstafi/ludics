@@ -7,14 +7,24 @@ sorts after test_prreview_mergedry.py, whose shard has room for it (#2160).
 """
 
 import contextlib
+import io
 import json
 import os
 import subprocess
 import unittest
 from collections.abc import Generator, Sequence
+from typing import Any
+from unittest import mock
 
-from ludics.prreview import evidence
+from ludics import cli, proc
+from ludics.prreview import assignedrun, evidence, measurement, merge as merge_mod
 from ludics.prreview.checkpoint import Post, comment_id, headed, heading, hold_of, parse_verdict, post_of
+from ludics.prreview.clock import FuncClock
+from ludics.prreview.core import Config, GhSession
+from ludics.prreview.drift import Drift
+from ludics.prreview.gate import load_gate_config
+from ludics.prreview.merge import Merge, Options
+from ludics.prreview.mergebuild import BuildConfig
 from ludics.tests.fake import When
 from ludics.tests.merge_harness import GREEN, MergeCase, PY, Route
 
@@ -450,6 +460,28 @@ class Holds(MergeCase):
                          [["pr", "merge", "7", "--repo", "o/r", "--match-head-commit", "headsha", "--merge"]])
         self.assertFalse(any("pulls/7/files" in " ".join(c) for c in self.calls()), "no candidate, no files read")
 
+    def test_a_concluded_measurements_hold_refuses_before_the_build_and_a_live_one_is_named(self) -> None:
+        """ludics#2293, through the real entry and a local anchor: the refusal is the late read's, word for
+        word; a live hold is named, and the merge goes on to its build, which has no clone here."""
+        owner = {"number": 8, "state": "open", "head": {"ref": "claude/w1-1", "repo": {"full_name": "o/r"}},
+                 "base": {"repo": {"full_name": "o/r"}}}
+        config: Route = (["contents/.github/ship-pr-merge-build"], 0, "command touch built\ntrigger always\n", "")
+        routes = [(["pulls?state=open&per_page=100"], 0, json.dumps([owner]), ""), self.BASE_RENAMES, *GREEN,
+                  *self._pr_routes("bench/a/run.py")]
+        entry, anchor = self.entries()[0], self._measuring("concluded")
+        self.route(routes)
+        late = self.run_cmd(entry, "merge", "o/r#7", **anchor)
+        self.assertIn("this PR changes protected measurement inputs", late.stderr.splitlines()[-1])
+        self.route([config, *routes])
+        early = self.run_cmd(entry, "merge", "o/r#7", **anchor)
+        self.assertEqual((early.returncode, early.stderr.splitlines()[-1]), (1, late.stderr.splitlines()[-1]))
+        live = self.run_cmd(entry, "merge", "o/r#7", **self._measuring())
+        self.assertIn("HELD: o/r#7 at headsha, before its merge build: this PR changes protected measurement inputs"
+                      " — measurement window wv-t1-box-m1", live.stderr)
+        self.assertNotIn("REFUSING", live.stderr)
+        self.assertIn("NOT merging", live.stderr.splitlines()[-1], "the build's own refusal: no clone here")
+        self.assertNotEqual(live.stderr.splitlines()[-1], early.stderr.splitlines()[-1])
+
     def test_a_path_on_the_projects_list_owes_a_result_at_the_head(self) -> None:
         """THE EVIDENCE LIST (mergebuild.py, #1966) through the real entries: refused without the result,
         merged with it or when the PR changes no listed path, and never merged on unread files."""
@@ -620,6 +652,166 @@ class Holds(MergeCase):
                 self.assertLess(lines.index("base-drift file overlap o/r#7: none"), said, done.stdout)
                 self.assertEqual(lines[said + 1:], ["o/r#7 merged=true state=closed"], "said once, then merged")
                 self.assertEqual(done.stderr.count("OVERRIDE: merging o/r#7 over "), 1, done.stderr)
+
+
+class BeforeTheBuild(unittest.TestCase):
+    """ludics#2293 in-process, from the drift to the merge call: the real gates over a listing the test
+    holds and a fake gh, with a build that may change the listing while it runs. The clone's trial merge
+    is test_prreview_assignedrun.py's, so a run listed here is one that conflicts."""
+
+    MEASURING, RUN = "wv-m1", "wv-r1"
+
+    def setUp(self) -> None:
+        self.gh: list[str] = []
+        self.events: list[str] = []
+        self.err = io.StringIO()
+        self.listings: list[list[dict[str, Any]] | measurement.NotRead] = []
+        self.unread_files = False
+
+    def record(self, rid: str, kind: str, state: str) -> dict[str, Any]:
+        """One listed record: a measurement of ``bench/`` whose owner's PR is open, or a correctness run."""
+        request = {"repository": "o/r", "kind": kind, "wave": "wv", "worker": "w1", "execution_host": "box", "purpose": "p"}
+        measured = {"inputs": ["bench/"], "owner_branch": "claude/w1-1", "verdict": "pass"} if kind == "measurement" else {}
+        return {"request_id": rid, "state": state, "request": request, "created_at": "2026-12-10T10:00:00+00:00", **measured}
+
+    def answer(self, _name: str, args: Sequence[str]) -> proc.Completed:
+        call = " ".join(args)
+        self.gh.append(call)
+        side = {"repo": {"full_name": "o/r"}}
+        pull = {"head": {"sha": "headsha", "ref": "topic", **side}, "base": {"ref": "main", "sha": "basesha", **side},
+                "changed_files": 1}
+        if args[:3] == ["api", "-X", "POST"]:
+            self.events.append("post")
+            return proc.Completed(0, "https://github.com/o/r/pull/7#issuecomment-1\n", "")
+        if "pulls/7/files" in call:
+            if self.unread_files and "built" not in self.events:
+                return proc.Completed(1, "", "gh: HTTP 503\n")
+            return proc.Completed(0, json.dumps([{"filename": "bench/run.py"}]), "")
+        if "compare/headsha...basesha" in call:
+            return proc.Completed(0, json.dumps({"n": 0, "r": []}), "")
+        if "pulls?state=open" in call:
+            return proc.Completed(0, json.dumps([{**pull, "number": 8, "state": "open",
+                                                  "head": {"ref": "claude/w1-1", **side}}]), "")
+        if call == "api repos/o/r/pulls/7":
+            return proc.Completed(0, json.dumps(pull), "")
+        raise AssertionError(f"unexpected gh call: {call}")
+
+    def merge(self, before: list[dict[str, Any]] | measurement.NotRead, after: list[dict[str, Any]] | measurement.NotRead,
+              *, builds: bool = True, over_measurement: str = "", over_run: str = "") -> cli.Exit | None:
+        """One merge that reads ``before`` ahead of its build and ``after`` from then on; its refusal, if any."""
+        self.gh, self.events, self.err, self.listings = [], [], io.StringIO(), []
+        session = GhSession(Config(repo="o/r", reviewer="r", round_threshold=None, round_gap=0, api_attempts=1, api_backoff=0),
+                            run=self.answer, sleep=lambda _s: None)
+        merge = Merge(session, "o/r", "7", load_gate_config({}), FuncClock(),
+                      Options("7", over_measurement=over_measurement, over_run=over_run))
+        merge.gate.check_sha = "headsha"
+        merge.build_config = BuildConfig("make", ("*.c",))
+        shared = ["a.c"] if builds else []
+
+        def listing(_env: object) -> list[dict[str, Any]] | measurement.NotRead:
+            self.listings.append(after if "built" in self.events else before)
+            return self.listings[-1]
+
+        def build(*_: object, **__: object) -> None:
+            self.events.append("built")
+
+        def runs(_s: object, _r: str, _n: str, _h: str, records: list[dict[str, Any]], *_: object) -> assignedrun.Checked:
+            return assignedrun.Checked(tuple(assignedrun.Hold(r, "a" * 40, ("a.c",))
+                                             for r in assignedrun.candidates(records, "o/r")))
+
+        def call(*_: object) -> None:
+            merge.pre_merge_reads(None, None, resend=False)
+            merge.pre_merge_reads(None, None, resend=True)
+            self.events.append("merged")
+
+        with (
+            mock.patch.object(merge, "drift", return_value=Drift(0, "main", "headsha", "b1" * 20, overlap=shared,
+                                                                 pr_paths=["a.c"], base_paths=["a.c"])),
+            mock.patch.object(merge.multi, "warn"), mock.patch.object(merge.series, "warn"),
+            mock.patch.object(merge_mod, "merge_threads_gate"), mock.patch.object(merge_mod, "read_comments", return_value=[]),
+            mock.patch.object(merge, "evidence_gate"), mock.patch.object(merge, "refuse_merge_queue"),
+            mock.patch.object(merge, "branch_tip_gate"), mock.patch.object(merge_mod, "merge_build", side_effect=build),
+            mock.patch.object(merge, "merge_call", side_effect=call),
+            mock.patch.object(measurement, "read_records", side_effect=listing), mock.patch.object(assignedrun, "gate", side_effect=runs),
+            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(self.err),
+        ):
+            try:
+                merge.build_and_call("headsha", None)
+            except cli.Exit as refusal:
+                return refusal
+        return None
+
+    def test_a_concluded_measurements_hold_refuses_with_nothing_built(self) -> None:
+        concluded = self.record(self.MEASURING, "measurement", "concluded")
+        live = self.record("wv-m2", "measurement", "running")
+        for records in ([concluded], [live, concluded]):
+            with self.subTest(records=len(records)):
+                early = self.merge(records, records)
+                self.assertEqual(self.events, [])
+                late = self.merge([], records)
+                self.assertEqual(self.events, ["built"])
+                assert early is not None and late is not None
+                self.assertEqual((early.rc, early.message), (1, late.message))
+                self.assertIn("owner PR #8", early.message)
+
+    def test_a_live_hold_is_named_and_only_the_late_read_refuses_it(self) -> None:
+        for rid, kind, said in ((self.MEASURING, "measurement", "this PR changes protected measurement inputs"),
+                                (self.RUN, "correctness", "this merge would conflict with an assigned run")):
+            live = [self.record(rid, kind, "running")]
+            for after, ended in (([], True), (live, False)):
+                with self.subTest(kind=kind, ended=ended):
+                    refusal = self.merge(live, after)
+                    self.assertEqual(self.events, ["built", "merged"] if ended else ["built"])
+                    self.assertEqual(self.err.getvalue().count(f"HELD: o/r#7 at headsha, before its merge build: {said}"), 1)
+                    self.assertIn(rid, self.err.getvalue())
+                    if not ended:
+                        assert refusal is not None
+                        self.assertEqual(refusal.rc, 1)
+                        self.assertIn(f"REFUSING to merge o/r#7 at headsha: {said}", refusal.message)
+
+    def test_an_override_is_named_early_and_posted_once_by_the_late_read(self) -> None:
+        why = "it is run again"
+        for flag, record in (("--over-measurement", self.record(self.MEASURING, "measurement", "concluded")),
+                             ("--over-measurement", self.record(self.MEASURING, "measurement", "running")),
+                             ("--over-run", self.record(self.RUN, "correctness", "running"))):
+            measured, run = (why, "") if flag == "--over-measurement" else ("", why)
+            with self.subTest(flag=flag, state=record["state"]):
+                self.assertIsNone(self.merge([record], [record], over_measurement=measured, over_run=run))
+                self.assertEqual(self.events, ["built", "post", "merged"])
+                self.assertEqual(self.err.getvalue().count(f"{flag} goes over it"), 1)
+                self.assertIsNone(self.merge([record], [], over_measurement=measured, over_run=run))
+                self.assertEqual(self.events, ["built", "merged"], "the hold ended during the build: nothing is posted")
+                self.assertEqual(self.err.getvalue().count("nothing is posted"), 1)
+
+    def test_an_early_read_that_fails_is_said_and_decides_nothing(self) -> None:
+        down, live = measurement.NotRead("anchor down"), [self.record(self.MEASURING, "measurement", "running")]
+        self.assertIsNone(self.merge(down, []))
+        self.assertEqual(self.events, ["built", "merged"])
+        self.assertEqual(self.err.getvalue().count("EARLY READ of o/r#7's holds failed"), 1)
+        self.assertNotIn("MEASUREMENT INPUTS UNREAD", self.err.getvalue(), "the late read answered")
+        self.assertIsNone(self.merge(down, down))
+        self.assertEqual(self.err.getvalue().count("MEASUREMENT INPUTS UNREAD: anchor down"), 1, "said by the late read, as before")
+        refusal = self.merge(down, live)
+        assert refusal is not None
+        self.assertEqual((refusal.rc, self.events), (1, ["built"]))
+        self.unread_files = True
+        refusal = self.merge(live, live)
+        assert refusal is not None
+        self.assertEqual((refusal.rc, self.events), (1, ["built"]))
+        self.assertIn("It said: a measurement of o/r declares protected inputs", self.err.getvalue())
+        self.assertNotIn("NOT merging", self.err.getvalue())
+
+    def test_what_the_look_costs_and_that_a_merge_under_no_hold_says_nothing_new(self) -> None:
+        """The late reads are two here: an attempt and a resend."""
+        self.assertIsNone(self.merge([], []))
+        self.assertEqual((self.gh, len(self.listings), self.err.getvalue()), ([], 3, ""))
+        self.assertIsNone(self.merge([self.record(self.MEASURING, "measurement", "running")], []))
+        self.assertEqual(len(self.gh), 4, "the PR twice, its files, the base's renames")
+        self.assertIsNone(self.merge(measurement.NotRead(""), measurement.NotRead("")))
+        self.assertEqual((self.gh, self.err.getvalue()), ([], ""), "no fleet box")
+        refusal = self.merge([], [self.record(self.MEASURING, "measurement", "concluded")], builds=False)
+        assert refusal is not None
+        self.assertEqual(len(self.listings), 1, "no build is due: only the late read, which refuses the attempt")
 
 
 class Checkpoint(unittest.TestCase):
