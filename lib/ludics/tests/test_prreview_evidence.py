@@ -42,6 +42,7 @@ class Evidence(unittest.TestCase):
             ("a clean result at another head", [OWES, result("clean", OLD)], True),
             ("a finding nobody answered", [OWES, result("finding")], True),
             ("an undeclared finding", [result("finding")], True),
+            ("an undeclared finding at an older head", [result("finding", OLD)], True),
             ("an undeclared clean result", [result("clean", OLD)], False),
             ("an answered finding", [OWES, result("finding"), answer()], False),
             ("an answer before the finding", [OWES, answer(), result("finding")], True),

@@ -50,7 +50,10 @@ checkpoint, and a second when the first is blocking — or, when task acceptance
    cleared, naming this step.
 4. **Evidence this task owes at its merge: @@EVIDENCE@@.** A run that ends after the review, such as
    a comparison, holds the merge until its result is on the PR, whether it is named here, by the
-   project's own list for the paths you change, or by a comment. When one ends, post its result
+   project's own list for the paths you change, or by a comment. Always use the line below for such a
+   run, and for any other whose result the change is accepted on or which shows a fault in the change.
+   Post any other one-off trial as an ordinary comment without the line, because a `finding` line
+   makes its name owed again at every later head. When a run that takes the line ends, post its result
    (`pr-review.sh comment`) with this as the FIRST line, `clean` or `finding`:
 
        ship-pr-evidence: finding <name> head=<40-character sha> run=<box>:<run dir>
