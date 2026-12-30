@@ -15,6 +15,7 @@ THE DIRECTORIES IT READS -- the boundary, a closed list. A bg-run.sh run directo
   which its box reported, with ``rc`` beside it where they differ. The far side of a leg leaves no such
   directory: the one to give is on the box the leg was started from;
 - of a merged-tree check: the log's last line is ``merge-build --recheck-only``'s own (THE CLOSING LINE);
+- of a CI wait: the log ends with ``checks``' own lines (THE CI WAIT);
 - of any other run (a script that takes a slot, one from an older launcher or wrapper): its exit status is
   printed, and its command, commit, tree at start and box are missing, for the worker to supply.
 
@@ -35,21 +36,38 @@ another run. A line that names another directory, or none, is not taken as this 
 the check's alone: the run may have done other work before it, another check included, and the evidence says
 so each time (``ALONE``). The base is the commit ``--base`` resolved to; the check fetches nothing.
 
+THE CI WAIT (ludics#2365). ``checks``, with ``--wait`` or without, leaves its facts in the log it writes to: one
+line, ``checks: run=`` and a JSON object (``CiWait``, written by checks.py and read back here), above its trailer.
+Read, a closed list, from the log's end up:
+
+- the last line, the trailer ``checks: verdict=<v> [runners=<kinds>] branch=<agreement>``, shown as it stands;
+- above it, at most one line ``checks: held: ...`` and above that at most one ``checks: --head: ...``, skipped;
+- then ``checks: run={...}`` with the keys ``args`` (the words after ``pr-review.sh``), ``pr`` (``owner/name#n``),
+  ``head`` (the commit judged, empty when none was), ``box``, ``exit`` and ``directory``. A key that is absent or
+  no such value is a fact missing; an unknown key is ignored.
+
+Not read: any other line, and a ``checks: run=`` anywhere else. One that names another run directory, or none, is
+not taken as this run's, so nothing in it is shown. The commit is the PR's head as GitHub served it, never a
+checkout's: a CI wait reads no tree, and the evidence says so (``NO_TREE``). The environment is not told
+(``SHIP_PR_ADVISORY_CHECKS`` or ``REPO``, say), and what else the run did is not either (``ALONE``).
+
 Exit: 0 every fact found, whatever the runs' own verdicts; 1 a fact missing or a directory not read;
 2 usage.
 """
 
 import contextlib
+import json
 import os
 import re
 import shlex
 import sys
-from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Any
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
+from typing import Any, cast
 
 from ludics import cli
 from ludics.fleetworker import holdrecord, runfacts
+from ludics.fleetworker.config import DEFAULT_HOSTNAME_MAP, detect_local_box, short_hostname
 from ludics.prreview.core import GhSession, die, shell_quote
 from ludics.shellquote import shell_line
 
@@ -58,10 +76,14 @@ TAIL = 1 << 16  # bytes of a log's end, far over THE CLOSING LINE's length
 MISSING = "MISSING "
 FACTS = "command, commit, tree at start and box"
 ALONE = "this states that check alone, not what else the run did"
+NO_TREE = "a CI wait judges the head GitHub serves and reads no checkout, so it has no tree at start"
 NO_DIRECTORY = "no run directory (its output goes to no bg-run.sh log)"
 _CLOSING = re.compile(
     rf"merge-build --recheck-only: head ({SHA}), base ({SHA}) \((.*)\), exit ([0-9]+), (?:run directory (.*)|no run directory .*)"
 )
+CI_RUN = "checks: run="
+_CI_TRAILER = re.compile(r"checks: (verdict=[a-z]+(?: runners=[a-z,-]+)? branch=[a-z]+)")
+_CI_BETWEEN = ("checks: held: ", "checks: --head: ")  # from the trailer up, in this order
 
 
 @dataclass(frozen=True)
@@ -78,6 +100,21 @@ class MergedTree:
         where = f"run directory {shell_quote(self.directory)}" if self.directory else NO_DIRECTORY
         return (f"merge-build --recheck-only: head {self.head}, base {self.base} ({self.named}),"
                 f" exit {self.exit}, {where}")
+
+
+@dataclass(frozen=True)
+class CiWait:
+    """A ``checks`` run's facts, and the line that states them (THE CI WAIT)."""
+
+    args: list[str]
+    pr: str
+    head: str
+    box: str
+    exit: int
+    directory: str
+
+    def line(self) -> str:
+        return CI_RUN + json.dumps(asdict(self))
 
 
 def plain(text: str) -> str:
@@ -110,11 +147,24 @@ def own_directory(env: Mapping[str, str]) -> str:
     return directory if same else ""
 
 
+def this_box(env: Mapping[str, str]) -> str:
+    """This box's fleet name, else its host's, as a slot and a hold record it."""
+    box = env["FLEET_LOCAL_BOX"] if "FLEET_LOCAL_BOX" in env else detect_local_box(
+        env.get("FLEET_HOSTNAME_MAP") or DEFAULT_HOSTNAME_MAP, short_hostname())
+    return box or short_hostname()
+
+
+def same_path(named: str, directory: str) -> bool:
+    with contextlib.suppress(OSError, ValueError):
+        return named == directory or os.path.samefile(named, directory)
+    return False
+
+
 def same_directory(written: str, directory: str) -> bool:
     if written == shell_quote(directory):
         return True
-    with contextlib.suppress(OSError, ValueError):
-        return os.path.samefile(shlex.split(written)[0], directory)
+    with contextlib.suppress(ValueError):
+        return same_path(shlex.split(written)[0], directory)
     return False
 
 
@@ -123,6 +173,38 @@ def merged_facts(closing: re.Match[str], status: str, directory: str) -> list[st
     if closing[5] is None or not same_directory(closing[5], directory):
         facts.append(missing(f"that this was the check of {shell_quote(directory)}", "the line names another run directory, or none"))
     if status != f"exit {closing[4]}":
+        facts.append(f"the run's own {status}" if status.startswith("exit ") else status)
+    return facts
+
+
+def ci_wait(lines: Sequence[str], directory: str) -> tuple[Mapping[str, Any], str] | None:
+    """The facts of the CI wait whose lines end this log, and its trailer's words (THE CI WAIT)."""
+    *above, last = lines
+    trailer = _CI_TRAILER.fullmatch(last)
+    for start in _CI_BETWEEN:
+        if above and above[-1].startswith(start):
+            above.pop()
+    if trailer is None or not above or not above[-1].startswith(CI_RUN):
+        return None
+    try:
+        read: object = json.loads(above[-1].removeprefix(CI_RUN))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(read, dict):
+        return None
+    facts = cast(dict[str, Any], read)
+    named = facts.get("directory")
+    return (facts, trailer[1]) if isinstance(named, str) and same_path(named, directory) else None
+
+
+def ci_facts(wait: Mapping[str, Any], verdict: str, status: str) -> list[str]:
+    args, pr, head, code = runfacts.strings(wait.get("args")), wait.get("pr"), wait.get("head"), wait.get("exit")
+    ran = f"exit {code}" if type(code) is int and 0 <= code <= 255 else missing("the wait's exit status", "its line does not state it")
+    facts = [span(shell_line(["pr-review.sh", *args])) if args else missing("command", "the wait's line does not state it"), ran, verdict,
+             f"pull request {plain(pr)}" if isinstance(pr, str) and pr else missing("pull request", "the wait's line does not state it"),
+             f"commit {head}, the head judged" if isinstance(head, str) and re.fullmatch(SHA, head) else
+             missing("commit", "the wait judged no head"), NO_TREE, box_fact(wait.get("box")), ALONE]
+    if status != ran:
         facts.append(f"the run's own {status}" if status.startswith("exit ") else status)
     return facts
 
@@ -202,10 +284,11 @@ def hold_facts(directory: str) -> list[str]:
             box_fact((text_of(directory, "box") or "").strip())]
 
 
-def last_line(path: str) -> str:
+def last_lines(path: str) -> list[str]:
+    """The lines at the log's end, trailing blank ones left out; never empty."""
     with open(path, "rb") as handle:
         handle.seek(max(0, os.fstat(handle.fileno()).st_size - TAIL))
-        return handle.read().decode("utf-8", "replace").rstrip().rpartition("\n")[2]
+        return handle.read().decode("utf-8", "replace").rstrip().split("\n")
 
 
 def evidence(directory: str) -> tuple[str, bool]:
@@ -223,13 +306,16 @@ def evidence(directory: str) -> tuple[str, bool]:
                            " that ran it"), False
     status = exit_status(directory)
     try:
-        closing = _CLOSING.fullmatch(last_line(log))
+        ending = last_lines(log)
     except OSError as exc:
         return not_read + f"its log could not be read ({exc.strerror})", False
     batch = runfacts.whole_run(directory)
-    facts = merged_facts(closing, status, directory) if closing else []
+    closing, wait = _CLOSING.fullmatch(ending[-1]), ci_wait(ending, directory)
+    facts = merged_facts(closing, status, directory) if closing else ci_facts(*wait, status) if wait else []
     if batch is not None:
         facts += [*batch_facts(batch, status), where]
+    elif wait:
+        facts.append(where)
     elif not closing:
         facts = [missing(FACTS, "no files of the run directory show that one slot batch or one leg was the whole run,"
                                 " and the log cannot show which of its lines are the wrapper's"), status, where]

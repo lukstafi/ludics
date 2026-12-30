@@ -352,7 +352,8 @@
 #                                          # batch or an `execution leg` under bg-run.sh, or an
 #                                          # `execution hold --record` directory, its command, exit,
 #                                          # commit, tree and box (#2291); of a merge-build
-#                                          # --recheck-only its own last line (#2275); of any other
+#                                          # --recheck-only its own last line (#2275); of a `checks`
+#                                          # the call, PR, head judged, verdict and box (#2365); of any other
 #                                          # bg-run.sh run the exit status. MISSING names what the
 #                                          # worker supplies (see prreview/runevidence.py).
 #                                          # It prints only. Exit 0 nothing missing, 1 something is.
