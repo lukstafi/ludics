@@ -370,14 +370,17 @@ def run(
 
 
 def run_on(
-    cfg: Config, box: str, script: str, args: Sequence[str], *, capture: bool = False, stdout_to_stderr: bool = False
+    cfg: Config, box: str, script: str, args: Sequence[str], *, capture: bool = False, stdout_to_stderr: bool = False,
+    execs_reader: bool = False,
 ) -> Done:
     """Run ``script`` (on stdin) on the box, ``args`` as its words: a local ``bash -s`` here, ``bash -s``
     over ssh for any other box, its arguments quoted for the remote login shell (bash on every box).
+    ``execs_reader`` is for a script whose own shell ``exec``s a program that reads the rest of it: it
+    travels in a pipe here too (``_script_file``).
     A box word the transport will not reach raises BoxRefused (exit 2) before anything starts."""
     argv = far_argv(cfg, box, args)
     data = script.encode("utf-8", "surrogateescape")
-    if is_local(cfg, box) and (source := _script_file(data)) is not None:
+    if is_local(cfg, box) and not execs_reader and (source := _script_file(data)) is not None:
         with source:
             return run(argv, stdin=source, capture=capture, stdout_to_stderr=stdout_to_stderr)
     return _run_far(argv, data, capture=capture, stdout_to_stderr=stdout_to_stderr)
@@ -386,7 +389,9 @@ def run_on(
 def _script_file(data: bytes) -> IO[bytes] | None:
     """``data`` in a file for a local ``bash -s``, which reads a pipe one byte at a time and a file by the
     block. The file has no name from the moment it is made: two calls at once share nothing, and it goes
-    with its last reader, however either ends. None where none can be written (a full disk): the pipe serves."""
+    with its last reader, however either ends. None where none can be written (a full disk): the pipe serves.
+    Before it forks a child, bash moves the file back to the line it is at, so the child reads on from there; bash
+    3.2 (macOS's) does not before an ``exec``, whose program starts past the block: ``run_on``'s ``execs_reader``."""
     try:
         source = tempfile.TemporaryFile()
     except OSError:

@@ -1313,7 +1313,8 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
 
 # Far side of `--wait`, on the run's box: the coordinator's bg-run.sh, the rest of this script, waits on
 # the directory. bash reads a script from a pipe no further than the line it runs, so the exec'd one
-# reads on from there (THE LOST RESULT: no here-document). Args: the run directory, the bound.
+# reads on from there (THE LOST RESULT: no here-document); from a file bash 3.2 reads further, so
+# `run_on` is told (`execs_reader`). Args: the run directory, the bound.
 # Prints wait's one line and exits with its code
 # (its heartbeats go to stderr, passed through), or one TIP-RUN REFUSED line, exit 1, for a
 # directory that is not there.
@@ -1401,7 +1402,7 @@ def cmd_wait(cfg: Config, parsed: WaitArgs) -> int:
     except OSError as exc:
         die(f"execution tip-run --wait: cannot read {bg_script} ({exc.strerror})")
     script = prelude(cfg, box) + WAIT_HEAD + source
-    done = run_on(cfg, box, script, WAIT_ARGS.words(dir=run_dir, within=str(parsed.within)), capture=True)
+    done = run_on(cfg, box, script, WAIT_ARGS.words(dir=run_dir, within=str(parsed.within)), capture=True, execs_reader=True)
     lines = done.out.rstrip("\n").split("\n")
     said = lines[-1] if lines else ""
     if done.unreachable:

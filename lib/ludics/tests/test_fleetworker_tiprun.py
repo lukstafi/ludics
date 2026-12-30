@@ -1527,7 +1527,8 @@ class Wait(unittest.TestCase):
         far_calls: list[list[str]] = []
         worker_calls: list[list[str]] = []
 
-        def far_side(_cfg: object, box: str, script: str, argv: list[str], *, capture: bool = False) -> Done:
+        def far_side(_cfg: object, box: str, script: str, argv: list[str], *, capture: bool = False,
+                     execs_reader: bool = False) -> Done:
             self.assertEqual(box, "rog-nv-linux")
             self.assertIn("bash -s -- wait", script)
             far_calls.append(argv)
@@ -1590,6 +1591,22 @@ class Wait(unittest.TestCase):
             done = subprocess.run([FarBase.bash, "-s", "--", *words(tiprun.WAIT_ARGS, dir=d, within="0")], input=script, capture_output=True, text=True)
         self.assertRegex(done.stdout, r"\Arc=7 \(finished earlier.*\)\n\Z")
         self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    @unittest.skipUnless(os.path.exists("/dev/stdin"), "no /dev/stdin to look at")
+    def test_a_local_far_side_reads_the_script_from_a_pipe(self) -> None:
+        # Bash 3.2 loses its place in a file at WAIT_HEAD's exec, and a newer bash does not: so the case asks
+        # what the exec'd bash reads, which no bash version hides.
+        cfg = load_config(SCRIPT, {"FLEET_LOCAL_BOX": "hub"}, host="h")
+        with tempfile.TemporaryDirectory() as d:
+            probe = Path(d, "bg-run.sh")
+            probe.write_text("[ -f /dev/stdin ] && echo file || echo pipe\n")
+            record = running(handle=f"bg-run:hub:{d}")
+            record["request"]["execution_host"] = "hub"
+            with mock.patch.object(tiprun, "listing", return_value=Done(0, json.dumps([record]))), \
+                    mock.patch.object(tiprun, "bg_run_path", return_value=str(probe)), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(tiprun.cmd_tip_run(cfg, ["--wait", "w-gpu-rog-1"]), 4)
+        self.assertIn(f"bg-run.sh wait on {d} on hub said 'pipe' (exit 0)", out.getvalue())
 
     def test_an_unread_registry_names_the_anchor_s_full_volume(self) -> None:
         # The far side itself, over a stand-in df: its device name holds a blank.

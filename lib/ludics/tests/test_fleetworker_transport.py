@@ -199,8 +199,8 @@ class LocalScript(unittest.TestCase):
             + "wait\nIFS= read -r line; echo \"$line\"\nthe line the shell reads itself\n"
             + "sh -c 'IFS= read -r line; echo \"child $line\"'\nreads one line\necho \"args=$*\"\n")
 
-    def said(self) -> list[str]:
-        done = run_on(coordinator(), "hub", self.TAIL, ["a b", "c"], capture=True)
+    def said(self, *, execs_reader: bool = False) -> list[str]:
+        done = run_on(coordinator(), "hub", self.TAIL, ["a b", "c"], capture=True, execs_reader=execs_reader)
         self.assertEqual(done.rc, 0)
         return done.out.splitlines()
 
@@ -212,6 +212,7 @@ class LocalScript(unittest.TestCase):
             self.assertEqual(os.listdir(d), [])
         with mock.patch.object(tempfile, "TemporaryFile", side_effect=OSError(28, "No space left on device")):
             self.assertEqual(self.said(), ["pipe", *rest])
+        self.assertEqual(self.said(execs_reader=True), ["pipe", *rest])
 
     def test_a_file_that_cannot_be_written_whole_is_not_used(self) -> None:
         full = mock.Mock()
