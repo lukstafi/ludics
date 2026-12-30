@@ -509,7 +509,7 @@ suspends a reservation as it does any standing record. The boundary: the registr
 shape, its box and its one-per-box rule; that the holder is a loop, and which batch may take the
 slot, are `wave loop`'s and `execution slot`'s.
 
-THE CAPACITY REFUSAL (ludics#1694). Three of `check_capacity`'s refusals say only that the box cannot
+THE CAPACITY REFUSAL (ludics#1694). Three of `check_capacity`'s refusals, and THE NEED's, say only that the box cannot
 take one more non-standing correctness run now: its correctness slots are taken (`correctness slots
 N/M on <box> taken`, the reserved-slot form included) or a measurement holds it (`a measurement
 holds <box> exclusively`). They raise `CapacityRefusal`, their text unchanged; every other caller
@@ -551,6 +551,25 @@ request with a need that several boxes serve, on whichever of them it is reserve
 a top-level `movable`. Assign alone reads it (THE LEG WITH ONE BOX): a record without it is a run that can
 go nowhere else. It is no part of what a retry must repeat, since the wave's boxes may have changed: the
 record keeps what its first reservation said.
+
+THE NEED (ludics#2377). `"need": "<run class>"` beside a non-standing correctness request, on `reserve`
+or `run`, is the need the worker's request named; `execution assign` writes it for every request that
+names one, whether or not a limit stands, so that a limit set later counts the runs before it. The record
+keeps it as a top-level `need`, which a retry must repeat; a `reserved` record from before this field
+takes the need its dispatch names.
+`"need_limit": <n>` beside it is this call's word alone, never the record's: the box takes at most n runs
+of that need at once (placement.py, THE BOX RULES). A new record over it is a CapacityRefusal of its own
+(`LimitRefusal`), judged after a measurement's hold and before the slots, so that a box that is full too
+still names the limit; under `--assignment-status` it also answers `{"limit": {"need", "limit", "runs"}}`
+on stdout, `runs` the request ids counted. The count and the record's publication are under one hold of
+THE SNAPSHOT's lock, so two calls never both take the last place.
+  What counts: the records of the request's repository (case ignored) on its box, of any wave and any
+state but `concluded`, whose `need` is that need. A record without a `need` counts when it is `movable`
+or `placed_for`: an assign from before this field wrote it, for some need, and a run counted too many
+waits where one counted too few would not. Any other record without one does not count: a request that
+named no need, a hand-made `run`, a standing reservation, a loop's run.
+  The boundary: a limit binds only the calls that carry it, so another wave's runs are counted here and
+not limited; a `reserved` record holds its place and is not judged again at its dispatch.
 
 THE PENDING WINDOW (ludics#1187). A new window whose box holds outstanding non-standing correctness
 records (a loop run, a worker's leg) cannot open, and once a loop runs back to back it would never
@@ -671,6 +690,14 @@ def refuse(message: str) -> NoReturn:
 class CapacityRefusal(ValueError):
     """THE CAPACITY REFUSAL: a correctness request refused only because its box has no free correctness
     slot now, or a measurement holds the box; the same request may fit another box."""
+
+
+class LimitRefusal(CapacityRefusal):
+    """THE NEED (see the header): refused because the box has its ``limit`` of the need's ``runs``."""
+
+    def __init__(self, message: str, need: str, limit: int, runs: list[Record]) -> None:
+        super().__init__(message)
+        self.limit = {"need": need, "limit": limit, "runs": [r["request_id"] for r in runs]}
 
 
 class HeldRefusal(ValueError):
@@ -1051,6 +1078,28 @@ def movable_ok(value: Any, action: str, request: Record) -> bool:
     return True
 
 
+def need_ok(value: Any, action: str, request: Record) -> str:
+    """THE NEED's ``need`` (see the header), by its shape."""
+    if (not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value) or action not in ("reserve", "run")
+            or request["kind"] != "correctness" or request.get("standing")):
+        refuse("need, one plain word, names a non-standing correctness run's class, made by execution reserve or run only")
+    return value
+
+
+def need_limit_ok(value: Any, need: str | None) -> int:
+    """THE NEED's ``need_limit`` (see the header), by its shape."""
+    if type(value) is not int or value < 1 or need is None:
+        refuse("need_limit, a whole number >= 1, bounds the runs of the need beside it")
+    return value
+
+
+def of_need(record: Record, request: Record, need: str) -> bool:
+    """THE NEED's count (see the header): whether an outstanding ``record`` on the box of ``request`` is one of ``need``."""
+    if record["request"]["repository"].lower() != request["repository"].lower():
+        return False
+    return record["need"] == need if "need" in record else "movable" in record or "placed_for" in record
+
+
 def logical_identity(record: Record) -> str:
     """THE PLACED REQUEST: the request a record answers, its ``placed_for`` or else its own id, casefolded."""
     return str(record.get("placed_for") or record["request_id"]).casefold()
@@ -1206,7 +1255,7 @@ def halt_reason(marker: str) -> str:
 
 
 BESIDE = frozenset({"checkout", "triage_boxes", "triage_halt", "tip_run", "slot_reservation", "reserved_by", "integration_leg",
-                    "inputs", "owner_branch", "settings_only", "placed_for", "movable", "owed_run"})
+                    "inputs", "owner_branch", "settings_only", "placed_for", "movable", "owed_run", "need", "need_limit"})
 """What a reservation's payload carries beside its request (THE CHECKOUT's reason, in the header)."""
 HALT_MARKS = ("tip_run", "slot_reservation", "owed_run")   # the three of WHAT A HALT ADMITS that are marks
 
@@ -1292,6 +1341,9 @@ def check_same_assignment(record: Record, request: Record, given: Record) -> Non
     if record.get("placed_for") != given["placed_for"]:
         raise AssignmentInput(f"request_id already names a different placed_for ({json.dumps(record.get('placed_for'))});"
                               f" a placed run's original request is fixed when it is taken")
+    if "need" in record and record["need"] != given["need"]:
+        raise AssignmentInput(f"request_id already names a different need ({json.dumps(record['need'])});"
+                              f" a run's need is fixed when it is taken")
 
 
 def check_window_retry(record: Record) -> None:
@@ -1480,6 +1532,11 @@ def validate_record(data: Any, path: Path) -> Record:
             movable_ok(record["movable"], "run", record["request"])
         except ValueError:
             refuse(f"invalid movable: {path}")
+    if "need" in record:
+        try:
+            need_ok(record["need"], "run", record["request"])
+        except ValueError:
+            refuse(f"invalid need: {path}")
     if "released_at" in record and waiter_time(record["released_at"]) is None:
         refuse(f"invalid released_at: {path}")
     if "leg_attempt" in record and (record.get("window") is not True or "released_at" not in record
@@ -1811,7 +1868,8 @@ def lease_free(record: Record, compact: bool = False) -> Record:
 
 
 def check_capacity(data: Record, records: dict[str, Record], canonical_hosts: set[str], slots_spec: str,
-                   window: bool = False, reserved_by: str | None = None) -> str | None:
+                   window: bool = False, reserved_by: str | None = None, need: str | None = None,
+                   need_limit: int | None = None) -> str | None:
     """Refuse when the requested host cannot take this assignment beside the outstanding ones.
 
     Returns the open measurement window a standing request is queued behind, if any."""
@@ -1852,6 +1910,11 @@ def check_capacity(data: Record, records: dict[str, Record], canonical_hosts: se
     # be refused for want of one; they remain outstanding for measurement exclusivity above.
     if data.get("standing"):
         return None
+    if need is not None and need_limit is not None:
+        runs = [r for r in outstanding if not r["request"].get("standing") and of_need(r, data, need)]
+        if len(runs) >= need_limit:
+            raise LimitRefusal(f"{host} has {len(runs)} of the {need_limit} runs of need {need} it takes at once; held by"
+                               f" {owner_list(runs)}", need, need_limit, runs)
     counted = [r for r in outstanding if not r["request"].get("standing")]
     cap = slots.get(host, 1)
     reserved = reservation_on(records, host)
@@ -2521,6 +2584,8 @@ def main(argv: list[str]) -> None:
             except ValueError as exc:
                 raise AssignmentInput(str(exc)) from exc
         movable = "movable" in data and movable_ok(data["movable"], action, request)
+        need = need_ok(data["need"], action, request) if "need" in data else None
+        need_limit = need_limit_ok(data["need_limit"], need) if "need_limit" in data else None
         if "triage_boxes" in data and not appointed_away:
             triage_boxes = triage_boxes_ok(triage_boxes, request)
             for box in triage_boxes:
@@ -2532,7 +2597,7 @@ def main(argv: list[str]) -> None:
             check_same_assignment(record, request, {
                 "checkout": checkout, "triage_boxes": triage_boxes, "tip_run": tip_run, "slot_reservation": slot_reservation,
                 "reserved_by": reserved_by, "integration_leg": integration_leg, "inputs": inputs, "owner_branch": owner_branch,
-                "settings_only": settings_only, "placed_for": placed_for})
+                "settings_only": settings_only, "placed_for": placed_for, "need": need})
             if action == "reserve":
                 sync_directory(directory.parent)
                 sync_directory(directory)
@@ -2581,7 +2646,8 @@ def main(argv: list[str]) -> None:
             # once every other admission check (the lane lock, the halt and its triage) has passed.
             blockers = window_blockers(request["execution_host"], records) if action == "window" else []
             queued = None if blockers else check_capacity(request, records, canonical_hosts, slots_spec,
-                                                          window=action == "window", reserved_by=reserved_by)
+                                                          window=action == "window", reserved_by=reserved_by,
+                                                          need=need, need_limit=need_limit)
             if slot_reservation:
                 check_slot_reservation(request, records, slots_spec, canonical_hosts)
             if request["kind"] == "measurement":
@@ -2631,15 +2697,19 @@ def main(argv: list[str]) -> None:
                 record["placed_for"] = placed_for
             if movable:
                 record["movable"] = True
+            if need is not None:
+                record["need"] = need
             beside = {k: v for k, v in (("checkout", checkout), ("triage_boxes", triage_boxes), ("tip_run", tip_run),
                                         ("slot_reservation", slot_reservation), ("reserved_by", reserved_by),
                                         ("integration_leg", integration_leg), ("inputs", inputs), ("owner_branch", owner_branch),
                                         ("settings_only", settings_only), ("placed_for", placed_for),
-                                        ("movable", movable or None))
+                                        ("movable", movable or None), ("need", need))
                       if v is not None}
             events.append(("reserve", {**request, **beside}))
         if dispatch:
             under_halt = check_halt_dispatch(record, halt, owed)
+            if need is not None:
+                record["need"] = need   # a record from before THE NEED; any other already holds it
             record["state"] = "launching"
             dispatched: Record = {"request_id": identity, "evidence": dispatch_evidence + under_halt}
             resolve_dispatch(record, data.get("resolved_revision"), dispatched)
@@ -2945,6 +3015,8 @@ def outcome(argv: list[str]) -> int:
             return ASSIGN_ACTION_REQUIRED
         if isinstance(exc, HeldRefusal) and argv[11:] == [ASSIGN_STATUS_ARG]:
             print(json.dumps({"held": exc.held}, separators=(",", ":")))
+        if isinstance(exc, LimitRefusal) and argv[11:] == [ASSIGN_STATUS_ARG]:
+            print(json.dumps({"limit": exc.limit}, separators=(",", ":")))
         if isinstance(exc, CapacityRefusal) and argv[11:] == [ASSIGN_STATUS_ARG]:
             return ASSIGN_CAPACITY
         return 1

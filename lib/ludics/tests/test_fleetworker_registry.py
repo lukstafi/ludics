@@ -1617,6 +1617,114 @@ class CapacityRefusal(RegistryCase):
                     self.assertEqual(ask(False)[:2], (1, None), "every other caller's stdout and exit are as before")
 
 
+class NeedLimit(RegistryCase):
+    """THE NEED (ludics#2377): a box takes at most ``need_limit`` runs of the need its records name."""
+
+    BOXES, SLOTS = "mac rog", "mac=4 rog=4"
+
+    def ask(self, identity: str, limit: int | None = 1, need: str | None = "cc", *, slots: str = SLOTS, **extra: Any) -> tuple[int, Any, str]:
+        beside = {**({"need": need} if need else {}), **({"need_limit": limit} if limit else {})}
+        return self.call("run", {**request(identity), **beside, **extra}, boxes=self.BOXES, slots=slots, assignment=True)
+
+    def test_a_run_over_the_limit_is_a_capacity_refusal_that_names_it(self) -> None:
+        rc, record, err = self.ask("a", wave="other", movable=True)
+        self.assertEqual((rc, record["need"], "need" in record["request"], "need_limit" in record), (0, "cc", False, False), err)
+        self.assertEqual(record["history"][0]["data"]["need"], "cc")
+        rc, out, err = self.ask("b")
+        self.assertEqual((rc, out), (7, {"limit": {"need": "cc", "limit": 1, "runs": ["a"]}}))
+        self.assertEqual(err, "EXECUTION REFUSED: mac has 1 of the 1 runs of need cc it takes at once; held by a request=a coordinator=owner\n")
+        self.assertEqual(self.call("run", {**request("b"), "need": "cc", "need_limit": 1}, slots="mac=4")[:2], (1, None),
+                         "every other caller's stdout and exit are as for a full box")
+        self.assertEqual([r["request_id"] for r in self.call("list", {})[1]], ["a"], "a refused run is no record")
+        self.assertEqual(self.ask("b", 2)[0], 0)
+        self.assertEqual(self.ask("c", 2)[1]["limit"]["runs"], ["a", "b"])
+        self.assertEqual(self.ask("c", None)[0], 0, "a call that carries no limit is not limited")
+
+    def test_what_counts(self) -> None:
+        done = {"request_id": "x", "verdict": "not-launched", "log": "l", "evidence": "never launched"}
+        cases: tuple[tuple[str, dict[str, Any], bool], ...] = (
+            ("the need", {"need": "cc"}, True), ("the repository in another case", {"need": "cc", "repository": "O/R"}, True),
+            ("another wave's", {"need": "cc", "wave": "v"}, True), ("only reserved", {"need": "cc", "action": "reserve"}, True),
+            ("an older assign's, movable", {"movable": True}, True), ("an older assign's, placed", {"placed_for": "y"}, True),
+            ("another need", {"need": "cuda", "movable": True}, False), ("another repository", {"need": "cc", "repository": "o/s"}, False),
+            ("another box", {"need": "cc", "execution_host": "rog"}, False), ("no need told", {}, False),
+            ("a standing reservation", {"standing": True}, False), ("concluded", {"need": "cc", "concluded": True}, False))
+        for name, fields, counts in cases:
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                action, over = fields.pop("action", "run"), fields.pop("concluded", False)
+                rc, _, err = self.call(action, request("x", **fields), boxes=self.BOXES, slots=self.SLOTS)
+                self.assertEqual(rc, 0, err)
+                if over:
+                    self.assertEqual(self.call("conclude", done)[0], 0)
+                self.assertEqual(self.ask("n")[0], 7 if counts else 0)
+
+    def test_a_measurement_is_said_before_the_limit_and_the_limit_before_the_slots(self) -> None:
+        self.assertEqual(self.ask("a", slots="mac=1")[0], 0)
+        self.assertEqual(list(self.ask("b", slots="mac=1")[1]), ["limit"], "a full box at its limit names the limit")
+        self.assertIn("correctness slots 1/1 on mac taken", self.ask("b", 2, slots="mac=1")[2])
+        self.tearDown()
+        self.setUp()
+        self.assertEqual(self.call("run", request("m", kind="measurement"))[0], 0)
+        self.assertEqual(list(self.ask("b")[1]), ["held"])
+
+    def test_a_retry_keeps_its_need_and_its_place(self) -> None:
+        self.assertEqual(self.call("reserve", {**request("a"), "need": "cc"})[0], 0)
+        for need in ("cuda", None):
+            rc, _, err = self.ask("a", None, need=need)
+            self.assertEqual(rc, 5)
+            self.assertIn('request_id already names a different need ("cc")', err)
+        rc, record, err = self.ask("a")
+        self.assertEqual((rc, record["state"], record["need"]), (0, "launching", "cc"), err)
+        self.assertEqual(self.call("reserve", request("b"), slots="mac=4")[0], 0)
+        rc, record, err = self.ask("b")
+        self.assertEqual((rc, record["need"]), (0, "cc"), "a record from before the field holds its place, and is counted from its dispatch")
+        self.assertEqual(self.ask("c", 2)[1]["limit"]["runs"], ["a", "b"])
+
+    def test_the_shape(self) -> None:
+        for fields in ({"need": "c c"}, {"need": 1}, {"need": "cc", "standing": True, "checkout": "/w"}, {"need": "cc", "kind": "measurement"}):
+            with self.subTest(fields=fields):
+                rc, _, err = self.call("run", request("a", **fields))
+                self.assertEqual(rc, 1)
+                self.assertIn("need, one plain word, names a non-standing correctness run's class", err)
+        for fields in ({"need_limit": 1}, *({"need": "cc", "need_limit": n} for n in (0, True, "1", 1.0))):
+            with self.subTest(fields=fields):
+                rc, _, err = self.call("run", request("a", **fields))
+                self.assertEqual(rc, 1)
+                self.assertIn("need_limit, a whole number >= 1, bounds the runs of the need beside it", err)
+
+    def test_two_calls_never_both_take_the_last_place(self) -> None:
+        """The first call stops inside the lock, its record not yet published; the second, a program, is started there."""
+        second = json.dumps({**request("b"), "need": "cc", "need_limit": 1})
+        argv = ["registry", self.root, "run", "owner", "token", second, "mac", "mac=4", "", "", "", "--assignment-status"]
+        started: list[subprocess.Popen[str]] = []
+        real = os.replace
+
+        def replace(source: str, target: str) -> None:
+            if not started and os.path.basename(os.path.dirname(str(target))) == "executions":
+                started.append(subprocess.Popen([sys.executable, "-c", CALLER, os.path.abspath(registry.__file__ or ""), json.dumps(argv)],
+                                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+                assert started[0].stdout is not None
+                self.assertEqual(started[0].stdout.readline(), "started\n")
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    started[0].wait(2)
+            real(source, target)
+
+        with mock.patch("os.replace", side_effect=replace):
+            self.assertEqual(self.ask("a")[0], 0)
+        out, err = started[0].communicate(timeout=60)
+        self.assertEqual((started[0].returncode, out), (7, '{"limit":{"need":"cc","limit":1,"runs":["a"]}}\n'), err)
+        self.assertEqual([r["request_id"] for r in self.call("list", {})[1]], ["a"])
+
+
+CALLER = """import json, runpy, sys
+print("started", flush=True)
+path, sys.argv = sys.argv[1], json.loads(sys.argv[2])
+runpy.run_path(path)
+"""
+
+
 class PlacedRequest(RegistryCase):
     """THE PLACED REQUEST (ludics#1694): ``placed_for`` beside the request, fixed, and one record per
     request in every state, however the callers raced."""

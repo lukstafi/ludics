@@ -240,7 +240,7 @@ BOX; its probe, hold and wake as above), then every other box the wave places th
 base's ``triage_boxes`` when it has them), in the project's order and then the roster's, as THE
 RANKING rearranges it. It
 moves on for lack of disk (below) or when ``run`` exits ASSIGN_CAPACITY (7, registry.py's THE CAPACITY REFUSAL: no free
-correctness slot there now, or a measurement holds the box), which a refused ``run`` writes
+correctness slot there now, a measurement holds the box, or it is at a limit of THE BOX RULES), which a refused ``run`` writes
 nothing for; any other outcome is the block's, as for any block. Every box full is ``ASSIGN
 REFUSED`` (exit 1, the driver's retry). An alternate is probed when it is reached, once per call,
 and asked only when it answers (or is this box): one that does not is skipped with an ``ASSIGN
@@ -334,6 +334,25 @@ recorded running counts.
   The boundary: a leg refused for want of a slot is in no listing until it is asked again, a standing
 reservation's leg still in its slot plan names no request to its slot, and a measurement is not counted
 (``run`` refuses its box). A request already reserved on its box is asked there alone, in turn.
+
+THE BOX RULES (ludics#2377). A coordinator kept two rules by hand that the wave file cannot say: one full run at a
+time on a box, and a box that is not to be used now. They are ``box-rules.json`` beside the ``--wave`` file, whose
+closed grammar is placement.py's THE BOX RULES, read once in each call, so an edit is the next call's. No file is
+no rule. A file outside the grammar is action required (exit 5) and nothing is asked: a driver's attention quotes
+an exit 5's reason, and only counts an exit 2. A need that the wave places on no box is an ``ASSIGN NOTE``.
+  A LIMIT rides beside the ``run`` of a block that names the need, on whichever box it is asked, its own included.
+The registry counts and refuses under its own lock (registry.py, THE NEED: what counts, and the lock). Over the
+limit is a full box to everything here, exit 7: the next box, else the retry, with ``--queue`` too. The answer
+names the limit: ``ASSIGN AT LIMIT``, the ``placed:`` line, the refusal and the queue's line.
+  A CLOSED BOX refuses a block that names it and that this call would ask, action required (exit 5) with the
+file's reason, the whole call held as for a request that cannot be placed; that box is not probed or woken. ``*``
+does so for every block, a measurement or a ``command`` included. For the others it is no candidate: it is not
+read, probed or asked, and the ``placed:`` line names it. A block whose every candidate is closed is refused with
+each reason.
+  The boundary: a block the registry already holds past ``reserved`` is ALREADY, whatever the file says now; and
+what does not come through this call reads no rule, which is a call without ``--wave``, ``execution run`` by hand,
+the integration loop, another wave's call (it reads its own file), and a worker's ``execution leg`` on its
+standing reservation, which names no need and runs where the wave directory need not be.
 
 THE SHARED CLONE (ludics#1752). A ``checkout`` naming the box's shared clone, not the worker's worktree
 there, used to be reserved and refused only at the leg's start (leg.py's THE RECORD'S CHECKOUT), its
@@ -465,7 +484,7 @@ never inferred from command text; this records a requested checkout, not proof a
 stdout is the message, the assignments only, and a closing line asking for one ``EXECUTION_RESULT``
 line per assignment (or THE CHECK BEFORE THE SLOT's refusal, alone); for a native worker it is what the coordinator sends with SendMessage.
 ``--message`` and ``--status`` are under THE OUTPUT RULE (outputs.py), read against the base, the
-requests (redirected into ``-`` included) and the ``--wave`` file. ``--message <file>`` writes the same text to the file, and only when there is
+requests (redirected into ``-`` included), the ``--wave`` file and its ``box-rules.json``, there or not. ``--message <file>`` writes the same text to the file, and only when there is
 a message, so a retry that assigns nothing never overwrites the earlier one. ``--unstick <box> <name>`` (a CLI
 worker; it requires ``--message``) then runs ``fleet-worker.sh unstick <box> <name> --message <file>``
 once, only when there is a message and the lease was not lost; a failed unstick leaves the records
@@ -713,7 +732,8 @@ def parse(args: list[str]) -> AssignArgs:
         die("execution assign: --unstick sends the --message file; name one, where the text is kept for a resend")
     message, status = resolve_outputs("execution assign", [("--message", message), ("--status", status)],
                                       # The wave file as load_wave opens it, the others as read_text does ("-", stdin).
-                                      (wave and os.path.abspath(wave), *(0 if p == "-" else p for p in positional)))
+                                      (wave and os.path.abspath(wave), wave and placement.rules_path(os.path.dirname(os.path.abspath(wave))),
+                                       *(0 if p == "-" else p for p in positional)))
     return AssignArgs(positional[0], positional[1], list(dict.fromkeys(only)), no_gap, deadline, message, unstick, status, wake,
                       wave, skip, drift=list(dict.fromkeys(drift)), allow=list(dict.fromkeys(allow)),
                       owed=list(dict.fromkeys(owed)), queue=queue)
@@ -999,10 +1019,11 @@ def leg_command(fw: str, block: dict[str, Any], revision: str) -> str:
     return f"{fw} {shlex.join(words)} -- {tail}"
 
 
-def payload_of(base: dict[str, Any], block: dict[str, Any], *, owed: bool = False, movable: bool = False) -> dict[str, Any]:
-    """The ``run``/``window`` reservation: the base, the block's request fields, its checkout beside
-    them (THE CHECKOUT), and the worker's command as the dispatch's evidence; ``owed`` adds THE OWED RUN's mark,
-    ``movable`` THE MOVABLE REQUEST's."""
+def payload_of(base: dict[str, Any], block: dict[str, Any], *, owed: bool = False, movable: bool = False,
+               limit: int | None = None) -> dict[str, Any]:
+    """The ``run``/``window`` reservation: the base, the block's request fields, its checkout and its need beside
+    them (registry.py, THE CHECKOUT and THE NEED), and the worker's command as the dispatch's evidence; ``owed`` adds
+    THE OWED RUN's mark, ``movable`` THE MOVABLE REQUEST's, ``limit`` THE BOX RULES' for this box."""
     request = base_request(base)
     request.update({key: block[key] for key in BLOCK_REQUIRED})
     asked = block.get("command") if "command" in block else block["runner"]
@@ -1017,6 +1038,10 @@ def payload_of(base: dict[str, Any], block: dict[str, Any], *, owed: bool = Fals
         payload["placed_for"] = block["placed_for"]  # registry.py, THE PLACED REQUEST
     if movable:
         payload["movable"] = True
+    if "needs" in block:
+        payload["need"] = block["needs"]
+        if limit is not None:
+            payload["need_limit"] = limit
     if owed:
         payload["owed_run"] = True  # registry.py, THE OWED RUN
     return payload
@@ -1218,6 +1243,21 @@ def window_refusal(request: str, answer: StepResult, deadline: int) -> dict[str,
     held = execution.record_list(cast(dict[str, Any], decoded).get("held")) if isinstance(decoded, dict) else None
     return soonest([{"request": request, "pending": False, "left": h["left"], "facts": one_line(h.get("facts"))}
                     for h in held or [] if type(h.get("left")) is int])
+
+
+def limit_refusal(answer: StepResult) -> str:
+    """THE BOX RULES: the limit that alone refused a step, in the registry's structured answer, or ''."""
+    if answer.rc != ASSIGN_CAPACITY:
+        return ""
+    try:
+        decoded: Any = json.loads(answer.out)
+    except ValueError:
+        return ""
+    limit: Any = cast(dict[str, Any], decoded).get("limit") if isinstance(decoded, dict) else None
+    if not isinstance(limit, dict):
+        return ""
+    told = cast(dict[str, Any], limit)
+    return one_line(f"{told.get('limit')} of need {told.get('need')} at once")
 
 
 def soonest(refusals: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -1483,9 +1523,10 @@ class Facts:
     checkout: str
     main: str
     directory: str  # the wave directory: THE PRS IT HOLDS reads its prep manifests
+    rules: placement.Rules  # THE BOX RULES
 
 
-def load_facts(path: str, base: dict[str, Any], ordered: bool) -> Facts:
+def load_facts(path: str, base: dict[str, Any], ordered: bool, roster: Sequence[str]) -> Facts:
     """The ``--wave`` file, which must be the base's wave and repository (a usage death otherwise)."""
     wave = load_wave(path, "assign --wave")
     for key, value in (("wave", wave.wave), ("repository", wave.repository)):
@@ -1499,7 +1540,8 @@ def load_facts(path: str, base: dict[str, Any], ordered: bool) -> Facts:
             shared.setdefault(box, []).append(entry.checkout)
     return Facts({box: place.needs for box, place in wave.places.items()},
                  {box: place.checkout for box, place in wave.places.items()}, order, within, shared, wave.window_attention,
-                 checkout=wave.checkout, main=wave.vars.get("MAIN", ""), directory=wave.directory)
+                 checkout=wave.checkout, main=wave.vars.get("MAIN", ""), directory=wave.directory,
+                 rules=placement.read_rules(wave.directory, roster))
 
 
 def show_paths(paths: list[str]) -> str:
@@ -1723,6 +1765,7 @@ class Turn:
     reconcile: bool = False
     taken: dict[str, list[str]] = field(default_factory=lambda: dict[str, list[str]]())  # THE PLACEMENT: the worktrees this call placed a run in, per box
     probed: dict[str, tuple[str, str]] = field(default_factory=lambda: dict[str, tuple[str, str]]())  # ... and its alternates' probes, never a hold
+    limited: dict[str, str] = field(default_factory=lambda: dict[str, str]())  # THE BOX RULES: each block a limit refused somewhere, and the limits
     dispatched: dict[str, int] = field(default_factory=lambda: dict[str, int]())  # dispatches absent from the listing, including named home runs
     ahead: dict[str, list[bool | None]] = field(default_factory=lambda: dict[str, list[bool | None]]())  # THE RANKING: whether each of those is a cpu run
     read: dict[str, runtimes.Box | str] = field(default_factory=lambda: dict[str, runtimes.Box | str]())  # ... and each box as read, or why not
@@ -1751,6 +1794,7 @@ class Asked:
     refusal: dict[str, Any] | None = None  # THE WINDOW REFUSAL of the last box asked
     holders: list[dict[str, Any]] = field(default_factory=lambda: list[dict[str, Any]]())  # THE WINDOW REFUSAL of every box asked
     full: list[str] = field(default_factory=lambda: list[str]())
+    limited: dict[str, str] = field(default_factory=lambda: dict[str, str]())  # THE BOX RULES: those of ``full`` that a limit refused, and the limit
     cramped: list[str] = field(default_factory=lambda: list[str]())
     skipped: list[str] = field(default_factory=lambda: list[str]())
     deferred: dict[str, str] = field(default_factory=lambda: dict[str, str]())  # THE LEG WITH ONE BOX: the boxes asked last, and the leg
@@ -1855,7 +1899,17 @@ def boxes_for(cfg: Config, facts: Facts | None, block: dict[str, Any]) -> list[s
     own = [home] if home is not None else []
     if "needs" not in block or facts is None or facts.order.problem:
         return own
-    return own + placement.candidates(block["needs"], facts.needs, facts.order, cfg.boxes.split(), skip=own, within=facts.within)
+    return own + [box for box in need_boxes(cfg, facts, block["needs"], own) if not facts.rules.shut(box, block["needs"])]
+
+
+def need_boxes(cfg: Config, facts: Facts, need: str, skip: Sequence[str] = ()) -> list[str]:
+    """THE PLACEMENT's boxes of a need, in order, those THE BOX RULES close included."""
+    return placement.candidates(need, facts.needs, facts.order, cfg.boxes.split(), skip=skip, within=facts.within)
+
+
+def closed_to(facts: Facts | None, block: dict[str, Any]) -> str:
+    """THE BOX RULES: why the box that ``block`` names is closed to it, or ''."""
+    return facts.rules.shut(block.get("execution_host", ""), block.get("needs", "")) if facts is not None else ""
 
 
 def leg_kept_waiting(turn: Turn, box: str, bound: list[dict[str, Any]]) -> str:
@@ -2000,7 +2054,8 @@ def ask_boxes(cfg: Config, call: Admitted, turn: Turn, question: Question, *, ta
             if room.rc:
                 err(f"ASSIGN NOTE {shown_id}: cannot read free space on {execution.shown(box)}"
                     f" (exit {room.rc}); asked as before")
-        payload = payload_of(base, asked.block, owed=request_id in call.parsed.owed, movable=question.elsewhere)
+        limit = call.facts.rules.limit(box, block["needs"]) if call.facts is not None and "needs" in block else None
+        payload = payload_of(base, asked.block, owed=request_id in call.parsed.owed, movable=question.elsewhere, limit=limit)
         if request_id in call.checked_heads:
             payload["resolved_revision"] = call.checked_heads[request_id]
         answer = take(cfg, question.verb, payload)
@@ -2010,9 +2065,14 @@ def ask_boxes(cfg: Config, call: Admitted, turn: Turn, question: Question, *, ta
         asked.refusal = window_refusal(request_id, answer, question.deadline)
         if asked.refusal is not None:
             asked.holders.append(asked.refusal)
+        if at_limit := limit_refusal(answer):
+            asked.limited[box] = at_limit
+            err(f"ASSIGN AT LIMIT {shown_id} {execution.shown(box)}: {placement.RULES_FILE} lets it take {at_limit} (above)"
+                + ("; asking the next box" if question.movable else ""))
         if answer.rc == ASSIGN_CAPACITY and question.movable:
-            err(f"ASSIGN FULL {shown_id} {execution.shown(box)}: no correctness slot is free there now, or a"
-                " measurement holds it (above); asking the next box")
+            if not at_limit:
+                err(f"ASSIGN FULL {shown_id} {execution.shown(box)}: no correctness slot is free there now, or a"
+                    " measurement holds it (above); asking the next box")
             asked.full.append(box)
             continue
         if answer.rc == ASSIGN_CAPACITY:
@@ -2101,7 +2161,14 @@ def ask_blocks(cfg: Config, call: Admitted, status: Status, turn: Turn, *, take:
         asked, answer, full = got.block, got.answer, got.full
         last = ", ".join(f"{execution.shown(b)} (leg {execution.shown(leg_id)} waits there and can run on no other box)"
                          for b, leg_id in got.deferred.items())
-        tried = "; ".join(([f"asked last: {last}"] if last else []) + ([f"full: {' '.join(map(execution.shown, full))}"] if full else [])
+        limits = ", ".join(f"{execution.shown(b)} ({said})" for b, said in got.limited.items())
+        if limits:
+            turn.limited[request_id] = limits
+        slotless = [execution.shown(b) for b in full if b not in got.limited]
+        shut = [execution.shown(b) for b in need_boxes(cfg, facts, block["needs"]) if facts.rules.shut(b, block["needs"])] if (
+            movable and facts is not None) else []
+        tried = "; ".join(([f"asked last: {last}"] if last else []) + ([f"full: {' '.join(slotless)}"] if slotless else [])
+                          + ([f"at its limit: {limits}"] if limits else []) + ([f"closed: {' '.join(shut)}"] if shut else [])
                           + ([f"no room: {' '.join(map(execution.shown, got.cramped))}"] if got.cramped else [])
                           + ([f"skipped: {' '.join(map(execution.shown, got.skipped))}"] if got.skipped else []))
         if answer is None:
@@ -2246,7 +2313,18 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
             " assigns; nothing assigned")
     base_fields = cast(dict[str, Any], base)
     # THE PLACEMENT's facts: the wave's places and, when a block names a need, the project's order.
-    facts: Facts | None = load_facts(parsed.wave, base_fields, any("needs" in block for block in selected)) if parsed.wave else None
+    facts: Facts | None = load_facts(parsed.wave, base_fields, any("needs" in block for block in selected),
+                                     cfg.boxes.split()) if parsed.wave else None
+    if facts is not None:
+        # THE BOX RULES, before anything is asked.
+        if facts.rules.problem:
+            why = one_line(facts.rules.problem)
+            err(f"ASSIGN REFUSED: {why}; nothing asked")
+            return finish(ASSIGN_ACTION_REQUIRED, ACTION_REQUIRED_LINE + why)
+        served = {need for needs in facts.needs.values() for need in needs}
+        ruled = {need for part in (facts.rules.limits, facts.rules.closed) for needs in part.values() for need in needs}
+        if stray := sorted(ruled - served - {placement.EVERY_REQUEST}):
+            err(f"ASSIGN NOTE: {placement.RULES_FILE} has a rule for need {', '.join(stray)}, which the wave file places on no box")
 
     def read_records() -> list[dict[str, Any]] | None:
         """The registry's records, or None for an unreadable registry (said); a new admission has found no host asleep."""
@@ -2322,8 +2400,8 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
         """THE PROBE: each roster host a block to be asked names, once; those asleep in ``status.asleep``."""
         reached: dict[str, tuple[str, str]] = {}
         for block in asking:
-            if "execution_host" not in block or not would_ask(records, block, base_fields):
-                continue  # THE PLACEMENT probes its boxes as it reaches them
+            if "execution_host" not in block or closed_to(facts, block) or not would_ask(records, block, base_fields):
+                continue  # THE PLACEMENT probes its boxes as it reaches them; THE BOX RULES refuse a closed one
             box = block["execution_host"]
             if not is_local(cfg, box) and in_roster(cfg, box) and box not in reached:
                 reached[box] = ask(cfg, box)
@@ -2356,12 +2434,28 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                 why = (f"it names {home} and need {need}, and the wave places {home} for"
                        f" {' '.join(facts.needs[home])} only: name a box that runs {need}, or none"
                        if facts is not None and home in facts.needs and need not in facts.needs[home] else "")
-            else:
+            elif facts is None or facts.order.problem:
                 why = ("a request that names no box is placed from its wave's facts: assign it with --wave <wave.json>"
-                       if facts is None else f"its need {need} cannot be ranked: {facts.order.problem}" if facts.order.problem
-                       else "" if placement.candidates(need, facts.needs, facts.order, cfg.boxes.split(), within=facts.within)
-                       else f"no box of the wave's places on the roster serves need {need}")
+                       if facts is None else f"its need {need} cannot be ranked: {facts.order.problem}")
+            else:
+                able = need_boxes(cfg, facts, need)
+                shut = [f"{execution.shown(box)} ({said})" for box in able if (said := facts.rules.shut(box, need))]
+                why = (f"no box of the wave's places on the roster serves need {need}" if not able
+                       else f"{placement.RULES_FILE} closes every box that serves need {need}: {', '.join(shut)}"
+                       if len(shut) == len(able) else "")
             if why:
+                err(f"ASSIGN REFUSED {shown_id}: {why}; nothing asked")
+                refused.append(f"{shown_id}: {why}")
+        return refused
+
+    def shut_out(listed: list[dict[str, Any]]) -> list[str]:
+        """THE BOX RULES over the blocks this call would ask on the box they name: each refused one, said."""
+        refused: list[str] = []
+        for block in asking:
+            if (said := closed_to(facts, block)) and would_ask(listed, block, base_fields):
+                shown_id = one_line(execution.shown(block["request_id"]))
+                what = f"need {block['needs']}" if "needs" in block else "this request"
+                why = f"{execution.shown(block['execution_host'])} is closed to {what} by {placement.RULES_FILE}: {said}"
                 err(f"ASSIGN REFUSED {shown_id}: {why}; nothing asked")
                 refused.append(f"{shown_id}: {why}")
         return refused
@@ -2495,7 +2589,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
     def held_call(listed: list[dict[str, Any]]) -> int | None:
         """What holds the whole call, judged before anything is asked or woken: its exit, or None."""
         pending = measurements(listed)
-        held = misnamed(listed) + unplaceable(listed) + in_clone(listed) + too_long(listed, pending) + check_inputs(pending)
+        held = misnamed(listed) + shut_out(listed) + unplaceable(listed) + in_clone(listed) + too_long(listed, pending) + check_inputs(pending)
         if not held and (refused := uncounted(listed)):
             # The message speaks for the whole turn, so the call must cover it, and the registry hold none of it.
             if not stopped and selected == blocks and not any(
@@ -2583,11 +2677,13 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
         if turn.windows or turn.crowded:
             turn.refusal_status = turn.refusal_status or 1
         if turn.texts:
+            limits = "; ".join(f"{i}: {turn.limited[i]}" for i in status.queued if i in turn.limited)
             turn.texts.append(f"Run only the {len(turn.texts)} assignment{'s' if len(turn.texts) > 1 else ''} above, and end your turn"
                               " with one EXECUTION_RESULT line for each.")
             if status.queued:
                 turn.texts.append(f"EXECUTION_QUEUED {' '.join(status.queued)}: no slot or window is free for {'them' if len(status.queued) > 1 else 'it'}"
-                                  " yet, and nothing is reserved. Once those results are answered, send"
+                                  " yet, and nothing is reserved." + (f" At its limit: {limits}." if limits else "") +
+                                  " Once those results are answered, send"
                                   f" {'these blocks' if len(status.queued) > 1 else 'this block'} again, unchanged, as a new request.")
             if rc := hand_over("\n\n".join(turn.texts), "the assignments are dispatched"):
                 return finish(rc)
