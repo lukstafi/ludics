@@ -346,6 +346,11 @@ that one PR is the measurement's own. Both are refused on a correctness request,
 without `inputs`, and both are fixed for the record's life, a retry naming others refused. What
 reads them is `pr-review.sh merge` (prreview/measurement.py): the owner's PR alone
 may change them while active, and after a pass until the owner merges or closes (ludics#1741).
+`measured_branch` (ludics#2379), beside `owner_branch` or refused, is the task's other branch when the
+measured commit is on that one (assign.py's THE MEASURED BRANCH): a PR from it is the measurement's own
+too, and is the one a pass waits for. It is fixed when the record is taken, and a retry's is not read
+rather than refused: it is a fact about a checkout, which may have moved between the two calls. A record
+without it is read as before it existed, and a copy or a gate from before it ignores it on a stored record.
 `settings_only`, `true` beside `inputs` or absent, is the request's word that the measurement only
 chooses a setting, so the gate stops protecting its inputs when it concludes, whatever the verdict
 (ludics#1923); like them it is refused without `inputs` and fixed for the record's life. A gate from
@@ -1251,6 +1256,15 @@ class Halt(NamedTuple):
     stops_runs: bool = False  # its scope is `all`
 
 
+def measured_branch_ok(value: Any, owner_branch: str | None) -> str:
+    """THE MEASUREMENT'S INPUTS' measured branch: one branch name, beside an ``owner_branch`` only."""
+    if owner_branch is None:
+        refuse("measured_branch names the measuring task's other branch: it needs owner_branch")
+    if not isinstance(value, str) or not ref_name_ok(value):
+        refuse(f"measured_branch {json.dumps(value)} must be one branch name")
+    return value
+
+
 def halt_reason(marker: str) -> str:
     """The reason a HALT marker states now, whole: all the text after the stamp and id, which each
     `halt` rewrites (lease.py). A legacy marker, with no id, has its updates appended: its last line's
@@ -1264,7 +1278,7 @@ def halt_reason(marker: str) -> str:
 
 
 BESIDE = frozenset({"checkout", "triage_boxes", "triage_halt", "tip_run", "slot_reservation", "reserved_by", "integration_leg",
-                    "inputs", "owner_branch", "settings_only", "placed_for", "movable", "owed_run", "need", "need_limit"})
+                    "inputs", "owner_branch", "measured_branch", "settings_only", "placed_for", "movable", "owed_run", "need", "need_limit"})
 """What a reservation's payload carries beside its request (THE CHECKOUT's reason, in the header)."""
 HALT_MARKS = ("tip_run", "slot_reservation", "owed_run")   # the three of WHAT A HALT ADMITS that are marks
 
@@ -1522,11 +1536,13 @@ def validate_record(data: Any, path: Path) -> Record:
             triage_boxes_ok(record["triage_boxes"], record["request"])
         except ValueError:
             refuse(f"invalid triage boxes: {path}")
-    if "inputs" in record or "owner_branch" in record or "settings_only" in record:
+    if any(key in record for key in ("inputs", "owner_branch", "measured_branch", "settings_only")):
         try:
             stored = inputs_ok(record["inputs"], record["request"]) if "inputs" in record else None
             if "owner_branch" in record:
                 owner_branch_ok(record["owner_branch"], stored)
+            if "measured_branch" in record:
+                measured_branch_ok(record["measured_branch"], record.get("owner_branch"))
             if "settings_only" in record:
                 settings_only_ok(record["settings_only"], stored)
         except ValueError:
@@ -2552,6 +2568,7 @@ def main(argv: list[str]) -> None:
         # THE MEASUREMENT'S INPUTS and their owner ride beside the request too (see the header).
         inputs: list[str] | None = data.get("inputs")
         owner_branch: str | None = data.get("owner_branch")
+        measured_branch: str | None = data.get("measured_branch")
         settings_only: bool | None = data.get("settings_only")
         # THE PLACED REQUEST's original id rides beside the request too (see the header).
         placed_for: str | None = data.get("placed_for")
@@ -2595,6 +2612,8 @@ def main(argv: list[str]) -> None:
             inputs = inputs_ok(inputs, request)
         if "owner_branch" in data:
             owner_branch = owner_branch_ok(owner_branch, inputs)
+        if "measured_branch" in data:
+            measured_branch = measured_branch_ok(measured_branch, owner_branch)
         if "settings_only" in data:
             settings_only = settings_only_ok(settings_only, inputs)
         if "placed_for" in data:
@@ -2720,6 +2739,8 @@ def main(argv: list[str]) -> None:
                 record["inputs"] = inputs
             if owner_branch is not None:
                 record["owner_branch"] = owner_branch
+            if measured_branch is not None:
+                record["measured_branch"] = measured_branch
             if settings_only:
                 record["settings_only"] = True
             if placed_for is not None:
@@ -2731,7 +2752,7 @@ def main(argv: list[str]) -> None:
             beside = {k: v for k, v in (("checkout", checkout), ("triage_boxes", triage_boxes), ("tip_run", tip_run),
                                         ("slot_reservation", slot_reservation), ("reserved_by", reserved_by),
                                         ("integration_leg", integration_leg), ("inputs", inputs), ("owner_branch", owner_branch),
-                                        ("settings_only", settings_only), ("placed_for", placed_for),
+                                        ("measured_branch", measured_branch), ("settings_only", settings_only), ("placed_for", placed_for),
                                         ("movable", movable or None), ("need", need))
                       if v is not None}
             events.append(("reserve", {**request, **beside}))

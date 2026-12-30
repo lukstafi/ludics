@@ -51,6 +51,27 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
   block, skipping patterns already declared by the worker. Both lists and their union must pass
   ``inputs_problem``. No combined declaration means no owner. Correctness and the separate Windows
   witness never inherit these fields.
+- THE MEASURED BRANCH (ludics#2379): a task may ship a second PR from another branch, which the base's
+  ``branch`` does not name, and its own measurement then refused it. So for each measurement that THE
+  DECLARED INPUTS lets through, with a base that gives ``branch``, the worker's worktree is read
+  (``measured_branch``), and the branch it is on rides beside ``owner_branch`` as the record's
+  ``measured_branch`` when that is another branch, holds the measured commit, and the base's branch does not
+  hold it. merge's gate then admits a PR from either branch (prreview/measurement.py). ``owner_branch`` stays
+  the base's: with only the new branch recorded, a task's first PR, still open under a second one
+  stacked on it, would wait for that second one.
+    Which checkout: the one the worker's outstanding standing reservation on its agent host records, which
+  the coordinator's prep wrote. The block's ``checkout`` is not read: on the agent host it is the same tree,
+  and on another box it is a leg's, always detached (leg.py), so it could name no branch.
+    A request cannot give itself another task's branch: nothing of its text is read for this but the
+  measured commit, which only narrows. And a worktree that is on such a branch gives none: one that
+  another prep manifest of the wave names, or another worker's record in the listing, or the wave's vars.MAIN.
+  Manifests that cannot be read exclude every branch. Not covered: a branch of another task that neither names.
+    When no branch is recorded and the worktree was not simply on the base's, an ``ASSIGN NOTE`` says why: no
+  such reservation, a box that did not answer within THE PROBE's bound, a worktree that is gone, a detached HEAD, a
+  branch excluded above. The record is then today's, and the assignment goes on.
+    The read is made once, before the window is taken, while the worker waits for its answer, and the record
+  keeps it: a worker that switches branches afterwards changes nothing, and a PR from a third branch is held
+  as any other until the coordinator concludes the task's standing reservations.
 - the requests file (``-``: stdin): the worker's final message as written, of which only the blocks
   are read -- a line that is, stripped of blanks, ``EXECUTION_REQUEST``, then everything up to a line
   that is, stripped, ``END_EXECUTION_REQUEST``, which must be one JSON object of BLOCK_FIELDS only.
@@ -1057,6 +1078,14 @@ def measured_inputs(base: dict[str, Any], block: dict[str, Any]) -> dict[str, An
             **({"settings_only": True} if block.get("settings_only") else {})}
 
 
+def standing_checkouts(records: list[dict[str, Any]], base: dict[str, Any]) -> list[tuple[dict[str, Any], str]]:
+    """The base's worker's standing reservations that record a checkout, each with it, an outstanding one first."""
+    found = [(record, path) for record in records if (path := execution.recorded_checkout(record))
+             and execution.field(record, "request", "standing") is True
+             and all(execution.field(record, "request", key) == base[key] for key in ("wave", "worker"))]
+    return sorted(found, key=lambda pair: pair[0].get("state") == "concluded")
+
+
 def measurement_deadline(given: str, block: dict[str, Any]) -> int:
     """THE MEASUREMENT'S DEADLINE (see the header) of one measurement block, ``given`` the call's
     ``--deadline`` ('' for none)."""
@@ -1623,6 +1652,65 @@ def wave_branches(directory: str) -> set[str] | str:
     return branches or f"{execution.shown(os.path.join(directory, 'prep'))} holds no prep manifest"
 
 
+# THE MEASURED BRANCH's one read of the worker's worktree: the branch it is on, then whether the base's branch
+# holds the measured commit too. Args: worktree, measured commit, the base's branch.
+WORKTREE_BRANCH = r"""wt=$(expand_tilde "$1")
+no() { printf '%s\n' "$1" >&2; exit 3; }
+at() { git -C "$wt" merge-base --is-ancestor "$1" "$2" </dev/null 2>/dev/null; }
+prefix=$(git -C "$wt" rev-parse --show-prefix </dev/null) || exit 3
+[ -z "$prefix" ] || no "it is no worktree of its own"
+ref=$(git -C "$wt" symbolic-ref --quiet HEAD </dev/null) || no "it is on no branch"
+case "$ref" in refs/heads/*) ;; *) no "its HEAD names no branch" ;; esac
+if [ "$ref" != "refs/heads/$3" ]; then
+  at "$2" "$ref" || no "its branch ${ref#refs/heads/} does not hold the measured commit"
+  if at "$2" "refs/heads/$3"; then no "it is on ${ref#refs/heads/}, and the base's branch holds the measured commit"; fi
+fi
+printf '%s\n' "${ref#refs/heads/}"
+"""
+
+
+def measured_branch(cfg: Config, base: dict[str, Any], records: list[dict[str, Any]], facts: Facts, measured: str) -> tuple[str, str]:
+    """THE MEASURED BRANCH (the header) of a measurement of the commit ``measured``: the branch to record beside the
+    base's, or '', and what the call says of it ('' where the worktree is on the base's own)."""
+    if "branch" not in base:
+        return "", ""
+    box, own = base["agent_host"], base["branch"]
+
+    def only(why: str) -> tuple[str, str]:
+        return "", f"only a PR from the base's branch {execution.shown(own)} is its own: {one_line(why)}"
+
+    trees = {checkout_key(path): path for record, path in standing_checkouts(records, base)
+             if record.get("state") != "concluded" and execution.field(record, "request", "execution_host") == box}
+    if len(trees) != 1:
+        return only(f"{len(trees) or 'no'} worktree{'s are' if trees else ' is'} recorded for its worker on {execution.shown(box)}")
+    [tree] = trees.values()
+    where = f"the worker's worktree {execution.shown(tree)} on {execution.shown(box)}"
+    try:
+        argv = far_argv(cfg, box, [tree, measured, own])
+        read = proc.run_tool(argv[0], argv[1:], stdin=(prelude(cfg, box) + WORKTREE_BRANCH).encode("utf-8", "surrogateescape"),
+                             timeout=cross_timeout(cfg))
+    except (BoxRefused, OSError) as exc:
+        return only(f"{where} was not read ({exc})")
+    if read.rc != 0:
+        said = read.stderr.strip().splitlines()
+        return only(f"{where} gives no other branch ({said[-1][:200] if said else f'exit {read.rc}'})")
+    branch = read.stdout.removesuffix("\n")
+    if branch == own:
+        return "", ""
+    if not ref_name_ok(branch):
+        return only(f"{where} answered no branch name")
+    others = wave_branches(facts.directory)
+    if isinstance(others, str):
+        return only(f"{where} is on {execution.shown(branch)}, and whether that is another task's is not known ({others})")
+    worker = (base["wave"], base["worker"])
+    others |= {record.get(key) for record in records for key in ("owner_branch", "measured_branch")
+               if tuple(execution.field(record, "request", name) for name in ("wave", "worker")) != worker}
+    if branch in others or branch == facts.main:
+        return only(f"{where} is on {execution.shown(branch)}, which is another task's or the main branch")
+    return branch, (f"a PR from {execution.shown(branch)} is its own too, beside the base's branch {execution.shown(own)}:"
+                    f" {where} is on it, and it holds the measured commit")
+
+
 def github(cfg: Config) -> GhSession:
     """THE PRS IT HOLDS' reads, every one a ``gh api`` call: one bounded attempt each, since the count is
     only advice, and of github.com whatever GH_HOST names, as the revisions beside it are read."""
@@ -1658,9 +1746,7 @@ def shared_clone(block: dict[str, Any], base: dict[str, Any], records: list[dict
         return ""
     box, asked = block["execution_host"], checkout_key(block["checkout"])
     placed = [(record, path) for record in records if (path := execution.recorded_checkout(record))]
-    standing = [(record, path) for record, path in placed if execution.field(record, "request", "standing") is True
-                and all(execution.field(record, "request", key) == base[key] for key in ("wave", "worker"))]
-    standing.sort(key=lambda pair: pair[0].get("state") == "concluded")  # an outstanding one first
+    standing = standing_checkouts(records, base)
     here = [path for record, path in standing if execution.field(record, "request", "execution_host") == box]
     own_clone = checkout_key(block["clone"]) if "clone" in block else ""
     if any(checkout_key(path) == asked for path in here):
@@ -1749,6 +1835,7 @@ class Admitted:
     refreshed: bool  # a wake re-read the listing, so this call places nothing (THE PLACEMENT)
     warnings: dict[str, str]
     checked_heads: dict[str, str]
+    measured_branches: dict[str, str]  # THE MEASURED BRANCH of each measurement that has one
 
 
 @dataclass
@@ -2058,6 +2145,8 @@ def ask_boxes(cfg: Config, call: Admitted, turn: Turn, question: Question, *, ta
         payload = payload_of(base, asked.block, owed=request_id in call.parsed.owed, movable=question.elsewhere, limit=limit)
         if request_id in call.checked_heads:
             payload["resolved_revision"] = call.checked_heads[request_id]
+        if request_id in call.measured_branches:
+            payload["measured_branch"] = call.measured_branches[request_id]  # registry.py, THE MEASUREMENT'S INPUTS
         answer = take(cfg, question.verb, payload)
         if kind == "correctness" and record is None and (answer.rc in (0, 4) or answer.unreachable):
             turn.dispatched[box] = turn.dispatched.get(box, 0) + 1
@@ -2478,11 +2567,12 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
 
     warnings: dict[str, str] = {}
     checked_heads: dict[str, str] = {}
+    measured_branches: dict[str, str] = {}
 
     def measurements(listed: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [block for block in asking if block["kind"] == "measurement" and would_ask(listed, block, base_fields)]
 
-    def check_inputs(pending: list[dict[str, Any]]) -> list[str]:
+    def check_inputs(listed: list[dict[str, Any]], pending: list[dict[str, Any]]) -> list[str]:
         """THE DECLARED INPUTS. A wake can take minutes, so resolutions live for one admission."""
         @functools.cache
         def resolve(branch: str) -> str | tuple[str, int]:
@@ -2505,6 +2595,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
         refused: list[str] = []
         warnings.clear()
         checked_heads.clear()
+        measured_branches.clear()
         for block in pending:
             request_id = block["request_id"]
             shown_id = one_line(execution.shown(request_id))
@@ -2537,6 +2628,11 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                                f" run with --allow-drift {shown_id}")
                     if not why:
                         err(prs_held(base_fields, block, opened()))
+                        branch, said = measured_branch(cfg, base_fields, listed, facts, found.measured)
+                        if branch:
+                            measured_branches[request_id] = branch
+                        if said:
+                            err(f"ASSIGN NOTE {shown_id}: {said}")
             if request_id in warnings:
                 err(f"ASSIGN WARNING {shown_id}: {warnings[request_id]}")
             if why:
@@ -2592,7 +2688,8 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
     def held_call(listed: list[dict[str, Any]]) -> int | None:
         """What holds the whole call, judged before anything is asked or woken: its exit, or None."""
         pending = measurements(listed)
-        held = misnamed(listed) + shut_out(listed) + unplaceable(listed) + in_clone(listed) + too_long(listed, pending) + check_inputs(pending)
+        held = (misnamed(listed) + shut_out(listed) + unplaceable(listed) + in_clone(listed) + too_long(listed, pending)
+                + check_inputs(listed, pending))
         if not held and (refused := uncounted(listed)):
             # The message speaks for the whole turn, so the call must cover it, and the registry hold none of it.
             if not stopped and selected == blocks and not any(
@@ -2672,7 +2769,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
     turn = Turn(action_required=stopped, refusal_status=ASSIGN_ACTION_REQUIRED if stopped else 0)
     try:
         ask_blocks(cfg, Admitted(base_fields, asking, parsed, facts, fw, site, records, reached, woke, refreshed,
-                                 warnings, checked_heads), status, turn, take=take, ask=ask)
+                                 warnings, checked_heads, measured_branches), status, turn, take=take, ask=ask)
         if turn.windows and len(turn.windows) == len(selected):
             status.windows = turn.windows
         if parsed.queue and turn.texts and len(turn.texts) + len(turn.crowded) == len(selected) and not turn.refusal_status:

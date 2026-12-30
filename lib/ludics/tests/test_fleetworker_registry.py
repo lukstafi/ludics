@@ -998,6 +998,22 @@ class MeasurementInputs(RegistryCase):
         self.assertEqual(rc, 1)
         self.assertIn("request_id already names another owner_branch (null)", err)
 
+    def test_a_measured_branch_rides_beside_the_owner_and_a_retry_does_not_change_it(self) -> None:
+        """ludics#2379: the task's other branch, read off a checkout that may have moved by the retry."""
+        owned: dict[str, Any] = {"inputs": ["bench/"], "owner_branch": "claude/w1-1"}
+        rc, rec, err = self.window(**owned, measured_branch="claude/w1-1-b")
+        self.assertEqual((rc, rec["owner_branch"], rec["measured_branch"], "measured_branch" in rec["request"]),
+                         (0, "claude/w1-1", "claude/w1-1-b", False), err)
+        for retry in ({}, {"measured_branch": "claude/w1-1-c"}):
+            rc, rec, err = self.window(**owned, **retry)
+            self.assertEqual((rc, rec["measured_branch"]), (0, "claude/w1-1-b"), err)
+        rc, listed, _ = self.call("list", {"active": True, "inputs": True, "compact": True})
+        self.assertEqual((rc, listed[0]["measured_branch"]), (0, "claude/w1-1-b"))
+        lone: dict[str, Any] = {"inputs": ["x"], "measured_branch": "b"}
+        for bad, said in ((lone, "it needs owner_branch"), ({**owned, "measured_branch": "bad..branch"}, "must be one branch name")):
+            rc, _, err = self.window("o", **bad)
+            self.assertEqual((rc, said in err), (1, True), err)
+
     def test_settings_only_is_true_beside_inputs_fixed_and_listed(self) -> None:
         """ludics#1923: the mark merge reads to release a measurement's inputs at its conclusion."""
         rc, rec, err = self.window(inputs=["bench/"], settings_only=True)
