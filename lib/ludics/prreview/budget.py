@@ -33,8 +33,9 @@ read, passes the hold too (``rounds``, ``checks`` and ``retry --read --budgeted`
    quota stopped. A write never waits, since it would act on reads the hold made stale, and every
    other command returns 3 at once, without a call.
 3. THE OBSERVER. One observer per PR and kind (review: ``watch``; build: ``checks --wait`` and
-   ``merge --wait``). A second is refused with exit 2, naming the first's pid, rather than
-   doubling the reads. A holder that is no longer running is replaced.
+   ``merge --wait``). ``rerun tip ... wait`` is one per workflow run (``observe_run``), so it
+   keeps no PR's and no branch's observer out. A second is refused with exit 2, naming the
+   first's pid, rather than doubling the reads. A holder that is no longer running is replaced.
 
 A quota failure is never the API's answer about the PR. ``GhSession.retry`` returns
 ``GhUnanswered`` (exit 3) for it, read or write, so it reads as UNKNOWN everywhere and can never
@@ -87,7 +88,8 @@ budget on main, this port), so its format is the shell's, byte for byte:
   quota-last                     "<epoch> TAB <length>": the last lifted hold, for the doubling
   quota-probe/owner              the probe lock: "<pid>" and "<epoch taken>", one per line
   observers/<owner~repo#n.kind>/owner
-                                 an observer lock, the same two lines (the key lowercased)
+                                 an observer lock, the same two lines (the key lowercased);
+                                 a workflow run's is <owner~repo#run-id.run>
 """
 
 import os
@@ -872,6 +874,15 @@ class Budget:
         if seconds <= 0:
             return
         self.observer_claim(kind, repo, num)
+        self._wait(seconds)
+
+    def observe_run(self, seconds: int, repo: str, rid: str) -> None:
+        """``observe`` for one workflow run, whatever PR or branch it is of (#2378). ``rid`` has no
+        leading zero."""
+        self._claim(f"{repo}#{rid}.run".replace("/", "~").lower(), "run", f"{repo} run {rid}", "run")
+        self._wait(seconds)
+
+    def _wait(self, seconds: int) -> None:
         if self.wait_from is None:
             self.wait_from = self.clock.now()
         self.wait_until = self.wait_from + seconds

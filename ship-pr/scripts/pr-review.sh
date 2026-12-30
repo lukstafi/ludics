@@ -225,6 +225,14 @@
 #                                          # the same for the branch tip's runs, a run of the tip
 #                                          # only, never a cancel: what `base` names for a tip
 #                                          # left with only a cancelled run (#1489)
+#   pr-review.sh rerun tip <owner/name> <branch> wait <run-id> [seconds]
+#                                          # read-only: await one run of the branch, a dispatched
+#                                          # or scheduled one too, up to [seconds] (900). Exit 0
+#                                          # green, at the commit it names; 1 red; 5 cancelled or
+#                                          # replaced; 4 unfinished in that time; 3 unread; 2 a
+#                                          # run of another branch or repository, a PR's run, or
+#                                          # a run another wait observes. It judges the latest
+#                                          # attempt (#2378)
 #   pr-review.sh advisory-reds <owner/name> <branch> [--post | --sightings-json]
 #                                          # the red jobs of the branch's newest schedule and
 #                                          # workflow_dispatch run of each workflow (runs `base`
@@ -1088,6 +1096,9 @@ main() {
   pr-review.sh rerun <pr> repeat <run-id> <job-id>  # repeat a successful job and its dependents
                                              # a red repeat of a required job makes the head red
   pr-review.sh rerun tip <owner/name> <branch> [<run-id>...]  # the same for a branch tip's runs
+  pr-review.sh rerun tip <owner/name> <branch> wait <run-id> [seconds]  # one branch run's verdict,
+                                             # read-only: 0 green, 1 red, 5 cancelled or replaced,
+                                             # 4 unfinished; refuses another branch's run (2)
   pr-review.sh comment <pr> <body>           # a plain PR comment (a summary round, a review nudge)
   pr-review.sh reply|comment ... --body-file <path>  # the body from a file, instead of an argument
   pr-review.sh body <pr> <file> [--allow-close]  # replace the PR's description from a file, over

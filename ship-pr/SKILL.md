@@ -836,7 +836,7 @@ gate without merging; its last line is `checks: verdict=<v>`. A conflict is exit
 the checks `merge` requires, so no advisory job holds it and it needs no other observer. After a
 push add `--head <full SHA>`: it waits until GitHub serves it. Add `--settle` to see every red
 before fixing them in one push, or `--check '<ERE>'` to wait on one job while a slower one runs. For
-a run that is no PR's, `retry run watch <owner>/<repo>#<run-id>` prints one verdict line.
+a branch's run, `rerun tip <owner>/<repo> <branch> wait <run-id> [seconds]` prints the verdict.
 
 **The polling budget** covers every verb but `retry` (only its `run watch` and `--read --budgeted`
 are inside). A PR has one review observer (`watch`) and one

@@ -260,6 +260,12 @@ gh() {
   "repos/$REPO/actions/runs?head_sha=$BASE_SHA&per_page=100")
     body='{"workflow_runs":[]}'
     ;;
+  # One run by its id, of branch topic: the head's own answer, with the fields only this read has.
+  "repos/$REPO/actions/runs/101")
+    body=$(workflow_runs "$(cat "$TEST_ROOT/state")" | jq -c --arg repo "$REPO" \
+      '.workflow_runs[0] + {event:"workflow_dispatch", head_branch:"topic",
+        repository:{full_name:$repo}, head_repository:{full_name:$repo}}')
+    ;;
   "repos/$REPO/actions/runs/101/jobs?filter=latest&per_page=100")
     body='{"jobs":[{"id":201,"name":"build","status":"completed","conclusion":"failure"}]}'
     ;;
@@ -833,6 +839,47 @@ test_recovery_wait_resumes_after_hold() {
   assert_eq "$(requests)" "probe repos/$REPO/pulls/7 ok
 read repos/$REPO/pulls/7
 read repos/$REPO/actions/runs?head_sha=$HEAD_SHA&per_page=100" "probe precedes resumed reads"
+}
+
+# #2378: the wait on one run of a branch. Its observer is the run's: the PR's and the branch's do
+# not refuse it, and a second wait on the run is refused with nothing read.
+test_tip_wait_judges_one_branch_run_through_the_budget() {
+  local kind
+  reset_fixture
+  printf running >"$TEST_ROOT/state"
+  SLEEP_HOOK='printf green >"$TEST_ROOT/state"'
+  for kind in '#7.build' '@topic.base'; do
+    mkdir -p "$STATE_DIR/observers/example~repo$kind"
+    printf '%s\n%s\n' "$$" "$T0" >"$STATE_DIR/observers/example~repo$kind/owner"
+  done
+  run green cmd_rerun tip "$REPO" topic wait 101 600
+  assert_eq "$(rc green)" 0 "a green run of the branch ($(err green))"
+  assert_contains "$(out green)" "concluded success. It holds at commit $HEAD_SHA." "names its commit"
+  assert_eq "$(cat "$SLEEP_LOG")" 60 "one pause between two reads"
+  assert_eq "$(requests)" "read repos/$REPO/actions/runs/101
+read repos/$REPO/actions/runs/101" "two reads of the run, and nothing else"
+  run other cmd_rerun tip "$REPO" main wait 101 600
+  assert_eq "$(rc other)" 2 "a run of another branch is refused"
+  assert_contains "$(err other)" "it is a run of branch topic, not of $REPO main" "naming what it found"
+
+  : >"$CALL_LOG"
+  mkdir -p "$STATE_DIR/observers/example~repo#101.run"
+  printf '%s\n%s\n' "$$" "$T0" >"$STATE_DIR/observers/example~repo#101.run/owner"
+  run second cmd_rerun tip "$REPO" topic wait 0101 600
+  assert_eq "$(rc second)" 2 "a second wait on the run is refused"
+  assert_contains "$(err second)" "$REPO run 101 already has a run observer: pid $$" "naming the first"
+  assert_eq "$(requests)" "" "and reads nothing"
+
+  reset_fixture
+  printf red >"$TEST_ROOT/state"
+  plant_hold "$((T0 + 600))" "repos/$REPO/actions/runs/101" 600
+  run held cmd_rerun tip "$REPO" topic wait 101 1
+  assert_eq "$(rc held)" 3 "a hold past the ceiling is no verdict"
+  assert_eq "$(requests)" "" "nothing is read through the hold"
+  run resumed cmd_rerun tip "$REPO" topic wait 101 900
+  assert_eq "$(rc resumed)" 1 "after the hold the red is read ($(err resumed))"
+  assert_eq "$(requests)" "probe repos/$REPO/actions/runs/101 ok
+read repos/$REPO/actions/runs/101" "behind the hold's probe"
 }
 
 # A hold between the head and run-list reads invalidates the earlier head.
@@ -1502,6 +1549,7 @@ run_tests \
   test_repeat_one_green_job_through_the_budget \
   test_recovery_reads_and_wait_use_the_budget \
   test_recovery_wait_resumes_after_hold \
+  test_tip_wait_judges_one_branch_run_through_the_budget \
   test_recovery_wait_refreshes_head_after_hold \
   test_an_ownerless_probe_lock_is_recovered \
   test_a_hold_at_the_start_counts_toward_the_ceiling \

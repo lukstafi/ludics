@@ -2,7 +2,8 @@
 head's workflow runs, and the re-run of the failed jobs of the ones named (with ``--all``, of every
 job), or their cancel, inside the polling budget (ludics#1111, #1484). ``rerun tip <owner/name>
 <branch> [<run-id>... [--all]]``: the same listing and re-run for a branch tip's runs (#1489,
-THE TIP FORM below). A pull_request rerun keeps the merge commit the original run built
+THE TIP FORM below), and ``rerun tip <owner/name> <branch> wait <run-id> [seconds]`` the verdict of
+one run of the branch (#2378, THE BRANCH RUN'S WAIT below). A pull_request rerun keeps the merge commit the original run built
 (#1831), so the PR listing and rerun name how to pick up a repaired base.
 
 Why. In the OCANNL wave of 2026-11-11 the fleet's one token reached 0 of 5000 core requests with
@@ -108,11 +109,42 @@ refused, every id checked before any write; (b) and (c) and ``--all`` are as abo
 its run id, so the line after it names the attempt to see in the listing before ``base --wait``
 (or a moved tip, whose own run is then base's to judge), as the PR form's does before ``checks``. It does not cancel (``cancel`` is refused before
 any read: a run in flight at the tip is the branch's answer to come), and it has no recovery reads
-(``jobs``, ``failed-jobs``, ``job-log``, ``wait``), which revalidate a PR's head. Not read: whether
+(``jobs``, ``failed-jobs``, ``job-log``), which revalidate a PR's head. Not read: whether
 the tip moves between the read and the write (the next ``base`` judges the new tip). The verdict
 of its re-run is ``--repo <owner/name> base <branch> --wait``'s to read. The repository is the
 positional one: ``REPO=`` is a default it overrides, and a ``--repo`` that disagrees with it
 (compared case-blind, as GitHub names compare) is refused before any read (#1924).
+
+THE BRANCH RUN'S WAIT (#2378), ``rerun tip <owner/name> <branch> wait <run-id> [seconds]``: read-only,
+for a run that ``checks`` (a PR's head) and ``base`` (push runs) do not judge, as a scheduled
+workflow's first run, dispatched by hand. ``retry run watch`` awaits a run by its id alone; this one
+is also told the branch, and says what the run's answer is an answer about. It reads the run itself
+(``actions/runs/<run-id>``) until it completes or the ceiling (default 900 seconds) is spent, on
+``rerun <pr> wait``'s cadence.
+
+Exit, each with a text of its own: 0 GREEN; 1 RED; 5 STOPPED, cancelled or replaced (or ``stale``,
+``action_required``), so not judged; 4 unfinished at the ceiling. 2 is usage, a refused run and a
+taken observer, 3 a read that did not answer. 3 and 4 are ``rerun <pr> wait``'s; its 0 says finished
+only, and its 1 (a run that is not the head's) is 2 here, so that 1 is the workflow's red alone, as
+``checks`` and ``retry run watch`` have it. The colours are ``conclusion_class``'s, so a ``skipped``
+or ``neutral`` run is GREEN there; every verdict prints the conclusion.
+
+BOUNDARY, a fail-closed allowlist, checked on every read and so before the first sleep: the
+repository holds the run; the run's branch is in that repository, not a fork; it is exactly
+``<branch>``; and its event is none of the ``pull_request`` family, whose runs test a merge commit
+and are the PR form's. A refusal names what it found. Not told apart: a run of a tag named as the
+branch (GitHub gives both as ``head_branch``); a repository's old name, which GitHub follows; and a
+hand cancel from a replacement by a newer run, which the run does not record, so the text says
+both. The verdict holds at the commit it names, which is the run's and may not be the branch's tip;
+the tip is not read.
+
+ATTEMPT: the latest one GitHub serves at the read that finds the run completed, and the verdict
+names it. A re-run made during the wait is waited for. Right after a re-run GitHub may still serve
+the attempt before it.
+
+OBSERVER: the run's own (``Budget.observe_run``), claimed before the first read. A second wait on the
+run exits 2 naming the first's pid, with nothing read. It takes neither a PR's build observer nor
+the branch's ``base --wait`` one, so it never keeps an integration loop out.
 
 AFTER A MERGE (#873), ``cancel_merged``, which ``merge`` calls once REST confirms the PR merged at
 the head its gate judged: a merged PR's runs went on holding runners while the base's own run queued
@@ -156,14 +188,14 @@ warning naming the hand command (``cancel_advice``), and ``merge`` turns any exi
 gh that refuses an argument, ``GhRefusedOwn``) into a warning.
 
 THE BUDGET. All calls are own calls (``GhSession.retry``): the PR head, its runs,
-jobs and logs (reads), and each re-run or cancel (a write). Except for the read-only ``wait`` observer
+jobs and logs (reads), and each re-run or cancel (a write). Except for the two read-only ``wait`` observers
 described above, under a hold no call is made and it exits 3 at once, saying when the hold ends; a write is never repeated on an
 ambiguous failure (a 500, a 504), whose exit 3 says it may have landed.
 
 Stdout: the lines above, then the trailer ``rerun: head=<sha> sent=<n>``, ``<n>`` being how many
 re-runs (or cancels) were sent (0 for a listing). Exit: 0 listed, or every named run re-run or
 cancelled; 1 a refusal before any write, or GitHub rejected a write; 2 usage; 3 a read did
-not answer, the hold stands, or a write's outcome needs checking. That includes a cancel
+not answer, the hold stands, or a write's outcome needs checking. (The waits' are above.) That includes a cancel
 whose gateway retry the fresh jobs check stopped, even on the first run.
 """
 
@@ -181,20 +213,21 @@ from typing import Literal, NoReturn, assert_never, cast
 from ludics import cli
 from ludics.prreview.branchtip import FULL_SHA, REF_JQ
 from ludics.prreview.budget import budget_dir, pause, sleep_for_poll
-from ludics.prreview.clock import clock_from_env
+from ludics.prreview.clock import Clock, clock_from_env
 from ludics.prreview.checkruns import conclusion_class, newest_first_lines
 from ludics.prreview.core import (
     GhFailed, GhOk, GhRefusedOwn, GhResult, GhSession, GhUnanswered, api_rejection, die, fail, parse_ref, pr_arg,
     repos_disagree, warn,
 )
-from ludics.prreview.knobs import INTMAX, checks_timing, is_digits
+from ludics.prreview.knobs import INTMAX, Timing, checks_timing, is_digits
 from ludics.prreview.runners import cancel_advice, cancel_args, gh_text, read_jobs_complete, rerun_args, running_besides
 from ludics.prreview.shtext import encode_ref, herestring_lines, placeholder, tab_fields
 
 USAGE = ("usage: rerun <pr> [<run-id>... [--all]]; cancel <run-id>... [--force];"
          " rerun <pr> repeat <run-id> <job-id> (one successful job and its dependents;"
          " a red repeat of a required job makes the head red);"
-         " rerun tip <owner/name> <branch> [<run-id>... [--all]]")
+         " rerun tip <owner/name> <branch> [<run-id>... [--all]];"
+         " rerun tip <owner/name> <branch> wait <run-id> [seconds] (read-only: one branch run's verdict)")
 ESCAPES_FLAG = "--allow-escape-sequences"
 
 INHERITED_RED = (
@@ -309,6 +342,12 @@ def _check_repeat(session: GhSession, repo: str, run: Run, jid: str) -> None:
         fail(1, f"rerun: REFUSING, expected one completed successful job {jid} in run {run.rid}'s latest jobs.")
 
 
+def _one_tip_repo(session: GhSession, repo: str) -> None:
+    if session.config.repo_flag and repos_disagree(repo, session.config.repo):
+        die(f"rerun: tip names {shlex.quote(repo)} and --repo names {shlex.quote(session.config.repo)},"
+            " two explicit targets that disagree; name the repo once.")
+
+
 def run(session: GhSession, args: list[str]) -> int:
     if not args or not args[0]:
         die(USAGE)
@@ -318,6 +357,8 @@ def run(session: GhSession, args: list[str]) -> int:
         if len(args) < 3 or parse_ref(f"{args[1]}#1") is None or not args[2] or args[2].startswith("-"):
             die(f"rerun: tip names <owner/name> <branch>; {USAGE}")
         ids = args[3:]
+        if ids[:1] == ["wait"]:
+            return tip_wait(session, args[1], args[2], ids[1:])
     elif len(args) > 1 and args[1] in ("jobs", "failed-jobs", "job-log", "wait"):
         return recovery_read(session, args)
     else:
@@ -354,9 +395,7 @@ def run(session: GhSession, args: list[str]) -> int:
         die(f"rerun: a run id is named twice; {USAGE}")
     if tip:
         repo, branch = args[1], args[2]
-        if session.config.repo_flag and repos_disagree(repo, session.config.repo):
-            die(f"rerun: tip names {shlex.quote(repo)} and --repo names {shlex.quote(session.config.repo)},"
-                " two explicit targets that disagree; name the repo once.")
+        _one_tip_repo(session, repo)
         label = f"{repo} {branch}"
         lister = f"pr-review.sh rerun tip {shlex.quote(repo)} {shlex.quote(branch)}"
         # The repository as ``--repo``: ``base``'s own first slashed word is a branch once REPO is set.
@@ -646,13 +685,9 @@ def recovery_read(session: GhSession, args: list[str]) -> int:
             return 0
         if clock.now() >= deadline:
             fail(4, f"rerun wait: run {rid} still unfinished; wait spent")
-        cap = session.budget.build_cap if session.budget is not None else timing.interval
-        delay = pause(timing.interval, cap, delay, last != found.state())
+        delay = _wait_pause(session, clock, timing, deadline, delay, last != found.state(),
+                            f"run {rid} on {shlex.quote(f'{repo}#{pr}')}")
         last = found.state()
-        nap = min(delay, max(0, deadline - clock.now()))
-        sleep_for_poll(clock, nap, backed_off=delay > timing.interval,
-                       subject=f"rerun wait for run {rid} on {shlex.quote(f'{repo}#{pr}')}",
-                       reason="the run is unfinished")
     jobs = read_jobs(session, repo, rid)
     if verb == "job-log":
         jid = extra[0]
@@ -673,6 +708,89 @@ def recovery_read(session: GhSession, args: list[str]) -> int:
             cli.say(f"job {job.get('id')} {shlex.quote(str(job.get('name')))} "
                     f"{job.get('status')}/{job.get('conclusion')}")
     return 0
+
+
+def _wait_pause(session: GhSession, clock: Clock, timing: Timing, deadline: int, delay: int | None,
+                changed: bool, subject: str) -> int:
+    """Sleep between two reads of a wait, within its deadline; the pause, for the next one's backoff."""
+    cap = session.budget.build_cap if session.budget is not None else timing.interval
+    delay = pause(timing.interval, cap, delay, changed)
+    nap = min(delay, max(0, deadline - clock.now()))
+    sleep_for_poll(clock, nap, backed_off=delay > timing.interval, subject=f"rerun wait for {subject}",
+                   reason="the run is unfinished")
+    return delay
+
+
+# One run by its id: the fields THE BRANCH RUN'S WAIT binds and judges, from one response.
+BRANCH_RUN_JQ = (
+    '[((.id // 0) | tostring), (.status // "unknown"), (.conclusion // "pending"), ((.run_attempt // "-") | tostring),'
+    ' (.event // "-"), (.head_sha // "-"), (.repository.full_name // "-"), (.head_repository.full_name // "-"),'
+    ' (.head_branch // "-"), ((.workflow_id // "-") | tostring), (.name // "-")]'
+    ' | map(if type == "string" and length > 0 then . else "-" end) | @tsv'
+)
+
+
+def tip_wait(session: GhSession, repo: str, branch: str, args: Sequence[str]) -> int:
+    """THE BRANCH RUN'S WAIT (module header): the verdict of one run of ``branch``."""
+    if len(args) not in (1, 2) or not is_digits(args[0]) or not args[0].strip("0"):
+        die("usage: rerun tip <owner/name> <branch> wait <run-id> [seconds]")
+    if len(args) == 2 and (not is_digits(args[1]) or not 0 < int(args[1]) <= INTMAX):
+        die(f"rerun: wait seconds must be a positive integer up to {INTMAX}")
+    _one_tip_repo(session, repo)
+    rid = args[0].lstrip("0")
+    seconds = int(args[1]) if len(args) == 2 else 900
+    clock = clock_from_env(os.environ)
+    timing = checks_timing(os.environ)
+    deadline = clock.now() + seconds
+    if session.budget is not None:
+        session.budget.observe_run(seconds, repo, rid)
+    where = f"{repo} {shlex.quote(branch)}"
+    unknown = "the run's state is unknown, neither green nor red"
+    last: tuple[str, str] | None = None
+    delay: int | None = None
+    while True:
+        read = session.retry("read", ["api", f"repos/{repo}/actions/runs/{rid}", "--jq", BRANCH_RUN_JQ])
+        if not isinstance(read, GhOk):
+            if api_rejection(session.err_line()):
+                die(f"rerun wait: REFUSING run {rid}: {repo} has no such run readable here"
+                    f" ({session.err_line()}). That says nothing of a run's outcome.")
+            _unread(session, f"run {rid} of {repo}", unknown)
+        got, status, conclusion, attempt, event, sha, own, source, ref, workflow, name = tab_fields(read.stdout, 11)
+        if got != rid or not FULL_SHA.fullmatch(sha):
+            fail(3, f"rerun: run {rid} of {repo} read without its id or commit; {unknown}.")
+        if source != own:
+            whose = "a repository that is gone" if source == "-" else source
+            die(f"rerun wait: REFUSING run {rid}: it is a run of branch {shlex.quote(ref)} of {whose}, not of {where}.")
+        if ref != branch:
+            die(f"rerun wait: REFUSING run {rid}: it is a run of branch {shlex.quote(ref)}, not of {where}.")
+        if event.startswith("pull_request"):
+            die(f"rerun wait: REFUSING run {rid}: it is a {event} run, a PR's and not {where}'s own;"
+                " `rerun <pr> wait` and `checks <pr> --wait` read those.")
+        state = f"{status}/{conclusion}" if status == "completed" else status
+        cli.say(f"rerun wait: run {rid} {state}, attempt {attempt}")
+        # A run served as completed before its conclusion is not judged yet.
+        verdict = conclusion_class(conclusion) if status == "completed" else "pending"
+        if verdict != "pending":
+            break
+        if clock.now() >= deadline:
+            fail(4, f"rerun wait: run {rid} of {where} still unfinished ({state}, attempt {attempt}) after"
+                    f" {seconds} s; wait spent, no verdict.")
+        delay = _wait_pause(session, clock, timing, deadline, delay, last != (state, attempt), f"run {rid} of {where}")
+        last = (state, attempt)
+    what = f"run {rid} ({shlex.quote(name)}, {event}) of {where}, attempt {attempt}, concluded {conclusion}"
+    match verdict:
+        case "green":
+            cli.say(f"rerun wait: GREEN: {what}. It holds at commit {sha}.")
+            return 0
+        case "red":
+            fail(1, f"rerun wait: RED: {what}, at commit {sha}.")
+        case "nogo":
+            how = "cancelled, by hand or replaced by a newer run (GitHub does not record which)" \
+                if conclusion == "cancelled" else "stopped"
+            fail(5, f"rerun wait: STOPPED: {what}, at commit {sha}. It was {how}, so it judged nothing. The workflow's runs there:"
+                    f" gh run list --repo {repo} --branch {shlex.quote(branch)} --workflow {workflow}")
+        case _:
+            assert_never(verdict)
 
 
 def read_job_log(session: GhSession, repo: str, jid: str) -> GhResult:
