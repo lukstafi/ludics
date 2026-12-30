@@ -169,6 +169,14 @@ class Registry(RegistryCase):
         self.assertEqual(rc, 1)
         self.assertIn("assignment already concluded", err)
 
+    def test_an_identical_conclusions_answer_says_it_was_a_retry_and_no_record_does(self) -> None:
+        self.assertEqual(self.call("reserve", request("a"))[0], 0)
+        terminal = dict(request_id="a", verdict="not-launched", log="l", evidence="never launched")
+        rc, first, _ = self.call("conclude", terminal)
+        self.assertEqual((rc, registry.RETRIED in first), (0, False))
+        self.assertEqual(self.call("conclude", terminal)[:2], (0, first | {registry.RETRIED: True}))
+        self.assertEqual(self.call("list", {})[1], [first])
+
     def test_conclude_inherits_only_dispatch_run_fields(self) -> None:
         self.assertEqual(self.call("reserve", request("a"))[0], 0)
         dispatched = dict(request_id="a", evidence="launched", observed_sha="a" * 40,

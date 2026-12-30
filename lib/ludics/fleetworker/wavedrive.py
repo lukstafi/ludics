@@ -228,17 +228,20 @@ THE ANSWERS:
             report only when both say the path is no record of theirs (execution.py's NO RUN
             RECORD); any other refusal is of the record, not the path (ludics#2299).
             A RECORD ALREADY CONCLUDED (ludics#2372): the coordinator may have concluded a run before its
-            worker's turn ended, with other evidence, which the registry refuses as no retry. So
-            where neither read concludes, the driver reads the request's record itself, never the
-            refusal's words. This worker's own record, concluded at the answer's ``observed_sha``, gives its
+            worker's turn ended. With other evidence, the registry refuses the driver's conclusion;
+            with the same, it answers with the record and says so (registry.py's ``RETRIED``). One rule
+            reads both, on that record or, where neither read concludes, on the request's as the
+            registry lists it, never on the refusal's words. This worker's own record, concluded at the answer's ``observed_sha``, gives its
             verdict, the worker gets the same line, and the next result is read. The run directory is not
             compared: the coordinator may have concluded off another form of the same run. An integer
             ``exit`` must agree on whether the run passed (zero, and ``pass``), and ``not-launched``
             never agrees with an answer whose run observed a commit. A record concluded at another commit,
-            for another worker or against the answer is attention naming both sides, and one the driver could not read is
-            attention saying so; neither resumes the worker. A driver stopped between two results
-            reads the whole turn again when it starts: what it had concluded is the registry's
-            retry or this rule's, and the one resume carries every result's line.
+            for another worker or against the answer is attention naming both sides, and one the driver
+            could not read is attention saying so beside the answer; neither resumes the worker. A
+            driver stopped between two results reads the whole turn again when it starts: what it had
+            concluded meets this rule, and the one resume carries every result's line. A run the
+            driver itself concludes keeps its run's verdict whatever the answer's ``exit`` says; after
+            such a stop that conclusion is one more on record, so a contradiction is then attention.
             One shape is read otherwise: an integer ``exit`` 4 with ``observed_sha`` absent or null
             (THE RECOVERY BOUNDARY below).
   review,   ``wave review ... --kind at-open|confirm`` as a ``bg-run.sh spawn`` under
@@ -956,7 +959,7 @@ from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS
 from ludics.fleetworker.preflight import OWN_CHECKOUT
 from ludics.fleetworker.registry import (ASSIGN_ACTION_REQUIRED, as_object, box_key, displaced_workers, endpoint_boxes,
-                                        holder_facts, inputs_problem, one_line, pending_facts)
+                                        RETRIED, holder_facts, inputs_problem, one_line, pending_facts)
 from ludics.fleetworker.takeover import DONE_STATES, REQUEST_ID, board_document, state_word
 from ludics.fleetworker.tally import said, suffix
 from ludics.fleetworker.transport import Done, substitution
@@ -2644,6 +2647,7 @@ class Driver:
                 return self.attention(worker, turn, "result", "an EXECUTION_RESULT line names no request_id, absolute run and"
                                                               " 40-hex observed_sha; nothing more concluded", message)
             verdict = ""
+            held: dict[str, Any] | None = {}  # the request's record, where another conclusion came first
             refusals: list[str] = []
             no_record = True
             for form in ("--from-run", "--from-bg-run"):
@@ -2653,15 +2657,19 @@ class Driver:
                         record: Any = json.loads(done.out)
                     except ValueError:
                         record = None
-                    verdict = str(cast(dict[str, Any], record).get("verdict", "")) if isinstance(record, dict) else ""
+                    found = cast(dict[str, Any], record) if isinstance(record, dict) else {}
+                    if found.get(RETRIED) is True:
+                        held = found
+                    else:
+                        verdict = str(found.get("verdict", ""))
                 refusals.append(f"{form} exit {done.rc}: "
-                                + (refusal_of(done) if done.rc else "its answer names no verdict"))
+                                + (refusal_of(done) if done.rc else "this conclusion was already on record" if held
+                                   else "its answer names no verdict"))
                 no_record = no_record and NO_RECORD in done.err.splitlines()
                 if done.rc == 0:
                     break
-            held: dict[str, Any] | None = {}
             if not verdict:
-                held = self.concluded_record(request)
+                held = held or self.concluded_record(request)
                 if held and owned(held, self.wave.wave, worker.name) and answers(held, sha, status):
                     verdict = str(held.get("verdict"))
             if not verdict:
@@ -2670,14 +2678,17 @@ class Driver:
                          " parent or a plain log directory; the run-record rule beside EXECUTION_RESULT in Requests also allows"
                          " tools/test-run.sh paths run last when the assignment itself is the project runner" if no_record else "")
                 record_says, todo = "", f"reconcile this completed run and conclude it by hand{relay}"
+                answer = f"the answer says exit {json.dumps(status)} at {sha}"
+                rest = "conclude the turn's results after it, and resume the worker by hand with every result's verdict"
                 if held is None:
-                    record_says = " its record could not be read either;"
+                    record_says = f" its record could not be read either, and {answer};"
+                    todo = ("read its record once the registry answers (fleet-worker.sh execution list); if it is concluded, hold it"
+                            f" against that answer, else {todo}; then {rest}")
                 elif held:
                     record_says = (f" its record is already concluded {held.get('verdict')} at {held.get('observed_sha') or 'no commit'}"
                                    f" (worker {field(held, 'request', 'worker')} of wave {field(held, 'request', 'wave')}),"
-                                   f" and the answer says exit {json.dumps(status)} at {sha};")
-                    todo = ("a concluded record does not change, so find out which of the two holds, conclude"
-                            " the turn's results after it, and resume the worker by hand with every result's verdict")
+                                   f" and {answer};")
+                    todo = f"a concluded record does not change, so find out which of the two holds, {rest}"
                 return self.attention(worker, turn, "result", f"{request} could not be concluded off {where} ({'; '.join(refusals)});"
                                                               f"{record_says} worker was NOT resumed: {todo};"
                                                               " do not rerun this completed command", message)
