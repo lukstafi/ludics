@@ -100,9 +100,9 @@ def parse(status: str) -> Tree | Unread:
 
 
 def read(checkout: str, cwd: str) -> Tree | Unread | Elsewhere:
-    """``checkout`` (resolved) as it stands, for a batch that runs in ``cwd``."""
+    """``checkout`` (resolved) as it stands, for a batch that runs in ``cwd``; empty for the work tree ``cwd`` is in."""
     here = os.path.realpath(cwd)
-    if here != checkout and not here.startswith(checkout.rstrip(os.sep) + os.sep):
+    if checkout and here != checkout and not here.startswith(checkout.rstrip(os.sep) + os.sep):
         return Elsewhere(here)
     # A caller's GIT_DIR and the like would name another repository than the one the batch runs in.
     selecting = _git(["rev-parse", "--local-env-vars"], os.environ)
@@ -113,7 +113,7 @@ def read(checkout: str, cwd: str) -> Tree | Unread | Elsewhere:
     if isinstance(top, Unread):
         return top
     top = os.path.realpath(top.removesuffix("\n"))
-    if top != checkout:
+    if checkout and top != checkout:
         return Elsewhere(top)
     status = _git(["--no-optional-locks", "-C", top, "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z",
                    "--no-renames", "--untracked-files=all", "--ignore-submodules=none"], env)
@@ -144,7 +144,7 @@ class TreeLines:
     def __init__(self, label: str, checkout: str) -> None:
         self.label, self.checkout = label, checkout
         self.cwd = ""  # empty: no end line is owed
-        self.facts: dict[str, str] = {}  # what the start line says, for runfacts.py's ``batch``
+        self.facts: dict[str, str] = {}  # what the start line says, for runfacts.py
 
     def say(self, text: str, before: str = "") -> None:
         # Straight to the descriptor: a write that fails (a log's full volume) must leave nothing in
@@ -183,3 +183,16 @@ class TreeLines:
         if isinstance(state, Elsewhere):
             state = Unread(f"the batch's directory is now in {state.where}")
         self.say(f"tree at end: {quoted(self.checkout)} {words(state)}", "\n")
+
+
+class UnloggedTree(TreeLines):
+    """The start of a batch that named no checkout, read in the work tree it runs in: its facts, and no line."""
+
+    def __init__(self) -> None:
+        super().__init__("", "")
+
+    def say(self, text: str, before: str = "") -> None:
+        pass
+
+    def ended(self, stopped: str = "") -> None:
+        pass

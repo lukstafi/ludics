@@ -107,13 +107,14 @@ def stamp(when: float) -> str:
     return datetime.fromtimestamp(when, timezone.utc).isoformat(timespec="seconds")
 
 
-def append(path: str, line: Mapping[str, Any]) -> None:
+def append(path: str, line: Mapping[str, Any], directory: int | None = None) -> None:
     """One write on an O_APPEND descriptor, so two batches never interleave a line; a no-op for a
-    destination that is no regular file. Raises OSError for what the filesystem refuses."""
+    destination that is no regular file. Raises OSError for what the filesystem refuses. A relative
+    ``path`` is taken in ``directory``, an open one, where it is given."""
     data = (json.dumps(line, separators=(",", ":")) + "\n").encode("ascii")
     # O_NONBLOCK: a FIFO with no reader must not hold the slot's process here.
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-    descriptor = os.open(path, flags, 0o644)
+    descriptor = os.open(path, flags, 0o644, dir_fd=directory)
     try:
         if stat.S_ISREG(os.fstat(descriptor).st_mode):
             os.write(descriptor, data)

@@ -2748,13 +2748,12 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
                 return 4
             return refused(f"the control patch could not be copied to {box} (exit {sent.rc}); nothing ran")
     fname = ""
-    shipping: dict[str, str] = {"control": control} if control else {}  # THE RUN'S FACTS
+    shipping: dict[str, object] = {"control": control} if control else {}  # THE RUN'S FACTS
     if shipped:
         shipping["file"] = shipped
 
         def sending(data: bytes) -> None:
-            if (text := runfacts.script_text(data)) is not None:
-                shipping["script"] = text
+            shipping.update(runfacts.script_shipped(cfg.env, data))
 
         # The copy keeps the file's own name after the stem, so the runner's messages still say it.
         fname = f"{stem}.{re.sub(r'[^A-Za-z0-9._-]', '_', os.path.basename(shipped))}"

@@ -2566,6 +2566,9 @@ def _run(
         sys.stderr.flush()
     # THE COMMAND'S CONTRACT: the merge commit's parents, target branch and refresh state, by name.
     env = _command_env(base_ref, tip, gated, refresh)
+    if subject.dry_logs == _RECHECK_LOGS:
+        # Its closing line is this batch's evidence, so its slot adds none to the run (fleetworker/runfacts.py).
+        env.pop("BG_RUN_DIR", None)
     started = time.monotonic()
     try:
         # Forwarded, not captured: the slot's lines (the measurement it waits for, by request id)
