@@ -109,9 +109,9 @@ class BranchRun(Gh):
 
 
 def branch_run(status: str, conclusion: str = "pending", *, attempt: str = "1", event: str = "workflow_dispatch",
-               sha: str = HEAD, source: str = "o/r", ref: str = "main") -> proc.Completed:
+               sha: str = HEAD, own: str = "o/r", source: str = "o/r", ref: str = "main") -> proc.Completed:
     """One answer to ``BRANCH_RUN_JQ``'s read of run 101 of o/r."""
-    return proc.Completed(0, "\t".join(("101", status, conclusion, attempt, event, sha, "o/r", source, ref, "9",
+    return proc.Completed(0, "\t".join(("101", status, conclusion, attempt, event, sha, own, source, ref, "9",
                                         "macos suites")) + "\n", "")
 
 
@@ -595,6 +595,9 @@ class Rerun(unittest.TestCase):
                                                 "rerun wait: run 101 queued, attempt 2",
                                                 "rerun wait: run 101 completed/pending, attempt 2"])
         self.assertIn("attempt 2, concluded success", out)
+        rc, out, err, sleeps = waited([branch_run("queued", attempt="2"), branch_run("completed", "success"),
+                                       branch_run("completed", "failure", attempt="2")])
+        self.assertEqual((rc, sleeps), (1, [10, 10]), "a late answer about attempt 1 is no verdict: " + out + err)
         rc, out, err, sleeps = waited([branch_run("in_progress")])
         self.assertEqual((rc, sleeps), (4, [10, 20, 15]), out + err)
         self.assertIn("run 101 of o/r main still unfinished (in_progress, attempt 1) after 45 s", err)
@@ -602,6 +605,9 @@ class Rerun(unittest.TestCase):
     def test_tip_wait_unread_is_three_and_no_verdict(self) -> None:
         for name, answer in (("a 502", proc.Completed(1, "", "gh: Bad Gateway (HTTP 502)\n")),
                              ("no commit", branch_run("completed", "success", sha="-")),
+                             ("no event", branch_run("completed", "success", event="-")),
+                             ("no attempt", branch_run("completed", "success", attempt="-")),
+                             ("no repository", branch_run("completed", "success", own="-", source="-")),
                              ("an empty answer", proc.Completed(0, "", ""))):
             rc, out, err = rerun_with(BranchRun([answer]), "tip", "o/r", "main", "wait", "101")
             with self.subTest(name):
@@ -609,7 +615,7 @@ class Rerun(unittest.TestCase):
                 self.assertIn("the run's state is unknown", err)
 
     def test_tip_wait_usage_is_refused_before_any_read(self) -> None:
-        for args in ((), ("0",), ("x",), ("101", "0"), ("101", "x"), ("101", "102", "103"), ("101", "--all")):
+        for args in ((), ("0",), ("x",), ("101", "0"), ("101", "x"), ("101", "9" * 5000), ("101", "102", "103"), ("101", "--all")):
             gh = BranchRun([branch_run("completed", "success")])
             rc, out, err = rerun_with(gh, "tip", "o/r", "main", "wait", *args)
             with self.subTest(args=args):

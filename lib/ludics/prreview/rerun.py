@@ -139,8 +139,12 @@ both. The verdict holds at the commit it names, which is the run's and may not b
 the tip is not read.
 
 ATTEMPT: the latest one GitHub serves at the read that finds the run completed, and the verdict
-names it. A re-run made during the wait is waited for. Right after a re-run GitHub may still serve
-the attempt before it.
+names it. A re-run made during the wait is waited for, and an attempt older than one this wait has
+read is not judged. A re-run made just before the wait is not known to it: GitHub may still serve the
+attempt before that one.
+
+CEILING: it bounds the pauses and the quota holds, as in the other waits here. A read that GitHub
+fails in transit is retried as every own call is (core.py), which can end after it.
 
 OBSERVER: the run's own (``Budget.observe_run``), claimed before the first read. A second wait on the
 run exits 2 naming the first's pid, with nothing read. It takes neither a PR's build observer nor
@@ -219,7 +223,7 @@ from ludics.prreview.core import (
     GhFailed, GhOk, GhRefusedOwn, GhResult, GhSession, GhUnanswered, api_rejection, die, fail, parse_ref, pr_arg,
     repos_disagree, warn,
 )
-from ludics.prreview.knobs import INTMAX, Timing, checks_timing, is_digits
+from ludics.prreview.knobs import INTMAX, Timing, checks_timing, is_digits, positive_seconds
 from ludics.prreview.runners import cancel_advice, cancel_args, gh_text, read_jobs_complete, rerun_args, running_besides
 from ludics.prreview.shtext import encode_ref, herestring_lines, placeholder, tab_fields
 
@@ -734,11 +738,9 @@ def tip_wait(session: GhSession, repo: str, branch: str, args: Sequence[str]) ->
     """THE BRANCH RUN'S WAIT (module header): the verdict of one run of ``branch``."""
     if len(args) not in (1, 2) or not is_digits(args[0]) or not args[0].strip("0"):
         die("usage: rerun tip <owner/name> <branch> wait <run-id> [seconds]")
-    if len(args) == 2 and (not is_digits(args[1]) or not 0 < int(args[1]) <= INTMAX):
-        die(f"rerun: wait seconds must be a positive integer up to {INTMAX}")
+    seconds = positive_seconds(args[1], "rerun: wait's [seconds]") if len(args) == 2 else 900
     _one_tip_repo(session, repo)
     rid = args[0].lstrip("0")
-    seconds = int(args[1]) if len(args) == 2 else 900
     clock = clock_from_env(os.environ)
     timing = checks_timing(os.environ)
     deadline = clock.now() + seconds
@@ -748,6 +750,7 @@ def tip_wait(session: GhSession, repo: str, branch: str, args: Sequence[str]) ->
     unknown = "the run's state is unknown, neither green nor red"
     last: tuple[str, str] | None = None
     delay: int | None = None
+    newest = 0
     while True:
         read = session.retry("read", ["api", f"repos/{repo}/actions/runs/{rid}", "--jq", BRANCH_RUN_JQ])
         if not isinstance(read, GhOk):
@@ -756,8 +759,8 @@ def tip_wait(session: GhSession, repo: str, branch: str, args: Sequence[str]) ->
                     f" ({session.err_line()}). That says nothing of a run's outcome.")
             _unread(session, f"run {rid} of {repo}", unknown)
         got, status, conclusion, attempt, event, sha, own, source, ref, workflow, name = tab_fields(read.stdout, 11)
-        if got != rid or not FULL_SHA.fullmatch(sha):
-            fail(3, f"rerun: run {rid} of {repo} read without its id or commit; {unknown}.")
+        if got != rid or not FULL_SHA.fullmatch(sha) or not is_digits(attempt) or "-" in (event, own):
+            fail(3, f"rerun: run {rid} of {repo} read without its id, commit, attempt, event or repository; {unknown}.")
         if source != own:
             whose = "a repository that is gone" if source == "-" else source
             die(f"rerun wait: REFUSING run {rid}: it is a run of branch {shlex.quote(ref)} of {whose}, not of {where}.")
@@ -768,8 +771,11 @@ def tip_wait(session: GhSession, repo: str, branch: str, args: Sequence[str]) ->
                 " `rerun <pr> wait` and `checks <pr> --wait` read those.")
         state = f"{status}/{conclusion}" if status == "completed" else status
         cli.say(f"rerun wait: run {rid} {state}, attempt {attempt}")
-        # A run served as completed before its conclusion is not judged yet.
-        verdict = conclusion_class(conclusion) if status == "completed" else "pending"
+        # Not judged yet: a run served as completed before its conclusion, and a late answer about
+        # an attempt already replaced.
+        newest = max(newest, int(attempt))
+        judged = status == "completed" and int(attempt) == newest
+        verdict = conclusion_class(conclusion) if judged else "pending"
         if verdict != "pending":
             break
         if clock.now() >= deadline:
