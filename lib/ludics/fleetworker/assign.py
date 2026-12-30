@@ -71,8 +71,9 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
   such reservation, a box that did not answer within THE PROBE's bound, a worktree that is gone, a detached HEAD, a
   branch excluded above. The record is then today's, and the assignment goes on.
     The read is made once, before the window is taken, while the worker waits for its answer, and the record
-  keeps it: a worker that switches branches afterwards changes nothing, and a PR from a third branch is held
-  as any other until the coordinator concludes the task's standing reservations.
+  keeps it: a retry of a record already taken reads no worktree, and says what the record names. So a worker
+  that switches branches afterwards changes nothing, and a PR from a third branch is held as any other
+  until the coordinator concludes the task's standing reservations.
 - the requests file (``-``: stdin): the worker's final message as written, of which only the blocks
   are read -- a line that is, stripped of blanks, ``EXECUTION_REQUEST``, then everything up to a line
   that is, stripped, ``END_EXECUTION_REQUEST``, which must be one JSON object of BLOCK_FIELDS only.
@@ -1664,23 +1665,28 @@ ref=$(git -C "$wt" symbolic-ref --quiet HEAD </dev/null) || no "it is on no bran
 case "$ref" in refs/heads/*) ;; *) no "its HEAD names no branch" ;; esac
 if [ "$ref" != "refs/heads/$3" ]; then
   at "$2" "$ref" || no "its branch ${ref#refs/heads/} does not hold the measured commit"
-  # 1 is git's answer that it does not; a branch that is gone (renamed, or deleted once merged) holds nothing.
-  if git -C "$wt" rev-parse --verify --quiet "refs/heads/$3" </dev/null >/dev/null; then
-    at "$2" "refs/heads/$3"
-    case $? in
-      0) no "it is on ${ref#refs/heads/}, and the base's branch holds the measured commit" ;;
-      1) ;;
-      *) no "it is on ${ref#refs/heads/}, and whether the base's branch holds the measured commit could not be read" ;;
-    esac
-  fi
+  # Only git's own two answers count: 2, there is no such branch (renamed, or deleted once merged), and then 1,
+  # it does not hold the commit. Any other status is a failed read (a git before 2.43 has no --exists).
+  git -C "$wt" show-ref --exists "refs/heads/$3" </dev/null 2>/dev/null
+  case $? in
+    0) at "$2" "refs/heads/$3"; held=$? ;;
+    2) held=1 ;;
+    *) held=unread ;;
+  esac
+  case $held in
+    0) no "it is on ${ref#refs/heads/}, and the base's branch holds the measured commit" ;;
+    1) ;;
+    *) no "it is on ${ref#refs/heads/}, and whether the base's branch holds the measured commit could not be read" ;;
+  esac
 fi
 printf '%s\n' "${ref#refs/heads/}"
 """
 
 
-def measured_branch(cfg: Config, base: dict[str, Any], records: list[dict[str, Any]], facts: Facts, measured: str) -> tuple[str, str]:
-    """THE MEASURED BRANCH (the header) of a measurement of the commit ``measured``: the branch to record beside the
-    base's, or '', and what the call says of it ('' where the worktree is on the base's own)."""
+def measured_branch(cfg: Config, base: dict[str, Any], records: list[dict[str, Any]], facts: Facts, request_id: str,
+                    measured: str) -> tuple[str, str]:
+    """THE MEASURED BRANCH (the header) of the measurement ``request_id`` of the commit ``measured``: the branch
+    to record beside the base's, or '', and what the call says of it ('' where the worktree is on the base's own)."""
     if "branch" not in base:
         return "", ""
     box, own = base["agent_host"], base["branch"]
@@ -1688,6 +1694,12 @@ def measured_branch(cfg: Config, base: dict[str, Any], records: list[dict[str, A
     def only(why: str) -> tuple[str, str]:
         return "", f"only a PR from the base's branch {execution.shown(own)} is its own: {one_line(why)}"
 
+    if (taken := execution.record_of(records, request_id)) is not None:
+        # The registry keeps what the record says (its THE MEASUREMENT'S INPUTS), so that is what is said here.
+        if not isinstance(kept := taken.get("measured_branch"), str):
+            return only("its record was taken before this call, with no other")
+        return kept, (f"a PR from {execution.shown(kept)} is its own too, beside the base's branch {execution.shown(own)}:"
+                      " its record, taken before this call, names it")
     worker = (base["wave"], base["worker"])
 
     def of(record: dict[str, Any]) -> tuple[Any, ...]:
@@ -1721,8 +1733,8 @@ def measured_branch(cfg: Config, base: dict[str, Any], records: list[dict[str, A
     others = wave_branches(facts.directory)
     if isinstance(others, str):
         return only(f"{where} is on {execution.shown(branch)}, and whether that is another task's is not known ({others})")
-    others |= {str(record.get(key)) for record in records for key in ("owner_branch", "measured_branch")
-               if of(record) != worker and measures(record, base["repository"])}
+    others |= {claimed for record in records for key in ("owner_branch", "measured_branch")
+               if isinstance(claimed := record.get(key), str) and of(record) != worker and measures(record, base["repository"])}
     if branch in others or branch == facts.main:
         return only(f"{where} is on {execution.shown(branch)}, which is another task's or the main branch")
     return branch, (f"a PR from {execution.shown(branch)} is its own too, beside the base's branch {execution.shown(own)}:"
@@ -2646,7 +2658,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                                f" run with --allow-drift {shown_id}")
                     if not why:
                         err(prs_held(base_fields, block, opened()))
-                        branch, said = measured_branch(cfg, base_fields, listed, facts, found.measured)
+                        branch, said = measured_branch(cfg, base_fields, listed, facts, request_id, found.measured)
                         if branch:
                             measured_branches[request_id] = branch
                         if said:

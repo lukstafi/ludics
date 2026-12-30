@@ -3306,7 +3306,11 @@ class InputDrift(AssignHarness):
         with open(lost, "w", encoding="utf-8") as f:
             f.write("c" * 40 + "\n")  # a branch whose commit is missing: git's 128, which is no "it does not"
         self.assertIn("whether the base's branch holds the measured commit could not be read", self.no_branch(standing))
-        self.git("branch", "-D", "first")
+        self.git("update-ref", "refs/heads/first", self.measured)
+        with open(lost, "w", encoding="utf-8") as f:
+            f.write("no object name\n")  # it did hold the commit, and now its lookup itself fails
+        self.assertIn("whether the base's branch holds the measured commit could not be read", self.no_branch(standing))
+        os.unlink(lost)
         self.assertEqual(self.owner_of(standing)[0], "second", "a first branch deleted once it merged holds nothing")
         self.git("branch", "first", self.fork)
         self.git("branch", "aside", self.fork)
@@ -3324,6 +3328,31 @@ class InputDrift(AssignHarness):
         self.assertIn("No such file or directory", self.no_branch({**standing, "checkout": self.tree + "-gone"}))
         os.mkdir(os.path.join(self.tree, "inside"))
         self.assertIn("it is no worktree of its own", self.no_branch({**standing, "checkout": os.path.join(self.tree, "inside")}))
+
+    def test_a_retry_says_what_its_record_names_not_where_the_worktree_is_now(self) -> None:
+        """The registry keeps the branch a record was taken with, as ``execution reconcile`` leaves one ``reserved``."""
+        standing = self.second_branch()
+        self.git("branch", "third", self.measured)
+        taken = {"request_id": "m", "state": "reserved", "window": True, "inputs": ["run"], "owner_branch": "first",
+                 "request": {**BASE, "execution_host": "rog", "kind": "measurement"}}
+        for now in ("third", ""):
+            with self.subTest(now=now or "detached"):
+                self.on_branch(now)
+                got, err = self.owner_of(standing, {**taken, "measured_branch": "second"})
+                self.assertEqual(got, "second")
+                self.assertIn("ASSIGN NOTE m: a PR from second is its own too", err)
+                self.assertNotIn("third", err)
+                self.assertIn("its record was taken before this call, with no other", self.no_branch(standing, taken))
+
+    def test_only_a_branch_that_a_record_names_is_a_claim(self) -> None:
+        """A record from before the field claims nothing by it, on a branch named ``None`` too."""
+        standing = self.second_branch()
+        self.git("branch", "None", self.measured)
+        self.on_branch("None")
+        theirs = {"request_id": "x", "state": "launching", "inputs": ["x"], "owner_branch": "elsewhere",
+                  "request": {**BASE, "worker": "other", "execution_host": "tuf", "kind": "measurement"}}
+        self.assertEqual(self.owner_of(standing, theirs)[0], "None")
+        self.assertIn("is on None, which is another task's", self.no_branch(standing, {**theirs, "measured_branch": "None"}))
 
     def no_branch(self, *records: dict[str, Any]) -> str:
         got, err = self.owner_of(*records)
