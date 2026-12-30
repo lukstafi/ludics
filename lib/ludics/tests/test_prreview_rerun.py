@@ -115,6 +115,16 @@ def branch_run(status: str, conclusion: str = "pending", *, attempt: str = "1", 
                                         "macos suites")) + "\n", "")
 
 
+def waited_45_s(answers: Sequence[proc.Completed]) -> tuple[int, str, str, list[float]]:
+    """``rerun tip o/r main wait 101 45`` over ``answers`` on a clock of its own, and its sleeps."""
+    sleeps: list[float] = []
+    clock = FuncClock(time=lambda: 1_800_000_000 + sum(sleeps), sleep=sleeps.append)
+    with (mock.patch.object(rerun, "clock_from_env", return_value=clock),
+          mock.patch.dict(os.environ, {"SHIP_PR_CHECKS_INTERVAL": "10"})):
+        return *rerun_with(BranchRun(answers), "tip", "o/r", "main", "wait", "101", "45",
+                           budget=Budget("", clock)), sleeps
+
+
 def rerun_with(gh: Gh, *args: str, budget: Budget | None = None) -> tuple[int, str, str]:
     """One call under a state directory of its own (``job-log`` saves its log there)."""
     with tempfile.TemporaryDirectory() as state:
@@ -570,24 +580,15 @@ class Rerun(unittest.TestCase):
             ("a PR's run", branch_run("in_progress", event="pull_request"), "it is a pull_request run"),
             ("another repository's id", proc.Completed(1, "", "gh: Not Found (HTTP 404)\n"), "o/r has no such run"),
         ):
-            gh = BranchRun([answer])
-            rc, out, err = rerun_with(gh, "tip", "o/r", "main", "wait", "101", "600")
+            rc, out, err, sleeps = waited_45_s([answer])
             with self.subTest(name):
                 self.assertEqual(rc, 2, out + err)
                 self.assertIn("REFUSING run 101", err)
                 self.assertIn(found, err)
-                self.assertEqual((out, len(gh.calls)), ("", 1), "refused at the first read")
+                self.assertEqual((out, sleeps), ("", []), "refused at the first read")
 
     def test_tip_wait_judges_the_latest_attempt_and_stops_at_its_ceiling(self) -> None:
-        def waited(answers: list[proc.Completed]) -> tuple[int, str, str, list[float]]:
-            sleeps: list[float] = []
-            clock = FuncClock(time=lambda: 1_800_000_000 + sum(sleeps), sleep=sleeps.append)
-            with (mock.patch.object(rerun, "clock_from_env", return_value=clock),
-                  mock.patch.dict(os.environ, {"SHIP_PR_CHECKS_INTERVAL": "10"})):
-                return *rerun_with(BranchRun(answers), "tip", "o/r", "main", "wait", "101", "45",
-                                   budget=Budget("", clock)), sleeps
-
-        rc, out, err, sleeps = waited([branch_run("in_progress"), branch_run("queued", attempt="2"),
+        rc, out, err, sleeps = waited_45_s([branch_run("in_progress"), branch_run("queued", attempt="2"),
                                        branch_run("completed", "pending", attempt="2"),
                                        branch_run("completed", "success", attempt="2")])
         self.assertEqual((rc, sleeps), (0, [10, 10, 10]), out + err)
@@ -595,10 +596,10 @@ class Rerun(unittest.TestCase):
                                                 "rerun wait: run 101 queued, attempt 2",
                                                 "rerun wait: run 101 completed/pending, attempt 2"])
         self.assertIn("attempt 2, concluded success", out)
-        rc, out, err, sleeps = waited([branch_run("queued", attempt="2"), branch_run("completed", "success"),
+        rc, out, err, sleeps = waited_45_s([branch_run("queued", attempt="2"), branch_run("completed", "success"),
                                        branch_run("completed", "failure", attempt="2")])
         self.assertEqual((rc, sleeps), (1, [10, 10]), "a late answer about attempt 1 is no verdict: " + out + err)
-        rc, out, err, sleeps = waited([branch_run("in_progress")])
+        rc, out, err, sleeps = waited_45_s([branch_run("in_progress")])
         self.assertEqual((rc, sleeps), (4, [10, 20, 15]), out + err)
         self.assertIn("run 101 of o/r main still unfinished (in_progress, attempt 1) after 45 s", err)
 
