@@ -266,7 +266,10 @@
 #                                          # So does an assigned correctness run (1) whose commit
 #                                          # this merge would conflict with, until its record
 #                                          # concludes; --over-run posts its reason and goes over
-#                                          # it (#1964; prreview/assignedrun.py).
+#                                          # it (#1964; prreview/assignedrun.py). Before a
+#                                          # merge build a concluded measurement's hold
+#                                          # refuses at once; one that can still end is
+#                                          # named (HELD), and the build goes on (#2293).
 #                                          # --evidence-base names the base commit the PR's
 #                                          # evidence was measured against: once the base has
 #                                          # commits past it, up to the merge call, this

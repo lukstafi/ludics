@@ -18,7 +18,8 @@ review round:
   --wait that did not end green, the close-out refusals, the merge-build config, where there is one
   the open review threads, the review checkpoint's hold and the evidence the PR owes, a first time
   (#2246, #2271, ``holds_preflight``), the merge lease where
-  the repository's merges take turns (#1921), with that config --evidence-base's base again, the base drift, the build of
+  the repository's merges take turns (#1921), with that config --evidence-base's base again, the base drift, where that
+  drift asks for a build the measurement inputs and the assigned runs a first time (#2293, ``fleet_holds_preflight``), the build of
   the would-be merge commit where the repository asks for one (mergebuild.py, #611), then the
   merge lease where the config itself names it; then before
   EVERY attempt and gateway resend: the body again, the commit series, the open review threads,
@@ -193,7 +194,7 @@ from ludics.prreview.gate import Gate, GateConfig, RunKey, load_gate_config
 from ludics.prreview.mergebuild import (
     CONFIG_FILE, BuildConfig, BuildVerdict, Ceiling, SlotOverride, clone_of, clone_preflight, merge_build,
     owed_evidence, post_merge, read_config, read_turns, refresh_build,
-    retained_build_logs, slot_override,
+    retained_build_logs, select_steps, slot_override,
 )
 from ludics.prreview.mergelease import MergeLease
 from ludics.prreview import assignedrun, evidence, measurement
@@ -1584,9 +1585,33 @@ class Merge:
         except cli.Exit as refusal:
             if refusal.rc != 3:
                 raise
-            why = refusal.message.removeprefix(f"NOT merging {self.repo}#{self.num}: ")
+            pr = f"NOT merging {self.repo}#{self.num}"
+            why = refusal.message.removeprefix(f"{pr}: ").removeprefix(f"{pr} at {self.gate.check_sha[:8]}: ")
             warn(f"EARLY READ of {self.repo}#{self.num}'s holds failed, so nothing is decided on it; it is made again"
                  f" before the merge call. It said: {why}")
+
+    def fleet_holds_preflight(self, drift: Drift) -> None:
+        """The holds of the fleet's registry, before the build ``drift`` asks for (#2293). Where it selects
+        neither the command nor the guard they are read once, before the call. ``merge_build`` can still leave a
+        selected build out (comments only, a candidate that passed, the merge ref's jobs): it finds that out
+        later, so such a merge has made these reads twice. A concluded measurement's hold refuses here: it ends only
+        with its owner's PR or hand-back. A live record can end during the build, so its hold is only named.
+        Read once the merge's turn is held, not in ``holds_preflight``: the merge waited for may be the owner's,
+        and while this one has the turn no other that takes turns can land and release the hold."""
+        if self.build_config is None:
+            return
+        steps, _ = select_steps(drift, self.build_config)
+        if not (steps.command or steps.guard):
+            return
+        records = measurement.read_records(os.environ)
+        self.refuse_early(lambda: self.measurement_gate(records, early=True))
+        self.refuse_early(lambda: self.run_gate(records, early=True))
+
+    def name_hold(self, held: str, over: str) -> None:
+        """Say a hold the build goes on under; ``over`` is the option that goes over it, if it was given."""
+        then = (f"{over} goes over it: the last read before the merge call posts the reason" if over else
+                "It may end during the build, which goes on; the last read before the merge call decides")
+        warn(f"HELD: {self.repo}#{self.num} at {self.gate.check_sha[:8]}, before its merge build: {held}. {then}.")
 
     def evidence_owed(self) -> dict[str, str]:
         """What THE EVIDENCE LIST (mergebuild.py) owes the gated head, read at every attempt: the head is
@@ -1653,12 +1678,14 @@ class Merge:
             case _:
                 assert_never(result)
 
-    def measurement_gate(self, records: list[dict[str, Any]] | measurement.NotRead) -> None:
+    def measurement_gate(self, records: list[dict[str, Any]] | measurement.NotRead, *, early: bool = False) -> None:
         """The MEASUREMENT INPUTS (measurement.py, #1695), read afresh before every attempt and resend,
         after the review checkpoint: a PR changing a protected measurement's declared inputs is
         refused, exit 1, unless --over-measurement, whose reason is posted once per set of holds it
         goes over; files that could not be established beside such a measurement are 3; a registry
-        that could not be read is said, once per reason, and merges (fail open)."""
+        that could not be read is said, once per reason, and merges (fail open). ``early`` is
+        ``fleet_holds_preflight``'s look: it posts nothing, names a hold that is live or overridden, and
+        an unread registry is ``refuse_early``'s to say."""
         repo, pr, head, why = self.repo, self.num, self.gate.check_sha, self.opts.over_measurement
         outcome = measurement.gate(self.session, repo, pr, head, records)
         if not isinstance(outcome, measurement.NotRead):
@@ -1668,6 +1695,8 @@ class Merge:
                     warn(f"MEASUREMENT INPUTS UNREAD: {reason}")
         match outcome:
             case measurement.NotRead(why=unread):
+                if early and unread:
+                    fail(3, unread)
                 if unread and unread not in self.measurement_unread:
                     self.measurement_unread.add(unread)
                     warn(f"MEASUREMENT INPUTS UNREAD: {unread}; {repo}#{pr} is not checked against a measurement's inputs"
@@ -1681,7 +1710,7 @@ class Merge:
                     if rid not in self.measurement_owned:
                         self.measurement_owned.add(rid)
                         warn(f"{repo}#{pr} is the own PR of measurement {rid}: its declared inputs do not hold it")
-                if why and not self.over_measurement_noted:
+                if why and not early and not self.over_measurement_noted:
                     warn(f"--over-measurement: no measurement's inputs hold {repo}#{pr} at {head[:8]}; nothing is posted")
                     self.over_measurement_noted = True
                 return
@@ -1690,6 +1719,9 @@ class Merge:
             case _:
                 assert_never(outcome)
         said = "; ".join(measurement.said(h) for h in holds)
+        if early and (why or not any(h.record.get("state") == "concluded" for h in holds)):
+            self.name_hold(f"this PR changes protected measurement inputs — {said}", "--over-measurement" if why else "")
+            return
         if not why:
             ids = " ".join(f"--after-execution {shlex.quote(measurement.describe_id(h.record))}" for h in holds
                            if h.record.get("state") != "concluded")
@@ -1716,17 +1748,18 @@ class Merge:
         self.post_override("--over-measurement", "OVER-MEASUREMENT", body)
         self.over_measurement_posted = key
 
-    def run_gate(self, records: list[dict[str, Any]] | measurement.NotRead) -> None:
+    def run_gate(self, records: list[dict[str, Any]] | measurement.NotRead, *, early: bool = False) -> None:
         """The ASSIGNED RUNS (assignedrun.py, #1964), from the registry read measurement_gate had, after
         it: a merge that would conflict with an assigned run's commit is refused, exit 1, unless
         --over-run, whose reason is posted once per set of runs and commits it goes over. An unread
-        registry is measurement_gate's to say."""
+        registry is measurement_gate's to say. ``early`` as there: every hold here is a live run's, so it
+        is only named."""
         if isinstance(records, measurement.NotRead):
             return
         repo, pr, head, why = self.repo, self.num, self.gate.check_sha, self.opts.over_run
         found = assignedrun.gate(self.session, repo, pr, head, records, self.opts.checkout or os.getcwd(), os.environ)
         notes = list(found.notes)
-        if why and not found.holds:
+        if why and not early and not found.holds:
             notes.append(f"--over-run: no assigned run holds {repo}#{pr} at {head[:8]}; nothing is posted")
         for note in notes:
             if note not in self.run_notes:
@@ -1735,6 +1768,9 @@ class Merge:
         if not found.holds:
             return
         said = "; ".join(assignedrun.said(h) for h in found.holds)
+        if early:
+            self.name_hold(f"this merge would conflict with an assigned run — {said}", "--over-run" if why else "")
+            return
         if not why:
             ids = " ".join(f"--after-execution {shlex.quote(measurement.describe_id(h.record))}" for h in found.holds)
             fail(
@@ -2184,6 +2220,7 @@ class Merge:
         if self.build_config is not None:  # only a build is worth a look before the last one
             self.evidence_base_gate(last=False)
         drift = self.drift()
+        self.fleet_holds_preflight(drift)
         # The would-be merge commit's build, where the repository asks for one (mergebuild.py,
         # ludics-lite#611): after the drift read it is decided on, before the merge call.
         # Under --override it may go over a failure the base alone shares (mergebuild.py's THE

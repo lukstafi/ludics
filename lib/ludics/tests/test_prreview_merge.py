@@ -387,7 +387,7 @@ class RetryGates(unittest.TestCase):
             mock.patch.object(merge, "judge", side_effect=settle_gate),
             mock.patch.object(merge, "drift", return_value=Drift(0, "main", judged_head, "b1" * 20)),
             mock.patch.object(merge_mod, "read_config", return_value=config),
-            mock.patch.object(merge, "holds_preflight"),
+            mock.patch.object(merge, "holds_preflight"), mock.patch.object(merge, "fleet_holds_preflight"),
             mock.patch.object(merge_mod, "read_turns", return_value=False),
             mock.patch.object(merge_mod, "merge_build", return_value=build),
             # The landing's own subject; the cancel after it (#873) is test_prreview_rerun.py's.
@@ -736,6 +736,7 @@ class Turns(unittest.TestCase):
             self.enterContext(mock.patch.object(merge, name))
         self.enterContext(mock.patch.object(merge, "pre_merge_reads", side_effect=reads))
         self.enterContext(mock.patch.object(merge, "drift", side_effect=drift))
+        self.enterContext(mock.patch.object(merge, "fleet_holds_preflight"))
         self.enterContext(mock.patch.object(merge.multi, "warn"))
         self.enterContext(mock.patch.object(merge.gate, "advisory_policy", return_value=0))
         return merge

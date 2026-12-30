@@ -6,7 +6,8 @@ forces its owner to rebase, so a run that then passes is evidence about a head n
 
 WHAT IS READ -- the boundary:
   - the registry listing measurement.py's ``read_records`` answered, read once per attempt and resend
-    for both gates. Candidates: ``correctness`` records of this repository (case insensitive),
+    for both gates, and once before a merge build, where a hold is said and does not refuse (#2293).
+    Candidates: ``correctness`` records of this repository (case insensitive),
     neither ``standing`` nor ``tip_run`` (a loop runs the base's own tip), in state ``launching``,
     ``running`` or ``uncertain``. A worker asks for such a record when a batch exceeds its standing
     reservation, so no command, purpose or suite name is read to tell a full run from another: a
