@@ -751,7 +751,7 @@ fleet-worker.sh execution leg --request <wave>-<issue>-<box>-iterate --rev <sha>
 
 A standing record carries no per-batch revision, so the `<sha>` in the command is what binds a
 batch to the code it judged; the leg prints it as `observed_sha`, and the worker reports it with
-the run. A GPU batch passes no `-j` (above), so the box's GPU tokens (rog-nv-linux: 2, tuf-amd-linux: 3) still
+the run. A GPU batch passes no `-j` (above), so the box's GPU tokens (`preflight` prints them) still
 bound it however many standing records the box holds. Whether the leg is detached under
 `bg-run.sh spawn` on the agent host is the caller's
 [form](#exclusivity-and-the-run-time-slots): a native Claude worker's every leg is.
