@@ -123,6 +123,13 @@ class Candidates(unittest.TestCase):
         self.assertFalse(m.owns(mine, pr(ref="claude/w1-2")), "a sibling, stacked or not")
         self.assertFalse(m.owns(record(inputs=["bench/"], owner=None), pr(ref="claude/w1-1")), "no owner, no own PR")
 
+    def test_a_measured_branch_is_the_tasks_own_beside_its_first(self) -> None:
+        """ludics#2379: with two stacked PRs of one task open, neither waits for the other's measurement."""
+        both = record(inputs=["bench/"], measured_branch="claude/w1-1-b")
+        for ref, own in (("claude/w1-1", True), ("claude/w1-1-b", True), ("claude/w1-1-c", False)):
+            self.assertEqual(m.owns(both, pr(ref=ref)), own, ref)
+        self.assertFalse(m.owns(both, pr(ref="claude/w1-1-b", head_repo="fork/r")), "a fork's same-named branch")
+
 
 class Gate(unittest.TestCase):
     def outcome(self, records: list[dict[str, Any]] | m.NotRead, session: Session) -> m.Outcome:
@@ -179,6 +186,21 @@ class Gate(unittest.TestCase):
             session = Session({PULL: [ok(pr())], OPEN: [ok([])]})
             self.assertEqual(self.outcome([done, {**live, "state": "concluded"}, other], session), m.Clear())
             self.assertNotIn(HISTORY, session.asked)
+
+    def test_a_pass_with_a_measured_branch_awaits_that_branchs_pr(self) -> None:
+        """ludics#2379: the first PR closed since, and what was measured has yet to land."""
+        done = record(state="concluded", inputs=["bench/"], verdict="pass", created_at="2026-12-20T12:00:00+00:00",
+                      measured_branch="claude/w1-1-b")
+        live = record("standing", kind="correctness", owner=None)
+        live["request"]["standing"] = True
+        history = HISTORY.replace("claude/w1-1", "claude/w1-1-b")
+        shipped = {**pr(ref="claude/w1-1-b"), "state": "closed", "number": 9, "closed_at": "2026-12-20T13:00:00Z"}
+        routes: dict[str, Sequence[GhResult]] = {PULL: [ok(pr())], OPEN: [ok([])], FILES: [files({"filename": "bench/x"})]}
+        out = self.outcome([done, live], Session({**routes, history: [ok([])]}))
+        assert isinstance(out, m.Held)
+        self.assertIn("awaiting the first PR on claude/w1-1-b", m.said(out.holds[0]))
+        self.assertEqual(self.outcome([done, live], Session({**routes, history: [ok([shipped])]})), m.Clear())
+        self.assertEqual(self.outcome([done], Session(routes)), m.Clear(), "the hand-back releases it as before")
 
     def test_released_pass_never_requires_a_gated_pr_read(self) -> None:
         done = record(state="concluded", inputs=["bench/"], verdict="pass")

@@ -3214,6 +3214,169 @@ class InputDrift(AssignHarness):
         self.assertIn("ASSIGN NOTE m: the wave's open PRs were not counted against its declared inputs (gh could not be"
                       f" started: {os.strerror(errno.EAGAIN)}); it is asked all the same", err)
 
+    def second_branch(self) -> dict[str, Any]:
+        """THE MEASURED BRANCH's worker: its first branch ``first``, its worktree on ``second``, which holds the
+        measured commit. Returned: its standing reservation's record on its agent host, this box."""
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": ROSTER, "FLEET_LOCAL_BOX": "mac"})
+        self.base = self.write("base.json", json.dumps({**BASE, "branch": "first"}))
+        self.prepared("first", "w/2")
+        self.github()
+        self.git("branch", "first", self.commit({"docs": "first"}, self.fork))
+        self.git("branch", "second", self.measured)
+        self.tree = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "wt")
+        self.git("worktree", "add", "-q", self.tree, "second")
+        return {"request_id": "s", "state": "launching", "checkout": self.tree, "request": {
+            **BASE, "execution_host": "mac", "kind": "correctness", "standing": True}}
+
+    def on_branch(self, branch: str) -> None:
+        self.git("-C", self.tree, "checkout", "-q", "--ignore-other-worktrees", *([branch] if branch else ["--detach"]))
+
+    def owner_of(self, *records: dict[str, Any], **fields: Any) -> tuple[str | None, str]:
+        """An assignment that succeeds, whatever the worktree says: the branch recorded beside the base's, and stderr."""
+        self.payloads.clear()
+        rc, out, err = self.ask({**self.request("run"), **fields}, records=records)
+        self.assertEqual((rc, "EXECUTION_ASSIGNED m" in out), (0, True), err)
+        [payload] = self.payloads
+        self.assertEqual(payload["owner_branch"], "first", "an older reader finds the owner it knows")
+        return payload.get("measured_branch"), err
+
+    def test_a_second_pr_of_the_same_task_is_its_measurements_own(self) -> None:
+        """ludics#2379, from the assignment to merge's gate: the first PR merged before the measurement."""
+        standing = self.second_branch()
+        # The measurement ran as a leg on another box, as in the reported case: its checkout is that leg's.
+        branch, err = self.owner_of(standing, checkout="/far/wt-rog")
+        self.assertEqual(branch, "second")
+        self.assertIn("ASSIGN NOTE m: a PR from second is its own too, beside the base's branch first", err)
+        measured = {"request_id": "m", "state": "concluded", "verdict": "pass", "created_at": "2026-12-29T22:09:49+00:00",
+                    **{key: self.payloads[0][key] for key in ("inputs", "owner_branch", "measured_branch")},
+                    "request": {**BASE, "execution_host": "rog", "kind": "measurement"}}
+        old = {key: value for key, value in measured.items() if key != "measured_branch"}
+        first = {**gh.pr(ref="first"), "state": "closed", "number": 5, "closed_at": "2026-12-29T19:51:45Z"}
+
+        def merge(record: dict[str, Any], ref: str) -> gh.m.Outcome:
+            pulls = [{**gh.pr(ref=name), "state": "open", "number": n} for n, name in ((7, "second"), (8, "w/2"))]
+            session = gh.Session({gh.OPEN: [gh.ok(pulls)], gh.PULL: [gh.ok(gh.pr(ref=ref))], gh.FILES: [gh.files({"filename": "run"})],
+                                  "repos/o/r/pulls?state=all&head=o:first&per_page=100": [gh.ok([first])]})
+            return gh.m.gate(session, "o/r", "7", gh.HEAD, [record, standing])  # type: ignore[arg-type]
+
+        self.assertEqual(merge(measured, "second"), gh.m.Clear(("m",)))
+        self.assertIsInstance(merge(measured, "w/2"), gh.m.Held, "another task's PR waits as before")
+        self.assertIsInstance(merge(old, "second"), gh.m.Held, "a record without the new fact is read as today")
+
+    def test_a_worktree_gives_no_other_tasks_branch(self) -> None:
+        """The owner is exempt from its own hold, so neither the request nor the worktree may name another task's."""
+        standing = self.second_branch()
+        theirs = {"request_id": "x", "state": "launching", "inputs": ["x"], "owner_branch": "elsewhere",
+                  "request": {**BASE, "worker": "other", "execution_host": "tuf", "kind": "measurement"}}
+        for branch in ("w/2", "elsewhere", "third", "trunk"):
+            self.git("branch", branch, self.measured)
+        for branch, records in (("w/2", [standing]), ("elsewhere", [standing, theirs]), ("trunk", [standing]),
+                                ("third", [standing, {**theirs, "measured_branch": "third"}])):
+            with self.subTest(branch):
+                self.on_branch(branch)
+                got, err = self.owner_of(*records)
+                self.assertIsNone(got)
+                self.assertIn(f"is on {branch}, which is another task's or the main branch", err)
+        self.on_branch("third")
+        abroad = {**theirs, "measured_branch": "third",
+                  "request": {**BASE, "worker": "other", "execution_host": "tuf", "kind": "measurement", "repository": "o/else"}}
+        self.assertEqual(self.owner_of(standing, abroad)[0], "third", "another repository's branch of the same name is no claim")
+        shared = {**standing, "request_id": "t", "request": {**standing["request"], "worker": "other"}}
+        self.assertIn("is another worker's standing one too", self.no_branch(standing, shared))
+        self.assertEqual(self.owner_of(standing, {**shared, "state": "concluded"})[0], "third")
+        # Another task's worktree, named as the request's checkout, is not the one that is read.
+        theirs_tree = os.path.join(self.dir, "theirs")
+        self.git("worktree", "add", "-q", "-f", theirs_tree, "third")
+        self.addCleanup(shutil.rmtree, theirs_tree)
+        self.on_branch("second")
+        self.assertEqual(self.owner_of(standing, checkout=theirs_tree)[0], "second")
+        self.write("prep/t1.json", "{")
+        got, err = self.owner_of(standing)
+        self.assertEqual((got, "whether that is another task's is not known" in err), (None, True), err)
+
+    def test_a_worktree_that_gives_no_branch_leaves_the_bases_and_says_so(self) -> None:
+        standing = self.second_branch()
+        self.on_branch("first")
+        got, err = self.owner_of(standing)
+        self.assertEqual((got, " is its own" in err), (None, False), "on the base's branch there is nothing to say")
+        self.git("-C", self.tree, "merge", "-q", "--no-edit", "second")
+        self.on_branch("second")
+        self.assertIn("the base's branch holds the measured commit", self.no_branch(standing))
+        lost = os.path.join(self.repo, ".git", "refs", "heads", "first")
+        with open(lost, "w", encoding="utf-8") as f:
+            f.write("c" * 40 + "\n")  # a branch whose commit is missing: git's 128, which is no "it does not"
+        self.assertIn("whether the base's branch holds the measured commit could not be read", self.no_branch(standing))
+        self.git("update-ref", "refs/heads/first", self.measured)
+        with open(lost, "w", encoding="utf-8") as f:
+            f.write("no object name\n")  # it did hold the commit, and now its lookup itself fails
+        self.assertIn("whether the base's branch holds the measured commit could not be read", self.no_branch(standing))
+        os.unlink(lost)
+        self.assertEqual(self.owner_of(standing)[0], "second", "a first branch deleted once it merged holds nothing")
+        self.git("branch", "first", self.fork)
+        self.git("branch", "aside", self.fork)
+        self.git("replace", "--graft", self.fork, self.measured)
+        self.on_branch("aside")
+        self.assertIn("does not hold the measured commit", self.no_branch(standing), "a replacement is no history")
+        self.git("replace", "-d", self.fork)
+        self.on_branch("aside")
+        self.assertIn("its branch aside does not hold the measured commit", self.no_branch(standing))
+        self.on_branch("")
+        self.assertIn("it is on no branch", self.no_branch(standing))
+        self.assertIn("no worktree is recorded for its worker on mac", self.no_branch())
+        self.assertIn("no worktree is recorded", self.no_branch({**standing, "state": "concluded"}))
+        self.assertIn("2 worktrees are recorded", self.no_branch(standing, {**standing, "request_id": "s2", "checkout": "/other"}))
+        self.assertIn("No such file or directory", self.no_branch({**standing, "checkout": self.tree + "-gone"}))
+        os.mkdir(os.path.join(self.tree, "inside"))
+        self.assertIn("it is no worktree of its own", self.no_branch({**standing, "checkout": os.path.join(self.tree, "inside")}))
+
+    def test_a_retry_says_what_its_record_names_not_where_the_worktree_is_now(self) -> None:
+        """The registry keeps the branch a record was taken with, as ``execution reconcile`` leaves one ``reserved``."""
+        standing = self.second_branch()
+        self.git("branch", "third", self.measured)
+        taken = {"request_id": "m", "state": "reserved", "window": True, "inputs": ["run"], "owner_branch": "first",
+                 "request": {**BASE, "execution_host": "rog", "kind": "measurement"}}
+        for now in ("third", ""):
+            with self.subTest(now=now or "detached"):
+                self.on_branch(now)
+                got, err = self.owner_of(standing, {**taken, "measured_branch": "second"})
+                self.assertEqual(got, "second")
+                self.assertIn("ASSIGN NOTE m: a PR from second is its own too", err)
+                self.assertNotIn("third", err)
+                self.assertIn("its record was taken before this call, with no other", self.no_branch(standing, taken))
+
+    def test_only_a_branch_that_a_record_names_is_a_claim(self) -> None:
+        """A record from before the field claims nothing by it, on a branch named ``None`` too."""
+        standing = self.second_branch()
+        self.git("branch", "None", self.measured)
+        self.on_branch("None")
+        theirs = {"request_id": "x", "state": "launching", "inputs": ["x"], "owner_branch": "elsewhere",
+                  "request": {**BASE, "worker": "other", "execution_host": "tuf", "kind": "measurement"}}
+        self.assertEqual(self.owner_of(standing, theirs)[0], "None")
+        self.assertIn("is on None, which is another task's", self.no_branch(standing, {**theirs, "measured_branch": "None"}))
+
+    def no_branch(self, *records: dict[str, Any]) -> str:
+        got, err = self.owner_of(*records)
+        self.assertIsNone(got, err)
+        [line] = [line for line in err.splitlines() if line.startswith("ASSIGN NOTE m: only a PR from the base's branch first is its own: ")]
+        return line
+
+    def test_a_worktree_on_a_box_that_does_not_answer_is_said_and_the_assignment_goes_on(self) -> None:
+        standing = self.second_branch()
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": ROSTER, "FLEET_CROSS_TIMEOUT": "7"})
+        ran, asked = assign.proc.run_tool, list[Any]()
+
+        def run_tool(name: str, args: Sequence[str], **more: Any) -> Any:
+            if "bash -s" not in args[-1]:
+                return ran(name, args, **more)
+            asked.append((args[-2], more["timeout"]))
+            return assign.proc.Completed(255, "", "ssh: connect to host mac port 22: Connection timed out\n")
+
+        with mock.patch.object(assign.proc, "run_tool", side_effect=run_tool):
+            self.assertIn("Connection timed out", self.no_branch(standing))
+        self.assertEqual(asked, [("mac", 7)])
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "rog"})
+        self.assertIn("was not read", self.no_branch(standing))
+
     def test_settings_only_covers_the_combined_declaration_and_is_fixed(self) -> None:
         self.base = self.write("base.json", json.dumps({**BASE, "branch": "topic", "inputs": ["src/"]}))
         asked = {**self.request("run"), "settings_only": True}

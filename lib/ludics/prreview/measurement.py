@@ -17,7 +17,7 @@ WHAT IS READ -- the boundary, a fail-closed allowlist:
     hands the one listing to assignedrun.py's gate too (ludics#1964).
   - candidates are measurements of this repository (case insensitive) with nonempty top-level
     ``inputs``. Every unconcluded one counts, even overdue. After conclusion only a ``pass`` with
-    ``owner_branch`` can count, while a same-repository PR on that exact branch is open, and never one
+    ``owner_branch`` can count, while a same-repository PR on the exact branch it awaits is open, and never one
     marked ``settings_only`` (ludics#1923: a changed input leaves the setting it chose usable).
   - owner reads: all pages of open pulls once, then all states by head for each absent branch
     with a live worker (an unconcluded standing reservation of this repository, wave and worker).
@@ -25,6 +25,8 @@ WHAT IS READ -- the boundary, a fail-closed allowlist:
     the measurement's creation (GitHub and anchor UTC, whole seconds) releases unless another
     PR is open. Earlier closures belong to a previous use of the branch. Without such a PR the
     hold lasts until the last standing reservation concludes. No board or process is read.
+    The branch a result awaits is its ``measured_branch`` where the record has one, else its
+    ``owner_branch``: a task's second PR may ship what was measured after its first one has closed.
   - only with a candidate still protected after the owner reads: the PR (``pulls/<n>``) before and after its files
     (``pulls/<n>/files``, every page). The head SHA, which must be the gated head, the base ref,
     SHA and repository must be the same in both reads, and the files' row count must be the PR's
@@ -33,7 +35,9 @@ WHAT IS READ -- the boundary, a fail-closed allowlist:
     (``compare/<head>...<base SHA>``, bound to the base SHA both PR reads agree on): its renames, to
     count where the merge carries the PR's edits; a list at GitHub's 300-file compare cap may be cut,
     which is UNKNOWN. A PR's OWN candidate is dropped: its ``owner_branch`` (the branch the
-    measuring task's PR ships, the coordinator's word, from ``wave prep``'s assign base) is the PR's
+    measuring task's PR ships, the coordinator's word, from ``wave prep``'s assign base) or its
+    ``measured_branch`` (ludics#2379: the task's other branch, which held the measured commit when
+    ``execution assign`` read it off the worker's own checkout, assign.py's THE MEASURED BRANCH) is the PR's
     head ref, and the PR's head and base repositories are the request's. No other identity counts:
     not a commit the PR contains (a PR stacked on the measuring branch contains it), not an issue.
   - a path matches a pattern when ``fnmatch.fnmatchcase`` matches the WHOLE repository-relative
@@ -233,10 +237,18 @@ def hits(rows: list[tuple[str, ...]], inputs: list[Any]) -> tuple[tuple[str, str
     return tuple(found)
 
 
+def awaited(record: dict[str, Any]) -> Any:
+    """The branch whose PR ships what was measured, which a passing result awaits (WHAT IS READ)."""
+    return record.get("measured_branch") or record.get("owner_branch")
+
+
 def owns(record: dict[str, Any], pr: dict[str, Any]) -> bool:
-    """Is the PR the measuring task's own (WHAT IS READ): its head ref the record's ``owner_branch``,
-    its head and base repositories the request's."""
-    branch = record.get("owner_branch")
+    """Is the PR the measuring task's own (WHAT IS READ), from either of its branches."""
+    return any(ships(record, pr, record.get(key)) for key in ("owner_branch", "measured_branch"))
+
+
+def ships(record: dict[str, Any], pr: dict[str, Any], branch: Any) -> bool:
+    """Is the PR's head ref ``branch``, and its head and base repositories the request's."""
     request = cast(dict[str, Any], record.get("request") or {})
     repo = request.get("repository")
     if not (isinstance(branch, str) and branch and isinstance(repo, str)):
@@ -298,9 +310,9 @@ def _awaiting(session: GhSession, repo: str, records: list[dict[str, Any]], pass
     warnings: list[str] = []
     history: dict[str, list[dict[str, Any]] | str] = {}
     for record in passed:
-        branch = record["owner_branch"]
+        branch = awaited(record)
         rid = describe_id(record)
-        if owner := next((p for p in opened if owns(record, p)), None):
+        if owner := next((p for p in opened if ships(record, p, branch)), None):
             pending[rid] = owner["number"]
             continue
         request = record["request"]
@@ -312,7 +324,7 @@ def _awaiting(session: GhSession, repo: str, records: list[dict[str, Any]], pass
         if isinstance(rows, str):
             warnings.append(f"skipping concluded measurement {describe_id(record)}: {shlex.quote(branch)} PRs unread ({rows})")
             continue
-        matching = [p for p in rows if owns(record, p)]
+        matching = [p for p in rows if ships(record, p, branch)]
         if owner := next((p for p in matching if p["state"] == "open"), None):
             pending[rid] = owner["number"]  # opened between the two reads
             continue
@@ -514,7 +526,7 @@ def describe(record: dict[str, Any], owner_pr: int | None = None) -> str:
     end = ("no deadline recorded" if not isinstance(due, str) else
            f"due to conclude by {due}" + (" (overdue)" if isinstance(left, (int, float)) and not isinstance(left, bool) and left <= 0 else ""))
     if record.get("state") == "concluded":
-        branch = shlex.quote(record["owner_branch"])
+        branch = shlex.quote(awaited(record))
         end = (f"owner PR #{owner_pr} on {branch} is open" if owner_pr else
                f"awaiting the first PR on {branch} while the worker holds standing reservations")
     return (f"{what} {text(record.get('request_id'))} (wave {text(request.get('wave'))}, worker"
