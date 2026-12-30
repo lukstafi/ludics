@@ -270,7 +270,9 @@ class DryRun(Repo):
         log = os.path.join(run, "log")
         lead = f"merge-build --recheck-only: head {head}, base {tip} (origin/main), exit "
         pair = ("--base", "origin/main", "--head", head)
-        for what, lines, rc in (("passed", "recheck true", 0), ("failed", "recheck echo no; exit 1", 1),
+        for what, lines, rc in (("passed", "recheck true", 0),
+                                ("the line states its batch, so the command has no run to add it to", 'recheck [ -z "${BG_RUN_DIR+x}" ]', 0),
+                                ("failed", "recheck echo no; exit 1", 1),
                                 ("nothing to run", "", 0), ("unread config", "nonsense", 2)):
             with self.subTest(what=what):
                 args = ("--recheck-only", *pair, "--config", self.config(f"command true\ninput *.sh\n{lines}\n"))

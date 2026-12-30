@@ -2749,14 +2749,11 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
             return refused(f"the control patch could not be copied to {box} (exit {sent.rc}); nothing ran")
     fname = ""
     shipping: dict[str, object] = {"control": control} if control else {}  # THE RUN'S FACTS
-    keeping: list[bytes | None] = []
     if shipped:
         shipping["file"] = shipped
 
         def sending(data: bytes) -> None:
-            said, kept = runfacts.script_facts(data)
-            shipping.update(said)
-            keeping.append(kept)
+            shipping.update(runfacts.script_shipped(cfg.env, data))
 
         # The copy keeps the file's own name after the stem, so the runner's messages still say it.
         fname = f"{stem}.{re.sub(r'[^A-Za-z0-9._-]', '_', os.path.basename(shipped))}"
@@ -2800,7 +2797,7 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
 
     def ran(code: int, commit: str, tree: str) -> None:
         runfacts.batch_ended(cfg.env, words, "leg", {"command": runner, "box": host, "exit": code, "commit": commit,
-                                                     "tree": tree, **shipping}, keeping[-1] if keeping else None)
+                                                     "tree": tree, **shipping})
 
     ack_wait = ack_wait_s(cfg)  # THE ACKNOWLEDGEMENT's bound, and the release's
 

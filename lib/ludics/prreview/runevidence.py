@@ -20,7 +20,7 @@ THE DIRECTORIES IT READS -- the boundary, a closed list. A bg-run.sh run directo
 - of any other run inside which slot batches ran (a script that takes a slot), as its file ``inner`` states them
   (runfacts.py, AN INNER BATCH): one line for each, every fact and the exit status its slot's own, with ``rc`` beside
   it where they differ. Each says that it is a batch inside the run (``INNER_ALONE``), for nothing shows that it was
-  the whole. A merged-tree check's or a CI wait's line stands without them;
+  the whole. They follow the line of a merged-tree check or a CI wait that ends the log;
 - of any other run (one from an older launcher or wrapper, say): its exit status is
   printed, and its command, commit, tree at start and box are missing, for the worker to supply.
 
@@ -270,15 +270,15 @@ def inner_line(batch: Mapping[str, Any], which: str, status: str, where: str) ->
     return joined([*facts, where])
 
 
-def inner_lines(directory: str, status: str, where: str) -> tuple[str, bool] | None:
+def inner_lines(directory: str, status: str, where: str) -> list[tuple[str, bool]]:
     batches, unread = runfacts.inner_batches(directory)
     if not batches:
-        return None
+        return []
     lines = [inner_line(batch, f"{n} of the {len(batches)} it recorded", status, where) for n, batch in enumerate(batches, 1)]
     if unread:
         lines.append(joined([missing("another slot batch's facts", f"{unread} line(s) of the run directory's `{runfacts.INNER}`"
                                      " cannot be read"), where]))
-    return "\n".join(line for line, _ in lines), all(whole for _, whole in lines)
+    return lines
 
 
 def batch_facts(batch: Mapping[str, Any], status: str, directory: str) -> list[str]:
@@ -356,16 +356,18 @@ def evidence(directory: str) -> tuple[str, bool]:
     batch = runfacts.whole_run(directory)
     closing, wait = _CLOSING.fullmatch(ending[-1]), ci_wait(ending, directory)
     facts = merged_facts(closing, status, directory) if closing else ci_facts(*wait, status) if wait else []
+    inner: list[tuple[str, bool]] = []
     if batch is not None:
         facts += [*batch_facts(batch, status, directory), where]
-    elif wait:
-        facts.append(where)
-    elif not closing:
-        if (inner := inner_lines(directory, status, where)) is not None:
-            return inner
+    else:
+        inner = inner_lines(directory, status, where)
+        if wait:
+            facts.append(where)
+    if not facts and not inner:
         facts = [missing(FACTS, "no files of the run directory show that one slot batch or one leg was the whole run,"
                                 " and the log cannot show which of its lines are the wrapper's"), status, where]
-    return joined(facts)
+    lines = [joined(facts), *inner] if facts else inner
+    return "\n".join(line for line, _ in lines), all(whole for _, whole in lines)
 
 
 def joined(facts: list[str]) -> tuple[str, bool]:

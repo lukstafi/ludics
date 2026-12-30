@@ -8209,7 +8209,7 @@ print(*(f.get(k) for k in ("kind", "command", "exit", "commit", "tree", "box", "
 [ "$facts" = "leg|['tools/check.sh', 'a b', '{file}']|0|$lb|clean|testbox|$TMP/break.patch|$TMP/leg facts.txt|'one\ntwo\n'" ] && [ "$(cat "$lfacts/rc")" = 0 ] &&
   ok "a leg that is the run's own command leaves its facts there" || ko "the leg's facts: $facts; $(ls -A "$lfacts"); $(cat "$lfacts/log")"
 # ludics#2373: a longer --file is named by its size and SHA-256, and a copy of it kept.
-{ echo 'exec tools/check.sh'; printf '# alias %04d\n' {1..400}; } > "$TMP/long leg.sh"
+{ echo 'exec tools/check.sh'; printf '# a longer alias %060d\n' {1..16000}; } > "$TMP/long leg.sh"
 llong=$(bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" new "$TMP/leg runs") || ko "could not allocate a bg-run directory (setup)"
 "${FWL_ENV[@]}" bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" start "$llong" -- "$FW" execution leg --request leg-2291 \
   --rev claude/topic --checkout "$lco" --worktree "$lwt" --file "$TMP/long leg.sh" -- bash '{file}' >/dev/null 2>&1

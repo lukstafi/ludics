@@ -15,8 +15,8 @@ THE FILES of a run that is one slot or one leg, each complete before it is visib
   not; of a leg, as its box reported them, ``exit`` (the runner's), ``commit`` and ``tree`` (``clean`` or
   ``UNREAD``), with ``control`` and ``file`` where it had them, and ``script``, the file's text up to
   ``SCRIPT_MAX`` bytes; of any other file ``file_bytes`` and ``file_sha256`` instead;
-- ``script`` (``SCRIPT``), by such a leg: that other file's bytes, up to ``KEPT_MAX``. ``kept_script`` takes it for
-  the file that ran by its SHA-256 alone.
+- ``script`` (``SCRIPT``), by such a leg as it ships that other file: its bytes. ``kept_script`` takes it for the
+  file that ran by its SHA-256 alone.
 
 WHY BOTH. ``batch`` alone does not show that it was the whole run: a shell may end by becoming its last command,
 which then has the pid ``cpid`` names, whatever the shell ran before. ``argv`` shows it: bg-run.sh execs those
@@ -33,11 +33,13 @@ and, on the second, ``exit``, its command's status. A line is only ever added, s
 one with no second line has no known end. It is a file and a mark of its own, never ``batch``: nothing here says
 what else the run did, so ``inner_batches`` is never the whole run, also where a script ended by becoming that slot.
 
-Whose directory (``run_around``). ``BG_RUN_DIR`` is inherited, so it may name a run that is over. A slot writes
-there only when ``bg-run.sh wait`` says, before the slot is queued for, that the run is live, which judges its pids
-with their start times. bg-run.sh exports the variable to its command alone, so a slot that has it while that run
-is live was started from inside it; one copied by hand from a live run is not told from that. A run with an
-``argv`` is a slot or a leg, which leaves its own facts, so nothing inside it writes a line.
+Whose directory (``run_around``). ``BG_RUN_DIR`` is inherited, so it may name a run that is over, one that has its
+path since, or a live one that only started the server this slot's session is in. So a slot writes there only when,
+before it is queued for, it descends from that run's own command (``cpid``, by parent pids) and ``bg-run.sh wait``
+says that the run is live, which judges its pids with their start times. A process that outlived its parent
+descends from no run, so a batch it starts is not told. A run with an ``argv`` is a slot or a leg, which leaves its
+own facts, so nothing inside it writes a line; nor does the slot of a ``merge-build --recheck-only``, which takes
+the variable away from it, since its closing line states that batch (prreview/mergebuild.py).
 
 NOTHING DEPENDS ON THEM. A file that cannot be written is left out without a word.
 
@@ -61,24 +63,48 @@ import subprocess
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
+from ludics.fleetworker.cotenants import process_table
+
 ARGV, BATCH, INNER, SCRIPT = "argv", "batch", "inner", "script"
 SCRIPT_MAX = 4096
-KEPT_MAX = 1 << 20  # a run directory's volume holds the run's log and status too
-ASK = 5  # seconds bg-run.sh may take to say whether a run is live
+ASK = 5  # seconds ps, and bg-run.sh, may take to say whether a slot is inside a live run
 _LIVE = 3  # `bg-run.sh wait`'s status for RUNNING
+
+
+def command_pid(run_dir: str) -> str:
+    """The pid of ``run_dir``'s own command, or empty."""
+    try:
+        with open(os.path.join(run_dir, "cpid"), encoding="utf-8", errors="replace") as f:
+            return f.readline().rstrip("\n")
+    except OSError:
+        return ""
 
 
 def own_run_dir(env: Mapping[str, str]) -> str:
     """The bg-run.sh directory this process is the command of (its ``cpid``), or empty."""
     run_dir = env.get("BG_RUN_DIR", "")
-    if not run_dir or not os.path.isabs(run_dir):
-        return ""
+    return run_dir if os.path.isabs(run_dir) and command_pid(run_dir) == str(os.getpid()) else ""
+
+
+def asked(argv: Sequence[str]) -> tuple[int, str]:
+    """A command's status and stdout, within ``ASK`` seconds; 127 and nothing where there is no answer."""
     try:
-        with open(os.path.join(run_dir, "cpid"), encoding="utf-8", errors="replace") as f:
-            cpid = f.readline().rstrip("\n")
-    except OSError:
-        return ""
-    return run_dir if cpid == str(os.getpid()) else ""
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=ASK,
+                              encoding="utf-8", errors="replace", check=False)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 127, ""
+    return done.returncode, done.stdout
+
+
+def descends_from(pid: str) -> bool:
+    """Whether this process is ``pid`` or a descendant of it."""
+    table, at, seen = process_table(asked), os.getpid(), set[int]()
+    while str(at) != pid:
+        if at in seen or at not in table:
+            return False
+        seen.add(at)
+        at = table[at][0]
+    return True
 
 
 def run_around(env: Mapping[str, str], bg_run: str) -> str:
@@ -87,12 +113,8 @@ def run_around(env: Mapping[str, str], bg_run: str) -> str:
     run_dir = env.get("BG_RUN_DIR", "")
     if not os.path.isabs(run_dir) or os.path.lexists(os.path.join(run_dir, ARGV)):
         return ""
-    try:
-        said = subprocess.run([bg_run, "wait", run_dir, "--within", "0"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=ASK, check=False)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return ""
-    return run_dir if said.returncode == _LIVE else ""
+    inside = descends_from(command_pid(run_dir)) and asked([bg_run, "wait", run_dir, "--within", "0"])[0] == _LIVE
+    return run_dir if inside else ""
 
 
 def place_run_file(run_dir: str, name: str, text: str | bytes) -> bool:
@@ -114,35 +136,32 @@ def place_run_file(run_dir: str, name: str, text: str | bytes) -> bool:
             pass
 
 
-def batch_ended(env: Mapping[str, str], words: Sequence[str], kind: str, facts: Mapping[str, object],
-                script: bytes | None = None) -> None:
-    """``script`` is what ``SCRIPT`` keeps."""
+def batch_ended(env: Mapping[str, str], words: Sequence[str], kind: str, facts: Mapping[str, object]) -> None:
     run_dir = own_run_dir(env)
     if run_dir:
-        if script is not None:
-            with contextlib.suppress(OSError):
-                place_run_file(run_dir, SCRIPT, script)
         with contextlib.suppress(OSError):
             place_run_file(run_dir, BATCH, json.dumps({"words": list(words), "kind": kind, **facts}) + "\n")
 
 
-def script_facts(data: bytes) -> tuple[dict[str, object], bytes | None]:
-    """What ``batch`` says of a leg's ``--file``, and the bytes ``SCRIPT`` keeps of it."""
+def script_shipped(env: Mapping[str, str], data: bytes) -> dict[str, object]:
+    """What ``batch`` says of a leg's ``--file``, a copy kept as ``SCRIPT`` where that is not its text."""
     if len(data) <= SCRIPT_MAX:
         with contextlib.suppress(ValueError):
-            return {"script": data.decode("utf-8")}, None
-    return {"file_bytes": len(data), "file_sha256": hashlib.sha256(data).hexdigest()}, data if len(data) <= KEPT_MAX else None
+            return {"script": data.decode("utf-8")}
+    if run_dir := own_run_dir(env):
+        with contextlib.suppress(OSError):
+            place_run_file(run_dir, SCRIPT, data)
+    return {"file_bytes": len(data), "file_sha256": hashlib.sha256(data).hexdigest()}
 
 
 def kept_script(directory: str, sha256: str) -> bool:
-    """Whether ``SCRIPT`` is the file with that SHA-256, whole."""
+    """Whether ``SCRIPT`` is the file with that SHA-256."""
     path = os.path.join(directory, SCRIPT)
     try:
         if not os.path.isfile(path):
             return False
         with open(path, "rb") as f:
-            data = f.read(KEPT_MAX + 1)
-        return len(data) <= KEPT_MAX and hashlib.sha256(data).hexdigest() == sha256
+            return hashlib.file_digest(f, "sha256").hexdigest() == sha256
     except OSError:
         return False
 
