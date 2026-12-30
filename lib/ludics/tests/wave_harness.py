@@ -285,9 +285,9 @@ class DriveCase(WaveDirCase):
               mock.patch.object(wavedrive, "now", side_effect=lambda: self.clock)):
             yield
 
-    def listing(self, _cfg: Any, _waiter: Any, _options: Any, *, timeout: float | None = None) -> Done:
-        """The round's registry read: nothing outstanding unless a case says otherwise."""
-        return Done(0, '{"records":[],"pending":[]}')
+    def listing(self, _cfg: Any, _waiter: Any, options: Any, *, timeout: float | None = None) -> Done:
+        """The registry's read, the round's snapshot or its plain list of records: nothing in it unless a case says otherwise."""
+        return Done(0, '{"records":[],"pending":[]}' if "pending" in options else "[]")
 
     def once(self) -> tuple[int, str]:
         self.calls.clear()

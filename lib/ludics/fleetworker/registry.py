@@ -1802,6 +1802,9 @@ def unreached_refusal(record: Record, mark: str = "unreached_leg") -> str:
     return ""
 
 
+RETRIED = "retried"  # in ``conclude``'s answer only, never in a record: the identical conclusion was already on record
+
+
 def lease_free(record: Record, compact: bool = False) -> Record:
     """A record as this module prints it, in a listing or an action's answer (THE LEASE TOKEN):
     never its ``lease_token``, nor, compact, its ``history``."""
@@ -2713,11 +2716,12 @@ def main(argv: list[str]) -> None:
             if "full_loop" in record and record["full_loop"] is not data["full_loop"]:
                 refuse(f"full_loop is already {json.dumps(record['full_loop'])} on this record, and is never changed")
         if record["state"] == "concluded":
-            # Terminal records are immutable; retries of the final payload are harmless.
+            # Terminal records are immutable; retries of the final payload are harmless. The answer alone
+            # says it was one (RETRIED), for a caller whose own conclusion this may not have been.
             if action == "conclude" and record["history"][-1]["data"] == data:
                 sync_directory(directory.parent)
                 sync_directory(directory)
-                print(json.dumps(lease_free(record), indent=2))
+                print(json.dumps(lease_free(record) | {RETRIED: True}, indent=2))
                 return
             refuse("assignment already concluded")
         if "credit" in data:
