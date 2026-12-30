@@ -560,7 +560,8 @@ takes the need its dispatch names.
 `"need_limit": <n>` beside it is this call's word alone, never the record's: the box takes at most n runs
 of that need at once (placement.py, THE BOX RULES). A new record over it is a CapacityRefusal of its own
 (`LimitRefusal`), judged after a measurement's hold and before the slots, so that a box that is full too
-still names the limit; under `--assignment-status` it also answers `{"limit": {"need", "limit", "runs"}}`
+still names the limit, and said in place of a checkout another run holds (THE PLACED REQUEST), whose
+refusal is otherwise the one of a call with no limit; under `--assignment-status` it also answers `{"limit": {"need", "limit", "runs"}}`
 on stdout, `runs` the request ids counted. The count and the record's publication are under one hold of
 THE SNAPSHOT's lock, so two calls never both take the last place.
   What counts: the records of the request's repository (case ignored) on its box, of any wave and any
@@ -2649,6 +2650,14 @@ def main(argv: list[str]) -> None:
                 raise AssignmentInput(f"checkout {json.dumps(checkout)} must have no .. component: name the directory itself")
             # THE PLACED REQUEST (see the header): one request is dispatched once, on one box.
             check_placed_unique(identity, placed_for, records)
+            try:
+                check_placed_checkout(identity, placed_for, records, request["execution_host"], checkout)
+            except AssignmentInput:
+                # Two calls can choose one worktree for two runs. A limit the later one is over is said instead
+                # (THE NEED): it sends that run on, where a taken worktree stops it.
+                if need is not None and need_limit is not None:
+                    check_need_limit(request, records, need, need_limit)
+                raise
             if request.get("integration") and (facts := lease_facts()) is not None:
                 held = cast(list[str], facts[cast(str, my_lease())])[2:]
                 if request["repository"].lower() not in held:
@@ -2665,9 +2674,6 @@ def main(argv: list[str]) -> None:
             queued = None if blockers else check_capacity(request, records, canonical_hosts, slots_spec,
                                                           window=action == "window", reserved_by=reserved_by,
                                                           need=need, need_limit=need_limit)
-            # After the box: two calls can choose one worktree for two runs, and a box that takes no second one
-            # says so, which sends the later run on, where a taken worktree would stop it.
-            check_placed_checkout(identity, placed_for, records, request["execution_host"], checkout)
             if slot_reservation:
                 check_slot_reservation(request, records, slots_spec, canonical_hosts)
             if request["kind"] == "measurement":

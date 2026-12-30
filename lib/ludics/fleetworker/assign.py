@@ -1228,21 +1228,22 @@ Step = Callable[[Config, Sequence[str], dict[str, Any]], StepResult]
 Unstick = Callable[[Config, str, str, str], Done]
 
 
-def window_refusal(request: str, answer: StepResult, deadline: int) -> dict[str, Any] | None:
+def window_refusal(request: str, answer: StepResult, told: dict[str, Any], deadline: int) -> dict[str, Any] | None:
     """THE WINDOW REFUSAL (the header) one step answered for the worker's ``request``, or None for any
-    other outcome; ``deadline`` is the budget its own window was asked with."""
+    other outcome; ``told`` is its ``refusal_answer``, ``deadline`` the budget its own window was asked with."""
     if (mark := execution.pending_answer(answer)) is not None:
         return {"request": request, "pending": True, "left": WINDOW_START_WAIT + deadline,
                 "facts": one_line(f"window {mark.get('id')} is pending behind {', '.join(map(str, mark.get('blockers') or []))}")}
-    if answer.rc not in (1, ASSIGN_CAPACITY):
-        return None
-    held = execution.record_list(refusal_answer(answer).get("held"))
+    held = execution.record_list(told.get("held"))
     return soonest([{"request": request, "pending": False, "left": h["left"], "facts": one_line(h.get("facts"))}
                     for h in held or [] if type(h.get("left")) is int])
 
 
 def refusal_answer(answer: StepResult) -> dict[str, Any]:
-    """The one JSON object a refused step answers on stdout (registry.py, THE HELD BOX and THE NEED), or {}."""
+    """The one JSON object a refused step answers on stdout (registry.py, THE HELD BOX and THE NEED), or {}
+    for another outcome."""
+    if answer.rc not in (1, ASSIGN_CAPACITY):
+        return {}
     try:
         decoded: Any = json.loads(answer.out)
     except ValueError:
@@ -1250,13 +1251,13 @@ def refusal_answer(answer: StepResult) -> dict[str, Any]:
     return cast(dict[str, Any], decoded) if isinstance(decoded, dict) else {}
 
 
-def limit_refusal(answer: StepResult) -> str:
-    """THE BOX RULES: the limit that alone refused a step, or ''."""
-    limit: Any = refusal_answer(answer).get("limit") if answer.rc == ASSIGN_CAPACITY else None
+def limit_refusal(told: dict[str, Any]) -> str:
+    """THE BOX RULES: the limit a step's ``refusal_answer`` names, or ''."""
+    limit: Any = told.get("limit")
     if not isinstance(limit, dict):
         return ""
-    told = cast(dict[str, Any], limit)
-    return one_line(f"{told.get('limit')} of need {told.get('need')} at once")
+    rule = cast(dict[str, Any], limit)
+    return one_line(f"{rule.get('limit')} of need {rule.get('need')} at once")
 
 
 def soonest(refusals: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -2061,10 +2062,11 @@ def ask_boxes(cfg: Config, call: Admitted, turn: Turn, question: Question, *, ta
         if kind == "correctness" and record is None and (answer.rc in (0, 4) or answer.unreachable):
             turn.dispatched[box] = turn.dispatched.get(box, 0) + 1
             turn.ahead.setdefault(box, []).append(cpu_of(block))
-        asked.refusal = window_refusal(request_id, answer, question.deadline)
+        told = refusal_answer(answer)
+        asked.refusal = window_refusal(request_id, answer, told, question.deadline)
         if asked.refusal is not None:
             asked.holders.append(asked.refusal)
-        if at_limit := limit_refusal(answer):
+        if at_limit := limit_refusal(told):
             asked.limited[box] = at_limit
             err(f"ASSIGN AT LIMIT {shown_id} {execution.shown(box)}: {placement.RULES_FILE} lets it take {at_limit} (above)"
                 + ("; already reserved here" if record is not None else "; asking the next box" if question.movable else ""))

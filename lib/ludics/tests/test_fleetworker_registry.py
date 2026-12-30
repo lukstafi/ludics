@@ -1704,6 +1704,17 @@ class NeedLimit(RegistryCase):
         self.assertIn("a.on-mac holds the checkout /r-placed/w-1 on mac", err)
         self.assertEqual(placed("a.on-mac", 1)[0], 5, "an id's collision is said first, limit or none")
 
+    def test_without_a_limit_a_held_worktree_is_said_before_a_full_box(self) -> None:
+        mine = {"placed_for": "a", "checkout": "/r-placed/w-1"}
+        self.assertEqual(self.ask("a.on-mac", None, slots="mac=1", **mine)[0], 0)
+        for what, limit, extra in (("another call's choice", None, {"placed_for": "b"}), ("a worker's own checkout", None, {}),
+                                   ("under a limit it is not over", 2, {"placed_for": "b"})):
+            with self.subTest(what=what):
+                rc, out, err = self.ask("b.on-mac", limit, slots="mac=1", **{"checkout": "/r-placed/w-1", **extra})
+                self.assertEqual((rc, out), (5, None), err)
+                self.assertIn("a.on-mac holds the checkout /r-placed/w-1 on mac", err)
+        self.assertEqual(self.ask("b.on-mac", None, slots="mac=1", placed_for="b", checkout="/r-placed/w-2")[0], 7, "the box is full")
+
     def test_the_shape(self) -> None:
         for fields in ({"need": "c c"}, {"need": 1}, {"need": "cc", "standing": True, "checkout": "/w"}, {"need": "cc", "kind": "measurement"}):
             with self.subTest(fields=fields):
