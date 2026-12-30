@@ -443,12 +443,13 @@ under its `skip coverage:` line. Compare the FAIL/POTENTIAL claim set against th
 (the last commit before this one with `forced` rows, all its reports read together), the same way
 fingerprints are diffed: a claim appearing or escalating (POTENTIAL → FAIL) is news.
 
-In a split sweep each run writes its own report, over its own units, and one without all five
-backends cannot say `FAIL`: read them together. A claim has zero coverage, and is a `FAIL` for steps 5 and 6, when every report lists
-it and the parts together completed all five backends (for the environment lines, all the required
-boxes); one report that says `CLEAR` rules that out. The set to compare with the previous sweep's is
-what every report lists, never one part's own. A run with fewer than two backends, or two boxes, says
-`NOT AGGREGATED` and lists none, so it leaves the claims the others list open: say so.
+In a split sweep, read the skip verdict for steps 5 and 6 from the last part that wrote a skip report:
+the `joined ` lines under its `coverage streaks:` line, never one part's
+own lines. They read as the plain ones do above, and their `joined FAIL:` and
+`joined POTENTIAL:` claims are the set to compare with the previous sweep's;
+`joined result: NOT CHECKED` is no verdict. When `joined skip reports: <n> (<files>)` misses a part,
+run `<src>/tools/sweep-streaks.sh --skip-report <part's .tsv> --skip-report ...`.
+A `<ref>` from before 2026-12-30 prints no such lines: join the reports by hand.
 
 Streaks span several sweeps (gh-ocannl-2424). After writing a skip or bypass report, the sweep runs
 `tools/sweep-streaks.sh` over the saved reports and prints `coverage streaks: <result> --
@@ -558,7 +559,7 @@ on what step 1 did if any box needed waking, and by each line of step 1's refres
 either "no change since the last sweep" or the
 specific new failures with the relevant log excerpt (the full log path is in the history row —
 quote a few lines, do not paste the whole thing). Also include the skip-coverage
-`result:` line and every `FAIL:`/`POTENTIAL:` claim from each report, plus the report path —
+`result:` line and every `FAIL:`/`POTENTIAL:` claim (`joined ` ones for a split sweep), plus the report path —
 these are the zero-coverage findings this sweep is the only channel for. Then list step 4's
 uncovered units.
 
@@ -594,7 +595,7 @@ no row.
 ## 6. Notify
 
 Send a PushNotification ONLY if there is (a) a new failure or timeout, (b) a unit left uncovered,
-(c) a skip-coverage `FAIL`, or a FAIL/POTENTIAL claim set that differs from the previous sweep's,
+(c) a skip-coverage `FAIL` (`joined FAIL:` in a split sweep), or a FAIL/POTENTIAL claim set that differs from the previous sweep's,
 (d) a run record whose schema is not the one this text describes, or a refresh in step 0 that did
 not say `REFRESH OK`: either says this run may have followed superseded instructions, and nothing
 else notices, (e) malformed streak history, or (f) an `error` outcome, a script exit of 2, or a
