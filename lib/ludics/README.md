@@ -115,7 +115,7 @@ prreview/buildhistory.py   what a repository's merge build has taken on this box
 prreview/localreview.py    local-review, the local Codex review before a PR opens (#750)
 prreview/rerun.py          rerun, the head's (with tip, a branch tip's, #1489) workflow runs, their
                            jobs/log tails (escapes stripped, the log saved as read, #1386), a run's completion
-                           wait, and the re-run of failed jobs inside the polling budget (#1111);
+                           wait, one branch run's verdict (tip ... wait, #2378), and the re-run of failed jobs inside the polling budget (#1111);
                            read_jobs is the shared paginated latest-attempt reader; cancel_merged,
                            merge's cancel of the merged head's moot pull_request runs (#873)
 prreview/advisoryreds.py   advisory-reds, a branch's schedule/dispatch runs' red jobs with their first failing

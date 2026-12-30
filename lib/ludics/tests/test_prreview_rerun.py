@@ -94,6 +94,37 @@ class Gh:
         return [c for c in self.calls if c[:2] in (["run", "rerun"], ["run", "cancel"])]
 
 
+class BranchRun(Gh):
+    """One run's reads by its id, in order, the last one repeated; no other call has an answer."""
+
+    def __init__(self, answers: Sequence[proc.Completed]) -> None:
+        super().__init__()
+        self.answers = list(answers)
+
+    def __call__(self, name: str, args: Sequence[str]) -> proc.Completed:
+        self.calls.append(list(args))
+        if args[:2] != ["api", "repos/o/r/actions/runs/101"]:
+            raise AssertionError(f"no answer for gh {' '.join(args)}")
+        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+
+def branch_run(status: str, conclusion: str = "pending", *, attempt: str = "1", event: str = "workflow_dispatch",
+               sha: str = HEAD, own: str = "o/r", source: str = "o/r", ref: str = "main") -> proc.Completed:
+    """One answer to ``BRANCH_RUN_JQ``'s read of run 101 of o/r."""
+    return proc.Completed(0, "\t".join(("101", status, conclusion, attempt, event, sha, own, source, ref, "9",
+                                        "macos suites")) + "\n", "")
+
+
+def waited_45_s(answers: Sequence[proc.Completed]) -> tuple[int, str, str, list[float]]:
+    """``rerun tip o/r main wait 101 45`` over ``answers`` on a clock of its own, and its sleeps."""
+    sleeps: list[float] = []
+    clock = FuncClock(time=lambda: 1_800_000_000 + sum(sleeps), sleep=sleeps.append)
+    with (mock.patch.object(rerun, "clock_from_env", return_value=clock),
+          mock.patch.dict(os.environ, {"SHIP_PR_CHECKS_INTERVAL": "10"})):
+        return *rerun_with(BranchRun(answers), "tip", "o/r", "main", "wait", "101", "45",
+                           budget=Budget("", clock)), sleeps
+
+
 def rerun_with(gh: Gh, *args: str, budget: Budget | None = None) -> tuple[int, str, str]:
     """One call under a state directory of its own (``job-log`` saves its log there)."""
     with tempfile.TemporaryDirectory() as state:
@@ -520,6 +551,81 @@ class Rerun(unittest.TestCase):
                 self.assertEqual(gh.calls, [], "nothing read")
         rc, _, err = rerun_with(Gh(), "tip", "o/r", "main", "cancel", "101")
         self.assertIn("never cancels one", err)
+
+    def test_tip_wait_gives_each_verdict_its_own_exit_and_text(self) -> None:
+        for conclusion, rc_wanted, text in (
+            ("success", 0, f"GREEN: run 101 ('macos suites', workflow_dispatch) of o/r main, attempt 1,"
+                           f" concluded success. It holds at commit {HEAD}."),
+            ("skipped", 0, "concluded skipped"),
+            ("failure", 1, "RED: run 101"),
+            ("timed_out", 1, "concluded timed_out"),
+            ("cancelled", 5, "It was cancelled, by hand or replaced by a newer run"),
+            ("action_required", 5, "concluded action_required"),
+        ):
+            gh = BranchRun([branch_run("completed", conclusion)])
+            rc, out, err = rerun_with(gh, "tip", "o/r", "main", "wait", "101")
+            with self.subTest(conclusion):
+                self.assertEqual(rc, rc_wanted, out + err)
+                self.assertIn(text, out + err)
+                self.assertIn(HEAD, out + err, "the commit the verdict is about")
+                self.assertEqual(gh.calls, [["api", "repos/o/r/actions/runs/101", "--jq", rerun.BRANCH_RUN_JQ]],
+                                 "one read, no write")
+
+    def test_tip_wait_refuses_another_branchs_run_before_it_waits(self) -> None:
+        for name, answer, found in (
+            ("another branch", branch_run("in_progress", ref="claude/topic"), "branch claude/topic, not of o/r main"),
+            ("another case", branch_run("in_progress", ref="Main"), "branch Main, not of o/r main"),
+            ("a fork's same branch", branch_run("in_progress", source="fork/r"), "branch main of fork/r, not of o/r main"),
+            ("a fork that is gone", branch_run("in_progress", source="-"), "a repository that is gone"),
+            ("a PR's run", branch_run("in_progress", event="pull_request"), "it is a pull_request run"),
+            ("another repository's id", proc.Completed(1, "", "gh: Not Found (HTTP 404)\n"), "o/r has no such run"),
+        ):
+            rc, out, err, sleeps = waited_45_s([answer])
+            with self.subTest(name):
+                self.assertEqual(rc, 2, out + err)
+                self.assertIn("REFUSING run 101", err)
+                self.assertIn(found, err)
+                self.assertEqual((out, sleeps), ("", []), "refused at the first read")
+
+    def test_tip_wait_judges_the_latest_attempt_and_stops_at_its_ceiling(self) -> None:
+        rc, out, err, sleeps = waited_45_s([branch_run("in_progress"), branch_run("queued", attempt="2"),
+                                       branch_run("completed", "pending", attempt="2"),
+                                       branch_run("completed", "success", attempt="2")])
+        self.assertEqual((rc, sleeps), (0, [10, 10, 10]), out + err)
+        self.assertEqual(out.splitlines()[:3], ["rerun wait: run 101 in_progress, attempt 1",
+                                                "rerun wait: run 101 queued, attempt 2",
+                                                "rerun wait: run 101 completed/pending, attempt 2"])
+        self.assertIn("attempt 2, concluded success", out)
+        rc, out, err, sleeps = waited_45_s([branch_run("queued", attempt="2"), branch_run("completed", "success"),
+                                       branch_run("completed", "failure", attempt="2")])
+        self.assertEqual((rc, sleeps), (1, [10, 20]), "a late answer about attempt 1 is no verdict: " + out + err)
+        rc, out, err, sleeps = waited_45_s([branch_run("queued", attempt="2"), branch_run("completed", "success"),
+                                            branch_run("queued", attempt="2"), branch_run("completed", "success")])
+        self.assertEqual((rc, sleeps), (4, [10, 20, 15]), "a late answer is no change either: " + out + err)
+        self.assertIn("still unfinished (queued, attempt 2) after 45 s", err)
+        self.assertIn("completed/success, attempt 1 (a late answer: attempt 2 was read before)", out)
+        rc, out, err, sleeps = waited_45_s([branch_run("in_progress")])
+        self.assertEqual((rc, sleeps), (4, [10, 20, 15]), out + err)
+        self.assertIn("run 101 of o/r main still unfinished (in_progress, attempt 1) after 45 s", err)
+
+    def test_tip_wait_unread_is_three_and_no_verdict(self) -> None:
+        for name, answer in (("a 502", proc.Completed(1, "", "gh: Bad Gateway (HTTP 502)\n")),
+                             ("no commit", branch_run("completed", "success", sha="-")),
+                             ("no event", branch_run("completed", "success", event="-")),
+                             ("no attempt", branch_run("completed", "success", attempt="-")),
+                             ("no repository", branch_run("completed", "success", own="-", source="-")),
+                             ("an empty answer", proc.Completed(0, "", ""))):
+            rc, out, err = rerun_with(BranchRun([answer]), "tip", "o/r", "main", "wait", "101")
+            with self.subTest(name):
+                self.assertEqual((rc, out), (3, ""), err)
+                self.assertIn("the run's state is unknown", err)
+
+    def test_tip_wait_usage_is_refused_before_any_read(self) -> None:
+        for args in ((), ("0",), ("x",), ("101", "0"), ("101", "x"), ("101", "9" * 5000), ("101", "102", "103"), ("101", "--all")):
+            gh = BranchRun([branch_run("completed", "success")])
+            rc, out, err = rerun_with(gh, "tip", "o/r", "main", "wait", *args)
+            with self.subTest(args=args):
+                self.assertEqual((rc, gh.calls), (2, []), out + err)
 
     def test_tip_unread_is_three_and_sends_nothing(self) -> None:
         for name, tip in (("a 502", proc.Completed(1, "", "gh: Bad Gateway (HTTP 502)\n")),
