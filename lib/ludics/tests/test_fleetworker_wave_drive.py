@@ -1909,9 +1909,9 @@ class DriveConcluded(DriveCase):
     def anchor(self, action: str, payload: object) -> tuple[int, str, str]:
         return registry_call(self.root, action, payload, boxes="far", slots="far=20")
 
-    def outstanding(self, *requests: str, at: str = A) -> None:
+    def outstanding(self, *requests: str, at: str = A, wave: str = "wv", worker: str = "w1-42") -> None:
         for name in requests:
-            rc, _, err = self.anchor("run", request(name, agent_host="far", execution_host="far", requested_revision=at))
+            rc, _, err = self.anchor("run", request(name, wave=wave, worker=worker, agent_host="far", execution_host="far", requested_revision=at))
             self.assertEqual(rc, 0, err)
 
     def by_hand(self, name: str, verdict: str, sha: str = A) -> None:
@@ -1993,21 +1993,24 @@ class DriveConcluded(DriveCase):
 
     def test_a_record_that_does_not_answer_the_result_is_attention_naming_both(self) -> None:
         with self.world():
-            for verdict, sha, status, held in (("pass", B, "0", f"pass at {B}"), ("fail", A, "0", f"fail at {A}"), ("timeout", A, "0", f"timeout at {A}"),
-                                               ("cancelled", A, "0", f"cancelled at {A}"), ("pass", A, "1", f"pass at {A}"),
-                                               ("not-launched", A, "1", "not-launched at no commit")):
-                with self.subTest(verdict=verdict, sha=sha, status=status):
+            for verdict, sha, status, held, wave, worker in (
+                    ("pass", B, "0", f"pass at {B}", "wv", "w1-42"), ("fail", A, "0", f"fail at {A}", "wv", "w1-42"),
+                    ("timeout", A, "0", f"timeout at {A}", "wv", "w1-42"), ("cancelled", A, "0", f"cancelled at {A}", "wv", "w1-42"),
+                    ("pass", A, "1", f"pass at {A}", "wv", "w1-42"), ("not-launched", A, "1", "not-launched at no commit", "wv", "w1-42"),
+                    ("pass", A, "0", f"pass at {A}", "wv", "w1-43"), ("pass", A, "0", f"pass at {A}", "other", "w1-42")):
+                with self.subTest(verdict=verdict, sha=sha, status=status, wave=wave, worker=worker):
                     self.resumes += 1
                     name = f"r{self.resumes}"
-                    self.outstanding(name, at=sha)
+                    self.outstanding(name, at=sha, wave=wave, worker=worker)
                     self.outstanding(f"{name}-next")
                     self.by_hand(name, verdict, sha)
                     self.message = self.result(name, f'"exit":{status},') + self.result(f"{name}-next")
                     self.once()
                     said = self.attention()[-1]
                     self.assertIn("(--from-run exit 1: EXECUTION REFUSED: assignment already concluded; --from-bg-run exit 1: ", said)
-                    self.assertIn(f"); its record is already concluded {held}, and the answer says exit {status} at {A}; worker was NOT resumed:"
-                                  " a concluded record does not change, so find out which of the two holds and resume the worker by hand;", said)
+                    self.assertIn(f"); its record is already concluded {held} (worker {worker} of wave {wave}), and the answer says exit"
+                                  f" {status} at {A}; worker was NOT resumed: a concluded record does not change, so find out which of the two holds,"
+                                  " conclude the turn's results after it, and resume the worker by hand with every result's verdict;", said)
                     self.assertEqual((self.told(), self.state_of(f"{name}-next")[0]), ([], "launching"))
 
     def test_a_record_that_cannot_be_read_is_attention(self) -> None:

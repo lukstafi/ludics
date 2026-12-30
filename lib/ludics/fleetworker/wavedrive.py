@@ -230,12 +230,12 @@ THE ANSWERS:
             A RECORD ALREADY CONCLUDED (ludics#2372): the coordinator may have concluded a run before its
             worker's turn ended, with other evidence, which the registry refuses as no retry. So
             where neither read concludes, the driver reads the request's record itself, never the
-            refusal's words. A record concluded at the answer's ``observed_sha`` gives its own verdict,
-            the worker gets the same line, and the next result is read. The run directory is not
+            refusal's words. This worker's own record, concluded at the answer's ``observed_sha``, gives its
+            verdict, the worker gets the same line, and the next result is read. The run directory is not
             compared: the coordinator may have concluded off another form of the same run. An integer
             ``exit`` must agree on whether the run passed (zero, and ``pass``), and ``not-launched``
-            never agrees with an answer whose run observed a commit. A record concluded at another commit
-            or against the answer is attention naming both sides, and one the driver could not read is
+            never agrees with an answer whose run observed a commit. A record concluded at another commit,
+            for another worker or against the answer is attention naming both sides, and one the driver could not read is
             attention saying so; neither resumes the worker. A driver stopped between two results
             reads the whole turn again when it starts: what it had concluded is the registry's
             retry or this rule's, and the one resume carries every result's line.
@@ -1769,6 +1769,10 @@ def open_review_in(ledger: Sequence[dict[str, Any]], worker: Worker, turn: int) 
     return pending[0] if pending else None
 
 
+def owned(record: dict[str, Any], wave: str, worker: str) -> bool:
+    return field(record, "request", "wave") == wave and field(record, "request", "worker") == worker
+
+
 def answers(record: dict[str, Any], sha: str, status: object) -> bool:
     """A RECORD ALREADY CONCLUDED (the header): whether its verdict is this result's."""
     verdict = record.get("verdict")
@@ -2292,7 +2296,7 @@ class Driver:
         records = self.outstanding()
         if records is None:
             return None
-        return [r for r in records if field(r, "request", "wave") == self.wave.wave and field(r, "request", "worker") == worker.name]
+        return [r for r in records if owned(r, self.wave.wave, worker.name)]
 
     def delivered_at(self, worker: Worker, turn: int) -> bool:
         """True when a deferred delivery answered this Claude turn and no later state-attention reported it."""
@@ -2658,7 +2662,7 @@ class Driver:
             held: dict[str, Any] | None = {}
             if not verdict:
                 held = self.concluded_record(request)
-                if held and answers(held, sha, status):
+                if held and owned(held, self.wave.wave, worker.name) and answers(held, sha, status):
                     verdict = str(held.get("verdict"))
             if not verdict:
                 relay = (", then relay to the worker: run future assigned commands under bg-run.sh new/start"
@@ -2669,9 +2673,11 @@ class Driver:
                 if held is None:
                     record_says = " its record could not be read either;"
                 elif held:
-                    record_says = (f" its record is already concluded {held.get('verdict')} at {held.get('observed_sha') or 'no commit'},"
+                    record_says = (f" its record is already concluded {held.get('verdict')} at {held.get('observed_sha') or 'no commit'}"
+                                   f" (worker {field(held, 'request', 'worker')} of wave {field(held, 'request', 'wave')}),"
                                    f" and the answer says exit {json.dumps(status)} at {sha};")
-                    todo = "a concluded record does not change, so find out which of the two holds and resume the worker by hand"
+                    todo = ("a concluded record does not change, so find out which of the two holds, conclude"
+                            " the turn's results after it, and resume the worker by hand with every result's verdict")
                 return self.attention(worker, turn, "result", f"{request} could not be concluded off {where} ({'; '.join(refusals)});"
                                                               f"{record_says} worker was NOT resumed: {todo};"
                                                               " do not rerun this completed command", message)
