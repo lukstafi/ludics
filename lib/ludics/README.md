@@ -2714,8 +2714,9 @@ answer releases a run only when it follows that run's first `finding`, so a fixt
 answer first still holds. A project's list is the `evidence` lines of its `ship-pr-merge-build`.
 
 Agent notes (#2293): `fleet_holds_preflight` looks at the measurement and assigned-run holds before a
-build that is due, once the merge has its turn. It costs one registry read, and GitHub reads only when a
-record is a candidate. An in-process fixture that reaches a build has to substitute it or
+build the drift selects, once the merge has its turn. It costs one registry read, and GitHub reads only
+when a record is a candidate, also where `merge_build` then leaves that build out (comments only, a
+candidate that passed, the merge ref's jobs). An in-process fixture that reaches a build has to substitute it or
 `measurement.read_records`: on a fleet box it otherwise reads the live registry.
 
 Agent notes (wave-20261129-ludics, t1412; refs #1412): measurement-accepted tasks (`--acceptance

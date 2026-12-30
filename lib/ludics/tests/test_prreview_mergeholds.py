@@ -466,8 +466,8 @@ class Holds(MergeCase):
         owner = {"number": 8, "state": "open", "head": {"ref": "claude/w1-1", "repo": {"full_name": "o/r"}},
                  "base": {"repo": {"full_name": "o/r"}}}
         config: Route = (["contents/.github/ship-pr-merge-build"], 0, "command touch built\ntrigger always\n", "")
-        routes = [(["pulls?state=open&per_page=100"], 0, json.dumps([owner]), ""), self.BASE_RENAMES, *GREEN,
-                  *self._pr_routes("bench/a/run.py")]
+        routes = [(["pulls?state=open&per_page=100"], 0, json.dumps([owner]), ""), self.BASE_RENAMES,
+                  (["commits/main"], 0, "b1" * 20 + "\n", ""), *GREEN, *self._pr_routes("bench/a/run.py")]
         entry, anchor = self.entries()[0], self._measuring("concluded")
         self.route(routes)
         late = self.run_cmd(entry, "merge", "o/r#7", **anchor)
@@ -479,8 +479,8 @@ class Holds(MergeCase):
         self.assertIn("HELD: o/r#7 at headsha, before its merge build: this PR changes protected measurement inputs"
                       " — measurement window wv-t1-box-m1", live.stderr)
         self.assertNotIn("REFUSING", live.stderr)
-        self.assertIn("NOT merging", live.stderr.splitlines()[-1], "the build's own refusal: no clone here")
-        self.assertNotEqual(live.stderr.splitlines()[-1], early.stderr.splitlines()[-1])
+        self.assertIn("asks for a build of the merge commit, and this merge does not run inside a git checkout",
+                      live.stderr.splitlines()[-1], "the build began")
 
     def test_a_path_on_the_projects_list_owes_a_result_at_the_head(self) -> None:
         """THE EVIDENCE LIST (mergebuild.py, #1966) through the real entries: refused without the result,

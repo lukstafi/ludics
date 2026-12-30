@@ -1591,8 +1591,10 @@ class Merge:
                  f" before the merge call. It said: {why}")
 
     def fleet_holds_preflight(self, drift: Drift) -> None:
-        """The holds of the fleet's registry, before the build ``drift`` asks for (#2293); a merge that builds
-        nothing reads them once, before its call. A concluded measurement's hold refuses here: it ends only
+        """The holds of the fleet's registry, before the build ``drift`` asks for (#2293). Where it selects
+        neither the command nor the guard they are read once, before the call. ``merge_build`` can still leave a
+        selected build out (comments only, a candidate that passed, the merge ref's jobs): it finds that out
+        later, so such a merge has made these reads twice. A concluded measurement's hold refuses here: it ends only
         with its owner's PR or hand-back. A live record can end during the build, so its hold is only named.
         Read once the merge's turn is held, not in ``holds_preflight``: the merge waited for may be the owner's,
         and while this one has the turn no other that takes turns can land and release the hold."""
