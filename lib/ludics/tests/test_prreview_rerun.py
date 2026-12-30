@@ -598,7 +598,12 @@ class Rerun(unittest.TestCase):
         self.assertIn("attempt 2, concluded success", out)
         rc, out, err, sleeps = waited_45_s([branch_run("queued", attempt="2"), branch_run("completed", "success"),
                                        branch_run("completed", "failure", attempt="2")])
-        self.assertEqual((rc, sleeps), (1, [10, 10]), "a late answer about attempt 1 is no verdict: " + out + err)
+        self.assertEqual((rc, sleeps), (1, [10, 20]), "a late answer about attempt 1 is no verdict: " + out + err)
+        rc, out, err, sleeps = waited_45_s([branch_run("queued", attempt="2"), branch_run("completed", "success"),
+                                            branch_run("queued", attempt="2"), branch_run("completed", "success")])
+        self.assertEqual((rc, sleeps), (4, [10, 20, 15]), "a late answer is no change either: " + out + err)
+        self.assertIn("still unfinished (queued, attempt 2) after 45 s", err)
+        self.assertIn("completed/success, attempt 1 (a late answer: attempt 2 was read before)", out)
         rc, out, err, sleeps = waited_45_s([branch_run("in_progress")])
         self.assertEqual((rc, sleeps), (4, [10, 20, 15]), out + err)
         self.assertIn("run 101 of o/r main still unfinished (in_progress, attempt 1) after 45 s", err)

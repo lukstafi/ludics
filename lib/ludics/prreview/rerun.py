@@ -748,9 +748,9 @@ def tip_wait(session: GhSession, repo: str, branch: str, args: Sequence[str]) ->
         session.budget.observe_run(seconds, repo, rid)
     where = f"{repo} {shlex.quote(branch)}"
     unknown = "the run's state is unknown, neither green nor red"
-    last: tuple[str, str] | None = None
+    last: tuple[str, int] | None = None
     delay: int | None = None
-    newest = 0
+    state, newest = "", 0
     while True:
         read = session.retry("read", ["api", f"repos/{repo}/actions/runs/{rid}", "--jq", BRANCH_RUN_JQ])
         if not isinstance(read, GhOk):
@@ -769,20 +769,23 @@ def tip_wait(session: GhSession, repo: str, branch: str, args: Sequence[str]) ->
         if event.startswith("pull_request"):
             die(f"rerun wait: REFUSING run {rid}: it is a {event} run, a PR's and not {where}'s own;"
                 " `rerun <pr> wait` and `checks <pr> --wait` read those.")
-        state = f"{status}/{conclusion}" if status == "completed" else status
-        cli.say(f"rerun wait: run {rid} {state}, attempt {attempt}")
-        # Not judged yet: a run served as completed before its conclusion, and a late answer about
-        # an attempt already replaced.
-        newest = max(newest, int(attempt))
-        judged = status == "completed" and int(attempt) == newest
+        served = f"{status}/{conclusion}" if status == "completed" else status
+        # A late answer about an attempt already replaced: neither judged nor the run's state.
+        late = int(attempt) < newest
+        cli.say(f"rerun wait: run {rid} {served}, attempt {attempt}"
+                + (f" (a late answer: attempt {newest} was read before)" if late else ""))
+        if not late:
+            state, newest = served, int(attempt)
+        # Completed before its conclusion is served, the run is not judged yet.
+        judged = status == "completed" and not late
         verdict = conclusion_class(conclusion) if judged else "pending"
         if verdict != "pending":
             break
         if clock.now() >= deadline:
-            fail(4, f"rerun wait: run {rid} of {where} still unfinished ({state}, attempt {attempt}) after"
+            fail(4, f"rerun wait: run {rid} of {where} still unfinished ({state}, attempt {newest}) after"
                     f" {seconds} s; wait spent, no verdict.")
-        delay = _wait_pause(session, clock, timing, deadline, delay, last != (state, attempt), f"run {rid} of {where}")
-        last = (state, attempt)
+        delay = _wait_pause(session, clock, timing, deadline, delay, last != (state, newest), f"run {rid} of {where}")
+        last = (state, newest)
     what = f"run {rid} ({shlex.quote(name)}, {event}) of {where}, attempt {attempt}, concluded {conclusion}"
     match verdict:
         case "green":

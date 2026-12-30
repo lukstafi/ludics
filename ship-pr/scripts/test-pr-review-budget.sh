@@ -64,6 +64,7 @@ PROBE_ANSWERS=""     # nonempty: a probe answers even during the quota (a second
 PROBE_HOOK=""        # run as a probe answers: what lands meanwhile, e.g. another refusal's hold
 READ_HOOK=""         # run as any other request arrives (FIXTURE_ENDPOINT set): what lands first
 REPO_VIEW_QUOTA=""   # nonempty: `gh repo view` is refused on quota
+RUN_HEAD_REPO=""     # the repository run 101's branch is in ("" = this one; another = a fork)
 RUN_STATUSES=()      # the run await's reads, in order ("" = completed at once)
 GRAPHQL_PROBE=""     # how GraphQL's probe answers: "" (200, quota left), exhausted (a 200 with
                      # Remaining 0), secondary (a 200 whose body says so, no header)
@@ -262,9 +263,9 @@ gh() {
     ;;
   # One run by its id, of branch topic: the head's own answer, with the fields only this read has.
   "repos/$REPO/actions/runs/101")
-    body=$(workflow_runs "$(cat "$TEST_ROOT/state")" | jq -c --arg repo "$REPO" \
+    body=$(workflow_runs "$(cat "$TEST_ROOT/state")" | jq -c --arg repo "$REPO" --arg from "${RUN_HEAD_REPO:-$REPO}" \
       '.workflow_runs[0] + {event:"workflow_dispatch", head_branch:"topic",
-        repository:{full_name:$repo}, head_repository:{full_name:$repo}}')
+        repository:{full_name:$repo}, head_repository:{full_name:$from}}')
     ;;
   "repos/$REPO/actions/runs/101/jobs?filter=latest&per_page=100")
     body='{"jobs":[{"id":201,"name":"build","status":"completed","conclusion":"failure"}]}'
@@ -339,6 +340,7 @@ reset_fixture() {
   PROBE_ANSWERS=""
   PROBE_HOOK=""
   READ_HOOK=""
+  RUN_HEAD_REPO=""
   GRAPHQL_PROBE=""
   REPO_VIEW_QUOTA=""
   QUOTA_ENDPOINT=""
@@ -861,6 +863,14 @@ read repos/$REPO/actions/runs/101" "two reads of the run, and nothing else"
   run other cmd_rerun tip "$REPO" main wait 101 600
   assert_eq "$(rc other)" 2 "a run of another branch is refused"
   assert_contains "$(err other)" "it is a run of branch topic, not of $REPO main" "naming what it found"
+
+  reset_fixture
+  printf running >"$TEST_ROOT/state"
+  RUN_HEAD_REPO=fork/repo
+  run fork cmd_rerun tip "$REPO" topic wait 101 600
+  assert_eq "$(rc fork)" 2 "a fork's branch of the same name is refused"
+  assert_contains "$(err fork)" "it is a run of branch topic of fork/repo, not of $REPO topic" "naming the fork"
+  assert_eq "$(cat "$SLEEP_LOG" 2>/dev/null || true)" "" "before any sleep"
 
   : >"$CALL_LOG"
   mkdir -p "$STATE_DIR/observers/example~repo#101.run"
