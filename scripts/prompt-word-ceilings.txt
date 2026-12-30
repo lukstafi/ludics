@@ -35,7 +35,7 @@
 730 wait-and-proceed/SKILL.md
 
 # routines/ocannl-ci-red-triage/SKILL.md
-2321 routines/ocannl-ci-red-triage/SKILL.md
+2408 routines/ocannl-ci-red-triage/SKILL.md
 
 # issue-wave/references/ab-judging.md
 1132 issue-wave/references/ab-judging.md
