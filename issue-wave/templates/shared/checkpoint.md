@@ -60,6 +60,10 @@ checkpoint, and a second when the first is blocking — or, when task acceptance
    your turn with `CONFIRM_REQUEST <PR number> <head sha>`, whatever the earlier verdict was.
    After a push, run it again, or post the line for the new head where *Which green counts* lets
    the result carry. `merge` names whatever is still missing.
+   A run named in any of those three ways always takes the line. So does any other whose result must
+   hold at the head you merge, because the change is accepted on it or it shows a fault in the change.
+   Post any other trial, made once at an earlier commit, as an ordinary comment without the line: a
+   `finding` line makes its name owed again at every later head.
 5. **Measurement-accepted tasks (`acceptance: measurement`):** the peer review checkpoint owns
    measurement acceptance (there is no separate synchronous coordinator `MEASUREMENT_ACCEPTED`
    reply). Put the full measurement evidence on the PR (the full measured SHA, target hardware
