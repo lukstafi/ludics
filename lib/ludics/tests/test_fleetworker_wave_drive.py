@@ -23,6 +23,7 @@ from ludics.peerplan import plan
 from ludics.tests.fake import Answer, FakeTool, When
 from ludics.tests.test_fleetworker_assign import check_real_steps_refused
 from ludics.tests.test_fleetworker_execution import bg_text, run_record
+from ludics.tests.test_fleetworker_registry import registry_call, request
 from ludics.tests.wave_harness import (
     A, B, C, DriveCase, MIXED, NO_SCOPE, REVIEW_TEXT, SCRIPT, captured, git, row, wave_data,
 )
@@ -1889,6 +1890,179 @@ class Drive(DriveCase):
             rc, _, err = captured(verb, self.cfg, args)
             self.assertEqual(rc, 2)
             self.assertIn(why, err)
+
+
+class DriveConcluded(DriveCase):
+    """A RECORD ALREADY CONCLUDED (ludics#2372): the driver's conclusions and its read of a record, on a real registry."""
+
+    class Killed(BaseException):
+        """The driver's process ends here."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.root = tempfile.mkdtemp(dir=self.dir)
+        self.found: dict[str, str] = {}  # what a run's own record reads as, by request (else pass)
+        self.kill = ""  # the command (or the request it names) the driver is killed at, once
+        self.evidence = "read off the run"
+        self.plain: Done | None = None  # the plain listing's answer in place of the registry's
+
+    def anchor(self, action: str, payload: object) -> tuple[int, str, str]:
+        return registry_call(self.root, action, payload, boxes="far", slots="far=20")
+
+    def outstanding(self, *requests: str, at: str = A) -> None:
+        for name in requests:
+            rc, _, err = self.anchor("run", request(name, agent_host="far", execution_host="far", requested_revision=at))
+            self.assertEqual(rc, 0, err)
+
+    def by_hand(self, name: str, verdict: str, sha: str = A) -> None:
+        """The coordinator's own conclusion of a run, off another form of it."""
+        ran = {} if verdict == "not-launched" else {"observed_sha": sha, "remote_checkout": "/w", "handle": f"bg-run:far:/bg/{name}"}
+        rc, _, err = self.anchor("conclude", {"request_id": name, "verdict": verdict, "log": "far:/bg/log", "evidence": "by hand", **ran})
+        self.assertEqual(rc, 0, err)
+
+    def state_of(self, name: str) -> tuple[str, str]:
+        [record] = [r for r in json.loads(self.anchor("list", {})[1]) if r["request_id"] == name]
+        return record["state"], record.get("verdict", "")
+
+    def execute(self, argv: list[str], timeout: float | None = None) -> tuple[int, str, str]:
+        got = super().execute(argv, timeout)
+        call = self.calls[-1] if self.calls else []
+        if call[:2] == ["execution", "conclude"] and "conclude" in argv:
+            form, where, name, sha = call[2], call[3], call[5], call[7]
+            if name == self.kill:
+                self.kill = ""
+                raise self.Killed
+            if form == "--from-bg-run":
+                return 1, "FROM-BG-RUN REFUSED: a test-run record\n", ""
+            return self.anchor("conclude", {"request_id": name, "verdict": self.found.get(name, "pass"), "observed_sha": sha, "log": f"{where}/log",
+                                            "remote_checkout": "/w", "handle": f"test-run:{where}", "evidence": self.evidence})
+        if call[:1] == ["unstick"] and "unstick" in argv and self.kill == "unstick":
+            self.kill = ""
+            raise self.Killed
+        return got
+
+    def listing(self, _cfg: Any, _waiter: Any, options: Any, *, timeout: float | None = None) -> Done:
+        if "pending" in options:
+            return super().listing(_cfg, _waiter, options, timeout=timeout)
+        self.assertEqual((options, timeout), ({"compact": True}, wavedrive.REGISTRY_WAIT))
+        return self.plain or Done(*self.anchor("list", options)[:2])
+
+    @staticmethod
+    def result(name: str, status: str = '"exit":0,') -> str:
+        return f'EXECUTION_RESULT {{"request_id":"{name}","run":"/runs/{name}",{status}"observed_sha":"{A}"}}\n'
+
+    def told(self) -> list[str]:
+        """The message of each unstick since the last ``once`` began."""
+        texts: list[str] = []
+        for call in self.calls:
+            if call[0] == "unstick":
+                with open(call[4], encoding="utf-8") as f:
+                    texts.append(f.read())
+        return texts
+
+    def test_a_record_concluded_at_the_answers_commit_gives_its_verdict(self) -> None:
+        with self.world():
+            for verdict, status in (("pass", '"exit":0,'), ("fail", '"exit":1,'), ("timeout", '"exit":124,'), ("cancelled", '"exit":1,'),
+                                    ("pass", ""), ("fail", '"exit":null,')):
+                with self.subTest(verdict=verdict, status=status):
+                    self.resumes += 1
+                    name = f"r{self.resumes}"
+                    self.outstanding(name)
+                    self.by_hand(name, verdict)
+                    self.message = self.result(name, status)
+                    self.assertIn(f"result answered: EXECUTION_CONCLUDED {name} {verdict}", self.once()[1])
+                    self.assertEqual(self.told(), [f"EXECUTION_CONCLUDED {name} {verdict}\n\nContinue with your task.\n"])
+        self.assertEqual(self.attention(), [])
+
+    def test_a_turn_with_one_result_already_concluded_concludes_the_other_and_resumes_once(self) -> None:
+        with self.world():
+            for order in ((0, 1), (1, 0)):
+                with self.subTest(order=order):
+                    self.resumes += 1
+                    shut, open_ = f"shut{self.resumes}", f"open{self.resumes}"
+                    self.outstanding(shut, open_)
+                    self.by_hand(shut, "pass")
+                    self.found[open_] = "fail"
+                    turn = [(self.result(shut), f"EXECUTION_CONCLUDED {shut} pass"),
+                            (self.result(open_, '"exit":2,'), f"EXECUTION_CONCLUDED {open_} fail")]
+                    self.message = "".join(turn[k][0] for k in order)
+                    self.once()
+                    self.assertEqual(self.told(), ["\n".join(turn[k][1] for k in order) + "\n\nContinue with your task.\n"])
+                    self.assertEqual(self.state_of(open_), ("concluded", "fail"))
+        self.assertEqual(self.attention(), [])
+
+    def test_a_record_that_does_not_answer_the_result_is_attention_naming_both(self) -> None:
+        with self.world():
+            for verdict, sha, status, held in (("pass", B, "0", f"pass at {B}"), ("fail", A, "0", f"fail at {A}"), ("timeout", A, "0", f"timeout at {A}"),
+                                               ("cancelled", A, "0", f"cancelled at {A}"), ("pass", A, "1", f"pass at {A}"),
+                                               ("not-launched", A, "1", "not-launched at no commit")):
+                with self.subTest(verdict=verdict, sha=sha, status=status):
+                    self.resumes += 1
+                    name = f"r{self.resumes}"
+                    self.outstanding(name, at=sha)
+                    self.outstanding(f"{name}-next")
+                    self.by_hand(name, verdict, sha)
+                    self.message = self.result(name, f'"exit":{status},') + self.result(f"{name}-next")
+                    self.once()
+                    said = self.attention()[-1]
+                    self.assertIn("(--from-run exit 1: EXECUTION REFUSED: assignment already concluded; --from-bg-run exit 1: ", said)
+                    self.assertIn(f"); its record is already concluded {held}, and the answer says exit {status} at {A}; worker was NOT resumed:"
+                                  " a concluded record does not change, so find out which of the two holds and resume the worker by hand;", said)
+                    self.assertEqual((self.told(), self.state_of(f"{name}-next")[0]), ([], "launching"))
+
+    def test_a_record_that_cannot_be_read_is_attention(self) -> None:
+        self.outstanding("r")
+        self.by_hand("r", "pass")
+        self.message = self.result("r")
+        with self.world():
+            for answer in (Done(4, ""), Done(124, ""), Done(0, "not json"), Done(0, '{"records":[]}')):
+                with self.subTest(answer=answer):
+                    self.resumes, self.plain = self.resumes + 1, answer
+                    self.once()
+                    self.assertIn("its record could not be read either; worker was NOT resumed: reconcile this completed run", self.attention()[-1])
+                    self.assertEqual(self.told(), [])
+
+    def test_a_driver_stopped_between_two_results_loses_none_and_resumes_once(self) -> None:
+        with self.world():
+            for evidence in ("read off the run", "read again, worded otherwise"):
+                with self.subTest(evidence=evidence):
+                    self.resumes += 1
+                    one, two = f"one{self.resumes}", f"two{self.resumes}"
+                    self.outstanding(one, two)
+                    self.message = self.result(one) + self.result(two)
+                    self.evidence, self.kill = "read off the run", two
+                    with self.assertRaises(self.Killed):
+                        self.once()
+                    self.assertEqual((self.state_of(one)[0], self.state_of(two)[0], self.told()), ("concluded", "launching", []))
+                    self.evidence = evidence
+                    self.once()
+                    self.assertEqual(self.told(), [f"EXECUTION_CONCLUDED {one} pass\nEXECUTION_CONCLUDED {two} pass\n\nContinue with your task.\n"])
+                    self.once()
+                    self.assertEqual(self.calls, [], "answered: read no more")
+        self.assertEqual(self.attention(), [])
+
+    def test_a_driver_stopped_after_its_resume_does_not_send_it_again(self) -> None:
+        """The message went out and no ledger line says so: the worker's status shows it, by A TURN's count."""
+        for kind, results in (("codex", None), ("claude", 1)):
+            with self.subTest(kind=kind), self.world():
+                self.rows, self.results, self.state = [row("t42", kind=kind)], results, "EXITED(0)" if results is None else "IDLE"
+                name = f"{kind}-run"
+                self.outstanding(name)
+                self.by_hand(name, "pass")
+                self.message, self.kill = self.result(name), "unstick"
+                with self.assertRaises(self.Killed):
+                    self.once()
+                self.assertEqual(len(self.told()), 1)
+                self.resumes += 1
+                sent = [self.status_line("RUNNING")]
+                if results is not None:
+                    sent.insert(0, self.status_line("IDLE").replace("unread=0", "unread=1"))
+                for line in sent:
+                    self.out["status"] = line
+                    self.once()
+                    self.assertEqual(self.calls, [])
+                del self.out["status"]
+        self.assertEqual(self.attention(), [])
 
 
 class DriveClaude(DriveCase):

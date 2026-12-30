@@ -227,6 +227,18 @@ THE ANSWERS:
             own refusal (A WHOLE REFUSAL); so a registry's cut-off reply before it is not the reason. It advises on which directory to
             report only when both say the path is no record of theirs (execution.py's NO RUN
             RECORD); any other refusal is of the record, not the path (ludics#2299).
+            A RECORD ALREADY CONCLUDED (ludics#2372): the coordinator may have concluded a run before its
+            worker's turn ended, with other evidence, which the registry refuses as no retry. So
+            where neither read concludes, the driver reads the request's record itself, never the
+            refusal's words. A record concluded at the answer's ``observed_sha`` gives its own verdict,
+            the worker gets the same line, and the next result is read. The run directory is not
+            compared: the coordinator may have concluded off another form of the same run. An integer
+            ``exit`` must agree on whether the run passed (zero, and ``pass``), and ``not-launched``
+            never agrees with an answer whose run observed a commit. A record concluded at another commit
+            or against the answer is attention naming both sides, and one the driver could not read is
+            attention saying so; neither resumes the worker. A driver stopped between two results
+            reads the whole turn again when it starts: what it had concluded is the registry's
+            retry or this rule's, and the one resume carries every result's line.
             One shape is read otherwise: an integer ``exit`` 4 with ``observed_sha`` absent or null
             (THE RECOVERY BOUNDARY below).
   review,   ``wave review ... --kind at-open|confirm`` as a ``bg-run.sh spawn`` under
@@ -948,7 +960,7 @@ from ludics.fleetworker.registry import (ASSIGN_ACTION_REQUIRED, as_object, box_
 from ludics.fleetworker.takeover import DONE_STATES, REQUEST_ID, board_document, state_word
 from ludics.fleetworker.tally import said, suffix
 from ludics.fleetworker.transport import Done, substitution
-from ludics.fleetworker.execution import NO_RECORD, field, listing, record_list
+from ludics.fleetworker.execution import NO_RECORD, field, listing, record_list, record_of, records_of
 # THE HANDOFF GRAMMAR, the one farside.LOG_LAST_RESULT's gemini prefix guard is generated from (#1760).
 from ludics.fleetworker.handoff import FENCE_TAIL, MARKER_FENCE, MARKER_QUOTE, MARKER_TOKENS, handoff_token
 from ludics.fleetworker.stalltree import Hold, Tree, busy_for, busy_step, in_slot, load_busy, own_hold, parse_slots, parse_tree, save_busy
@@ -1755,6 +1767,13 @@ def open_review_in(ledger: Sequence[dict[str, Any]], worker: Worker, turn: int) 
             lasts[e["turn"]] = e
     pending = [e for _, e in sorted(lasts.items()) if e.get("status") in OPEN_RUNS]
     return pending[0] if pending else None
+
+
+def answers(record: dict[str, Any], sha: str, status: object) -> bool:
+    """A RECORD ALREADY CONCLUDED (the header): whether its verdict is this result's."""
+    verdict = record.get("verdict")
+    return (record.get("observed_sha") == sha and verdict != "not-launched"
+            and (type(status) is not int or (status == 0) == (verdict == "pass")))
 
 
 class Driver:
@@ -2577,6 +2596,15 @@ class Driver:
             return status, f"a person must wake {box} by hand: it has no waking NIC (wake-lab NEEDS A PERSON, manual wake)"
         return status or -1, f"the wake of {box} did not confirm it is up ({line or 'no wait line'})"
 
+    def concluded_record(self, request: str) -> dict[str, Any] | None:
+        """The request's record once concluded, empty while it is open or unknown; None when the registry was not read."""
+        done = listing(self.cfg, None, {"compact": True}, timeout=REGISTRY_WAIT)
+        records = records_of(done.out) if done.rc == 0 else None
+        if records is None:
+            return None
+        record = record_of(records, request)
+        return record if record is not None and record.get("state") == "concluded" else {}
+
     def conclude(self, worker: Worker, turn: int, message: str, what: Turn) -> None:
         lines: list[str] = []
         unreached = False
@@ -2627,14 +2655,26 @@ class Driver:
                 no_record = no_record and NO_RECORD in done.err.splitlines()
                 if done.rc == 0:
                     break
+            held: dict[str, Any] | None = {}
+            if not verdict:
+                held = self.concluded_record(request)
+                if held and answers(held, sha, status):
+                    verdict = str(held.get("verdict"))
             if not verdict:
                 relay = (", then relay to the worker: run future assigned commands under bg-run.sh new/start"
                          " (a Claude worker: spawn/wait) and report that record's directory as run, not its runs/"
                          " parent or a plain log directory; the run-record rule beside EXECUTION_RESULT in Requests also allows"
                          " tools/test-run.sh paths run last when the assignment itself is the project runner" if no_record else "")
+                record_says, todo = "", f"reconcile this completed run and conclude it by hand{relay}"
+                if held is None:
+                    record_says = " its record could not be read either;"
+                elif held:
+                    record_says = (f" its record is already concluded {held.get('verdict')} at {held.get('observed_sha') or 'no commit'},"
+                                   f" and the answer says exit {json.dumps(status)} at {sha};")
+                    todo = "a concluded record does not change, so find out which of the two holds and resume the worker by hand"
                 return self.attention(worker, turn, "result", f"{request} could not be concluded off {where} ({'; '.join(refusals)});"
-                                                              " worker was NOT resumed: reconcile this completed run and conclude it by hand"
-                                                              f"{relay}; do not rerun this completed command", message)
+                                                              f"{record_says} worker was NOT resumed: {todo};"
+                                                              " do not rerun this completed command", message)
             lines.append(f"EXECUTION_CONCLUDED {request} {verdict}")
         out = self.turn_file(worker, turn, "concluded.md")
         again = ("\n\nA not-launched request ran nothing: if you still need its run, send a new EXECUTION_REQUEST"
