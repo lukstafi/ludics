@@ -8208,6 +8208,17 @@ f = runfacts.whole_run(sys.argv[1]) or {}
 print(*(f.get(k) for k in ("kind", "command", "exit", "commit", "tree", "box", "control", "file")), repr(f.get("script")), sep="|")' "$lfacts")
 [ "$facts" = "leg|['tools/check.sh', 'a b', '{file}']|0|$lb|clean|testbox|$TMP/break.patch|$TMP/leg facts.txt|'one\ntwo\n'" ] && [ "$(cat "$lfacts/rc")" = 0 ] &&
   ok "a leg that is the run's own command leaves its facts there" || ko "the leg's facts: $facts; $(ls -A "$lfacts"); $(cat "$lfacts/log")"
+# ludics#2373: a longer --file is named by its size and SHA-256, and a copy of it kept.
+{ echo 'exec tools/check.sh'; printf '# alias %04d\n' {1..400}; } > "$TMP/long leg.sh"
+llong=$(bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" new "$TMP/leg runs") || ko "could not allocate a bg-run directory (setup)"
+"${FWL_ENV[@]}" bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" start "$llong" -- "$FW" execution leg --request leg-2291 \
+  --rev claude/topic --checkout "$lco" --worktree "$lwt" --file "$TMP/long leg.sh" -- bash '{file}' >/dev/null 2>&1
+facts=$("$HERE/../../scripts/py" -c 'import hashlib, sys; from ludics.prreview import runevidence
+data = open(sys.argv[2], "rb").read()
+line, whole = runevidence.evidence(sys.argv[1])
+print(whole, f", {len(data)} bytes, SHA-256 {hashlib.sha256(data).hexdigest()}, kept as `script` in the run directory; exit 0; " in line)' "$llong" "$TMP/long leg.sh")
+[ "$facts" = "True True" ] && cmp -s "$llong/script" "$TMP/long leg.sh" &&
+  ok "...a long script as its size and SHA-256, with a copy" || ko "the long script's facts: $facts; $(ls -A "$llong"); $(cat "$llong/log")"
 fixture_done leg-2291
 lreq leg-1063
 expect "the directory read for another request is refused, naming both" 1 \

@@ -152,7 +152,8 @@
 # the directory it runs in. A child of the command inherits it too, so a command that writes there
 # first checks that `cpid` names its own pid (the exec chain keeps it): `fleet-worker.sh execution
 # leg --request <id>`, and `execution slot --request <id>`, write `request` (below) that way, either
-# one `batch` (runfacts.py), and nothing else here reads BG_RUN_DIR.
+# one `batch` (runfacts.py). A slot further inside a live run with no `argv` adds its lines to `inner`
+# (runfacts.py, AN INNER BATCH), and nothing else here reads BG_RUN_DIR.
 #
 # `wait` polls every 5 s (BG_RUN_POLL, whole seconds) and returns the first settled verdict, or
 # the current one once --within seconds are spent (default: under the cap, THE SUBAGENT CAP). It
