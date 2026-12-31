@@ -471,12 +471,13 @@ other way, held, ALREADY or unknown leaves the whole call as it is without the f
 no place: its mark lapses (registry.py's PENDING_TTL) unless the worker's next request renews it.
 
 THE CHECK BEFORE THE SLOT (ludics#2257). A project may declare, for a need, a check that says whether a run
-could count for a merge (mergecheck.py). Each block of the call with that need that the registry does not
+could count for a merge (mergecheck.py); and its backend pin (leg.py's THE BACKEND PIN), which a leg reads
+only once it starts, refused runners that had been assigned (ludics#2410). Both are asked here. Each block of the call with that need that the registry does not
 already hold, and that does not say ``"merge_evidence": false``, is put to it at its requested revision (a
 ``head-of:`` branch's head now), after everything else that can hold the call and before any wake or
 reservation; again when a wake makes admission run again. The outcomes:
   - it could count, or the check could not say (``ASSIGN NOTE``): the block is asked as before;
-  - it could not: ``ASSIGN REFUSED``, and nothing of the call is asked. The message is then
+  - it could not: ``ASSIGN REFUSED``, and nothing of the call is asked, its other blocks included. The message is then
     ``EXECUTION_REFUSED <id>...`` with the check's own words, for the worker, handed over as an assignment is
     (stdout, ``--message``, ``--unstick``), and the call exits 0: the turn is answered. THE STATUS's
     ``refused`` names the blocks. The message says that nothing of the turn is reserved, so where that is not
@@ -486,6 +487,14 @@ The boundary: a call without ``--wave`` has no project file to read, and says so
 whose file cannot be read is not checked; a runner string a shell could change (runtimes.py's
 ``literal_argv``) is not put to the check, with a note; and a branch that moves between the check and its
 reservation is not checked again. A project that declares no check for the need is asked, and told, nothing.
+  THE BACKEND PIN is asked in the same place, with the same outcomes, of each ``runner`` block, a measurement's
+too, whose ``leg_options`` give neither ``--cpu`` nor ``--reads-no-config``, whatever its ``needs`` and
+``merge_evidence``. The rule and its reader are the leg's (``leg.pin_judged``), on the file at the requested commit,
+which is fetched into the wave's checkout as the merge check's is and under the same bound. A runner without a pin is refused, with
+the forms that satisfy it; a block both rules refuse is told both. Where the leg could still say otherwise the
+block goes on, with a note, and the leg decides: a commit that cannot be had here, a file this checkout cannot
+read (a newer one on the worker's box may), a runner string a shell could change. Not asked, and not said: a ``command``, sent as
+written even when it is a leg, and a call without ``--wave``, which names no checkout to read.
 
 THE BOARD / RECOVERY BOUNDARY. For a selected block with an explicit checkout, a successful
 run/window, or ASSIGN ALREADY from the registry, unions the pair (execution_host, checkout) into
@@ -1601,7 +1610,41 @@ def input_check(block: dict[str, Any], facts: Facts | None,
     return result
 
 
-def merge_check(cfg: Config, block: dict[str, Any], repository: str, facts: Facts | None,
+def requested_commit(block: dict[str, Any], head: Callable[[str], str | tuple[str, int]]) -> str | mergecheck.Unsaid:
+    """The commit THE CHECK BEFORE THE SLOT reads for the block; ``head`` answers a ``head-of:`` branch's."""
+    if (branch := revisions.head_of(block)) is None:
+        return block["requested_revision"]
+    try:
+        sha = head(branch)
+    except TimeoutError as exc:
+        return mergecheck.Unsaid(str(exc))
+    return sha if isinstance(sha, str) else mergecheck.Unsaid(one_line(sha[0]))
+
+
+SHELL_WORDS = mergecheck.Unsaid("a shell could change its runner's words: give runner as an array")
+
+
+def pin_check(block: dict[str, Any], facts: Facts | None, head: Callable[[str], str | tuple[str, int]],
+              left: Callable[[], float]) -> mergecheck.Refused | mergecheck.Unsaid | None:
+    """THE CHECK BEFORE THE SLOT's backend pin of one block: None where its leg would pass it, or nothing is asked."""
+    if "runner" not in block or facts is None or {"--cpu", "--reads-no-config"}.intersection(block.get("leg_options", [])):
+        return None
+    if (argv := runtimes.literal_argv(block)) is None:
+        return SHELL_WORDS
+    if isinstance(sha := requested_commit(block, head), mergecheck.Unsaid):
+        return sha
+    try:
+        if not inputs.have(facts.checkout, sha, left):
+            return mergecheck.Unsaid(f"commit {sha} is not in the wave checkout, nor could it be fetched from origin")
+        rc, said = leg.pin_judged(facts.checkout, sha, argv, left())
+    except (OSError, ValueError) as exc:  # the budget's end, or a word no argv can hold
+        return mergecheck.Unsaid(one_line(str(exc)))
+    if rc == leg.UNPINNED:
+        return mergecheck.Refused([one_line(said)])
+    return mergecheck.Unsaid(one_line(said) or f"its reader ended with exit {rc}") if rc else None
+
+
+def merge_check(block: dict[str, Any], facts: Facts | None, head: Callable[[str], str | tuple[str, int]],
                 left: Callable[[], float]) -> mergecheck.Refused | mergecheck.Unsaid | None:
     """THE CHECK BEFORE THE SLOT (the header) of one block: None where it could count, or nothing is asked."""
     if "needs" not in block or not block.get("merge_evidence", True):
@@ -1611,14 +1654,28 @@ def merge_check(cfg: Config, block: dict[str, Any], repository: str, facts: Fact
     if (command := facts.order.checks.get(block["needs"])) is None:
         return None
     if (argv := runtimes.literal_argv(block)) is None:
-        return mergecheck.Unsaid("a shell could change its runner's words: give runner as an array")
-    sha: str | tuple[str, int] = block["requested_revision"]
-    try:
-        if branch := revisions.head_of(block):
-            sha = revisions.branch_head(repository, branch, min(left(), execution.gh_timeout(cfg)))
-    except TimeoutError as exc:
-        return mergecheck.Unsaid(str(exc))
-    return mergecheck.ask(facts.checkout, sha, command, argv, left) if isinstance(sha, str) else mergecheck.Unsaid(one_line(sha[0]))
+        return SHELL_WORDS
+    sha = requested_commit(block, head)
+    return mergecheck.ask(facts.checkout, sha, command, argv, left) if isinstance(sha, str) else sha
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """One rule of THE CHECK BEFORE THE SLOT refusing one block, with its words."""
+    block: dict[str, Any]
+    rule: str  # "merge-check" or "backend pin"
+    said: list[str]
+
+    def line(self) -> str:
+        return (f"{one_line(execution.shown(self.block['request_id']))}: the project's {self.rule} refuses it:"
+                f" {quoted(' '.join(self.said))[:400]}")
+
+    def text(self) -> str:
+        """The worker's paragraph. The rule's lines are indented, so none reads as a marker."""
+        block, at = self.block, f"in .github/fleet-leg, at {self.block['requested_revision']}"
+        why = (f"the project's own check says this run could not count for a merge (merge-check {block['needs']} {at})"
+               if self.rule == "merge-check" else f"its leg would refuse it at its start, by the project's backend pin ({at})")
+        return "\n".join((f"EXECUTION_REFUSED {block['request_id']}: {why}:", *(f"    {line}" for line in self.said)))
 
 
 def quoted(text: str) -> str:
@@ -1627,14 +1684,14 @@ def quoted(text: str) -> str:
     return text.replace("ASSIGN ", "\\u0041SSIGN ")
 
 
-def refusal_text(refusals: list[tuple[dict[str, Any], list[str]]]) -> str:
-    """The worker's message of THE CHECK BEFORE THE SLOT. The check's lines are indented, so none reads as a marker."""
-    texts = ["\n".join((f"EXECUTION_REFUSED {block['request_id']}: the project's own check says this run could not count for a"
-                        f" merge (merge-check {block['needs']} in .github/fleet-leg, at {block['requested_revision']}):",
-                        *(f"    {line}" for line in said))) for block, said in refusals]
-    return "\n\n".join((*texts, "Nothing is reserved, for any request of this turn. Send every one of its blocks again, with a runner"
-                                 " the check accepts. To run one as it is, knowing that it is no merge evidence, add"
-                                 ' "merge_evidence": false to its block.'))
+def refusal_text(refusals: list[Refusal]) -> str:
+    """The worker's message of THE CHECK BEFORE THE SLOT."""
+    closing = ("Nothing is reserved, for any request of this turn. Send every one of its blocks again, each refused one"
+               " changed as its refusal says.")
+    if any(refusal.rule == "merge-check" for refusal in refusals):
+        closing += (" To run one that the merge-check refuses as it is, knowing that it is no merge evidence, add"
+                    ' "merge_evidence": false to its block.')
+    return "\n\n".join((*(refusal.text() for refusal in refusals), closing))
 
 
 def wave_branches(directory: str) -> set[str] | str:
@@ -2697,22 +2754,30 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                 refused.append(f"{shown_id}: {why}")
         return refused
 
-    def uncounted(listed: list[dict[str, Any]]) -> list[tuple[dict[str, Any], list[str]]]:
-        """THE CHECK BEFORE THE SLOT over the blocks this call would ask: each refused one, said, with the check's words."""
-        refused: list[tuple[dict[str, Any], list[str]]] = []
+    def uncounted(listed: list[dict[str, Any]]) -> list[Refusal]:
+        """THE CHECK BEFORE THE SLOT over the blocks this call would ask: each rule's refusal of one, said."""
+        refused: list[Refusal] = []
         left = mergecheck.Budget().left
+
+        @functools.cache
+        def head(branch: str) -> str | tuple[str, int]:
+            return revisions.branch_head(base_fields["repository"], branch, min(left(), execution.gh_timeout(cfg)))
+
         for block in asking:
             if not would_ask(listed, block, base_fields):
                 continue
-            shown_id = one_line(execution.shown(block["request_id"]))
-            match merge_check(cfg, block, base_fields["repository"], facts, left):
-                case mergecheck.Unsaid(why=why):
-                    err(f"ASSIGN NOTE {shown_id}: whether it could count for a merge is not known ({quoted(why)}); asked as before")
-                case mergecheck.Refused(said=said):
-                    err(f"ASSIGN REFUSED {shown_id}: the project's merge-check refuses it: {quoted(' '.join(said))[:400]}; nothing asked")
-                    refused.append((block, said))
-                case None:
-                    pass
+            for rule, unknown, answer in (
+                    ("backend pin", "whether its leg would pass the project's backend pin", pin_check(block, facts, head, left)),
+                    ("merge-check", "whether it could count for a merge", merge_check(block, facts, head, left))):
+                match answer:
+                    case mergecheck.Unsaid(why=why):
+                        shown_id = one_line(execution.shown(block["request_id"]))
+                        err(f"ASSIGN NOTE {shown_id}: {unknown} is not known ({quoted(why)}); asked as before")
+                    case mergecheck.Refused(said=said):
+                        refused.append(Refusal(block, rule, said))
+                        err(f"ASSIGN REFUSED {refused[-1].line()}; nothing asked")
+                    case None:
+                        pass
         return refused
 
     def held_call(listed: list[dict[str, Any]]) -> int | None:
@@ -2724,10 +2789,9 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
             # The message speaks for the whole turn, so the call must cover it, and the registry hold none of it.
             if not stopped and selected == blocks and not any(
                     answering(listed, i) or execution.record_of(listed, i) for i in ids):
-                status.refused = [block["request_id"] for block, _ in refused]
+                status.refused = list(dict.fromkeys(refusal.block["request_id"] for refusal in refused))
                 return finish(hand_over(refusal_text(refused), "nothing is reserved"))
-            held = [f"{one_line(execution.shown(block['request_id']))}: the project's merge-check refuses it: {quoted(' '.join(said))[:400]}"
-                    " (its worker is not told: this call does not answer the whole turn)" for block, said in refused]
+            held = [f"{refusal.line()} (its worker is not told: this call does not answer the whole turn)" for refusal in refused]
         return finish(ASSIGN_ACTION_REQUIRED, ACTION_REQUIRED_LINE + "; ".join(stopped + held)) if held else None
 
     if (ended := held_call(records)) is not None:

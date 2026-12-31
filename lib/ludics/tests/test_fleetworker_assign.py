@@ -2725,7 +2725,7 @@ esac"""
         """What wave drive reads (stdout, stderr, status, exit) and what the registry is sent, with the check's code
         failing any call that reaches it."""
         file, status = os.path.join(self.dir, "m.md"), os.path.join(self.dir, "s.json")
-        request = self.ran("@x/slow", requested_revision="head-of:topic")
+        request = self.ran("@x/slow", requested_revision="head-of:topic", leg_options=["--cpu"])  # asked for no backend pin
         for declared in ("run-writes-gib 0", 'merge-check other sh tools/check.sh "$@"'):
             with (self.subTest(declared=declared), mock.patch.object(mergecheck, "ask", side_effect=AssertionError),
                   mock.patch.object(inputs, "git", side_effect=AssertionError)):
@@ -2739,6 +2739,101 @@ esac"""
                 self.assertEqual(self.status(status), {"exit": 0, "unstick": "landed", "tally": [], "lease_lost": "", "asleep": []})
                 self.assertNotIn("merge_evidence", json.dumps(self.payloads))
                 self.head.assert_not_called()
+
+    # A fixture project's pins; ``ran``'s runner is `env B=cc tools/run ...`, which satisfies neither.
+    PINS = "pin-flag --on\npin-env BACKEND"
+    FORMS = "asks for one of: --on <backend>, env BACKEND=<backend>;"
+
+    def test_an_unpinned_runner_goes_back_with_the_forms_and_takes_nothing(self) -> None:
+        """THE BACKEND PIN (ludics#2410): the worker is told what is missing, its pinned sibling waits with it, and
+        neither the need nor what the run is for exempts a block."""
+        file, status = os.path.join(self.dir, "m.md"), os.path.join(self.dir, "s.json")
+        self.tip = self.declare(self.PINS)
+        plain = {key: value for key, value in self.ran("@x").items() if key != "needs"}
+        for request in (self.ran("@x"), plain, {**plain, "kind": "measurement"}, self.ran("@x", merge_evidence=False),
+                        self.ran("@x", leg_options=["--gpu"]), self.ran("@x", requested_revision="head-of:topic"),
+                        self.ran("x", runner="tools/run --on"), self.ran("x", runner=["sh", "-c", "tools/run --on cc"])):
+            with self.subTest(request=request):
+                self.unsticks.clear()
+                rc, out, err = self.place(self.ran("--on", "cc", request="b"), request,
+                                          extra=["--message", file, "--unstick", "far", WORKER, "--status", status])
+                self.assertEqual((rc, self.calls, self.placements, self.unsticks), (0, [], [], [("far", WORKER, file)]), err)
+                self.assertTrue(out.startswith("EXECUTION_REFUSED a: its leg would refuse it at its start, by the project's backend"
+                                               f" pin (in .github/fleet-leg, at {request['requested_revision']}):\n    this leg may hold the GPU"), out)
+                self.assertIn(self.FORMS, out)
+                self.assertIn('{"leg_options":["--cpu"]}', out)
+                self.assertIn("Nothing is reserved, for any request of this turn. Send every one of its blocks again", out)
+                for wrong in ("merge_evidence", "reconciles", "EXECUTION_ASSIGNED"):  # of another rule, or of a leg that was assigned
+                    self.assertNotIn(wrong, out)
+                self.assertIn("ASSIGN REFUSED a: the project's backend pin refuses it: this leg may hold the GPU", err)
+                self.assertEqual({k: self.status(status).get(k) for k in ("exit", "unstick", "refused")},
+                                 {"exit": 0, "unstick": "landed", "refused": ["a"]})
+
+    def test_a_runner_the_leg_would_pass_is_assigned_with_no_word_of_the_pin(self) -> None:
+        self.tip = self.declare(self.PINS)
+        command = {key: value for key, value in block("a", "tuf", command="tools/run", requested_revision=self.tip).items()}
+        for request in (self.ran("--on", "cc"), self.ran("--on=cc"), self.ran("x", runner="env BACKEND=cc tools/run"),
+                        self.ran("x", leg_options=["--cpu"]), self.ran("x", leg_options=["--reads-no-config"]), command):
+            with self.subTest(request=request):
+                self.calls.clear()
+                rc, _, err = self.place(request)
+                self.assertEqual((rc, self.calls, "pin" in err), (0, [["execution", "run", "a"]], False), err)
+        self.calls.clear()
+        rc, _, err = self.place(self.ran("x"), wave=False)
+        self.assertEqual((rc, self.calls, "pin" in err), (0, [["execution", "run", "a"]], False), err)
+
+    def test_the_pin_is_the_requested_commits_not_mains(self) -> None:
+        pinned = self.declare(self.PINS)
+        bare = self.declare("run-writes-gib 0")
+        self.git("rm", "-q", "--cached", ".github/fleet-leg")
+        none = self.git("commit-tree", self.git("write-tree"), "-m", "no file")
+        for main, asked, refused in ((bare, pinned, True), (pinned, bare, False), (pinned, none, False)):
+            with self.subTest(main=main, asked=asked):
+                self.git("update-ref", "refs/remotes/origin/main", main)
+                self.calls.clear()
+                self.tip = asked
+                rc, out, err = self.place(self.ran("x"))
+                self.assertEqual((rc, out.startswith("EXECUTION_REFUSED a:"), len(self.calls)), (0, refused, 0 if refused else 1), err)
+                self.assertNotIn("ASSIGN NOTE", err)
+
+    def test_a_pin_that_cannot_be_judged_here_is_left_to_the_leg(self) -> None:
+        pinned = self.declare(self.PINS)
+        future = self.commit({".github/fleet-leg": f"requires-grammar 999\n{self.PINS}"})
+        binary = self.commit({".github/fleet-leg": f"{self.PINS}\n\0"})
+        cases: list[tuple[dict[str, Any], str]] = [
+            (self.ran("x", requested_revision="0" * 39 + "1"), "nor could it be fetched"), (self.ran("x", requested_revision=future), "requires grammar 999"),
+            (self.ran("x", requested_revision=binary), "holds NUL bytes"), (self.ran("x", requested_revision=pinned, runner="tools/run $PIN"), "give runner as an array"),
+            (self.ran("x\0", requested_revision=pinned), "null byte")]
+        for request, why in cases:
+            with self.subTest(why=why):
+                self.calls.clear()
+                rc, _, err = self.place(request)
+                self.assertEqual((rc, self.calls), (0, [["execution", "run", "a"]]), err)
+                self.assertRegex(err, f"ASSIGN NOTE a: whether its leg would pass the project's backend pin is not known \\(.*{why}.*\\); asked as before")
+        with mock.patch.object(mergecheck, "BUDGET", 0.0):
+            self.calls.clear()
+            rc, _, err = self.place(self.ran("x", requested_revision=pinned))
+        self.assertEqual((rc, len(self.calls)), (0, 1), err)
+        self.assertIn("backend pin is not known (the 0 s for this call's checks ran out)", err)
+
+    def test_a_block_both_rules_refuse_is_told_both_at_once(self) -> None:
+        self.tip = self.declare(f"{self.PINS}\n{self.LINE}")
+        status = os.path.join(self.dir, "s.json")
+        rc, out, err = self.place(self.ran("@x/slow", requested_revision="head-of:topic"), extra=["--status", status])
+        self.assertEqual((rc, self.calls, out.count("EXECUTION_REFUSED a: ")), (0, [], 2), err)
+        self.assertIn(self.FORMS, out)
+        self.assertIn("\n    check: use runtest\n", out)
+        self.assertEqual((out.count("Nothing is reserved"), out.count('"merge_evidence": false')), (1, 1))
+        self.assertEqual(self.status(status)["refused"], ["a"])
+        self.head.assert_called_once()
+
+    def test_an_unpinned_runner_beside_a_dispatched_sibling_goes_to_the_coordinator(self) -> None:
+        self.tip = self.declare(self.PINS)
+        sibling = owed("b")
+        held = {"request_id": "b", "state": "running", "request": {**BASE, **sibling, "worker": WORKER}, "checkout": sibling["checkout"]}
+        rc, out, err = self.place(self.ran("x"), sibling, records=[held])
+        self.assertEqual((rc, out, self.calls), (ASSIGN_ACTION_REQUIRED, "", []), err)
+        self.assertRegex(err.splitlines()[-1], "^ASSIGN ACTION REQUIRED a: the project's backend pin refuses it: .*env BACKEND=<backend>")
 
     def test_a_run_that_is_no_merge_evidence_is_assigned_unasked(self) -> None:
         rc, out, err = self.place(self.ran("@x/slow", merge_evidence=False))
