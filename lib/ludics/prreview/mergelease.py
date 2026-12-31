@@ -50,8 +50,8 @@ class _Unanswered(cli.Exit):
 
 
 class MergeLease:
-    """``wait``: how long acquisition may take, ``WAIT`` by default. ``turn``: a merge turn
-    (merge.py's MERGE LEASE), whose long wait rides out an anchor that gives no answer for less than ``TTL``."""
+    """``wait``: how long acquisition may take, ``WAIT`` by default; it rides out an anchor that gives no
+    answer for less than ``TTL``. ``turn``: a merge turn (merge.py's TURNS)."""
 
     def __init__(self, repo: str, pr: str, *, wait: float | None = None, turn: bool = False) -> None:
         self._wait = wait
@@ -107,7 +107,7 @@ class MergeLease:
             try:
                 reply = self._call("take", timeout=min(_CALL_TIMEOUT, max(1, remaining)))
             except cli.Exit as exc:
-                if not (self.turn and isinstance(exc, _Unanswered)) or clock.time() - answered >= TTL:
+                if not isinstance(exc, _Unanswered) or clock.time() - answered >= TTL:
                     fail(exc.rc, f"NOT merging {self.subject}: {exc.message}")
                 clock.sleep(_POLL)
                 continue

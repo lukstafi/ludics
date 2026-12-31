@@ -482,10 +482,10 @@ class ClientLease(unittest.TestCase):
         self.assertIn("held by owner/name#8", refused.exception.message)
         self.assertEqual(call.call_args_list, [mock.call("take", timeout=10), mock.call("take", timeout=5)])
 
-    def test_a_turn_rides_out_a_short_silence_and_never_enters_on_a_long_one(self) -> None:
-        """#1921: a silent anchor says nothing of a holder another box may be renewing for."""
+    def test_a_waiter_rides_out_a_short_silence_and_never_enters_on_a_long_one(self) -> None:
+        """#1921, and #2407 for a lease that is no turn: a silent anchor says nothing of a holder another box may be renewing for."""
         silent, taken = [255, 124, 255], proc.Completed(0, "taken\n", "")
-        for rcs, turn, entered in ((silent, True, True), (silent, False, False), ([255] * 60, True, False),
+        for rcs, turn, entered in ((silent, True, True), (silent, False, True), ([255] * 60, True, False), ([255] * 60, False, False),
                                    ([1], True, False), ([127], True, False)):
             with self.subTest(rcs=rcs[:3], turn=turn):
                 elapsed = 0.0
