@@ -50,8 +50,8 @@ class _Unanswered(cli.Exit):
 
 
 class MergeLease:
-    """``wait``: how long acquisition may take, ``WAIT`` by default; it rides out an anchor that gives no
-    answer for less than ``TTL``. ``turn``: a merge turn (merge.py's TURNS)."""
+    """``wait``: how long acquisition may take, ``WAIT`` by default. ``turn``: a merge turn
+    (merge.py's MERGE LEASE), whose long wait rides out an anchor that gives no answer for less than ``TTL``."""
 
     def __init__(self, repo: str, pr: str, *, wait: float | None = None, turn: bool = False) -> None:
         self._wait = wait
@@ -98,26 +98,20 @@ class MergeLease:
         wait = WAIT if self._wait is None else self._wait
         deadline = answered + wait
         holder = ""
-        silent = False
         while True:
             remaining = deadline - clock.time()
             if remaining < 1 and holder:
                 fail(1, f"NOT merging {self.subject}: merge lease wait ran out after {int(wait)}s on {self._anchor}",
                      f"while held by {shlex.quote(self.repo)}#{holder}. Re-run merge.")
-            allowance = answered + TTL - clock.time()
             started = _lease_time()
             try:
-                reply = self._call("take", timeout=min(_CALL_TIMEOUT, max(1, min(remaining, allowance))))
+                reply = self._call("take", timeout=min(_CALL_TIMEOUT, max(1, remaining)))
             except cli.Exit as exc:
-                allowance = answered + TTL - clock.time()
-                if not isinstance(exc, _Unanswered) or allowance <= _POLL:
+                if not (self.turn and isinstance(exc, _Unanswered)) or clock.time() - answered >= TTL:
                     fail(exc.rc, f"NOT merging {self.subject}: {exc.message}")
-                if not silent:
-                    silent = True
-                    warn(f"{self.subject}: {exc.message} Waiting up to {int(allowance)}s for {self._anchor} to answer")
                 clock.sleep(_POLL)
                 continue
-            answered, silent = clock.time(), False
+            answered = clock.time()
             if _TAKE.fullmatch(reply) is None:
                 fail(3, f"NOT merging {self.subject}: merge lease take received an unrecognized answer from {self._anchor}.")
             status, _, pr = reply.rstrip("\n").partition("\t")

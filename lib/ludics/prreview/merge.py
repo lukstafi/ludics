@@ -106,11 +106,9 @@ holder current. An unanswered renewal leaves the current proof usable until its 
 holder's token expires, and a waiter can take over. The wait for the lease is what is left of
 ``--wait``, at least 1800 seconds, and the line that starts it says how long (#2407). The build that
 passed before it is used if the base has not moved, and refreshed if it has. No later call takes it
-over. A waiter rides out an anchor that gives no answer, which it says, but tries no more once the
-lease's 120 seconds since the last answer would have passed, and refuses: not reaching the anchor says nothing of the holder, which may be renewing. A wait that runs
-out or an expired or lost lease refuses a new merge write. Removing the config line restores unleased
-merges. Roll out the reader on every merging box, then drain in-flight merges before enabling it. Older
-readers reject the new config line and exit 2.
+over. A wait that runs out or an expired or lost lease refuses a new merge write. Removing the config
+line restores unleased merges. Roll out the reader on every merging box, then drain in-flight merges
+before enabling it. Older readers reject the new config line and exit 2.
 
 TURNS (#1921). Where the default branch has ``.github/ship-pr-merge-turns`` (mergebuild.py's MERGE
 TURNS) and the build config has no ``lease fleet``, a merge takes the same lease BEFORE it reads the
@@ -118,8 +116,10 @@ base, build or no build, so no merge that takes turns can land during another's 
 again once the lease is held. The wait for a turn is what is left of ``--wait``, at least 7200
 seconds. A turn makes one attempt at a slot, whose waits ``--wait`` does not lengthen: a slot that does not start
 the build ends the merge with exit 3, which frees the lease, and the caller runs the merge again. The order
-is always lease, then slot. While the anchor is down these merges stop, until it is back or a push or a
-web merge removes the file. A caller from before this file existed takes no turn: it merges as before, and can
+is always lease, then slot. A turn rides out an anchor that gives no answer for less than the lease's
+120 seconds, and then refuses: not reaching the anchor says nothing of the holder, which may be
+renewing. While the anchor is down these merges therefore stop, until it is back or a push or a web
+merge removes the file. A caller from before this file existed takes no turn: it merges as before, and can
 make a holder refresh. Waiters poll, so turns are not first come, first served.
 
 The lease cannot fence web merges, direct pushes, deferred auto-merges or any other writer outside

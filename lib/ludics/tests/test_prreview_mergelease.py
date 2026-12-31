@@ -482,10 +482,10 @@ class ClientLease(unittest.TestCase):
         self.assertIn("held by owner/name#8", refused.exception.message)
         self.assertEqual(call.call_args_list, [mock.call("take", timeout=10), mock.call("take", timeout=5)])
 
-    def test_a_waiter_rides_out_a_short_silence_and_never_enters_on_a_long_one(self) -> None:
-        """#1921, and #2407 for a lease that is no turn: a silent anchor says nothing of a holder another box may be renewing for."""
+    def test_a_turn_rides_out_a_short_silence_and_never_enters_on_a_long_one(self) -> None:
+        """#1921: a silent anchor says nothing of a holder another box may be renewing for."""
         silent, taken = [255, 124, 255], proc.Completed(0, "taken\n", "")
-        for rcs, turn, entered in ((silent, True, True), (silent, False, True), ([255] * 60, True, False), ([255] * 60, False, False),
+        for rcs, turn, entered in ((silent, True, True), (silent, False, False), ([255] * 60, True, False),
                                    ([1], True, False), ([127], True, False)):
             with self.subTest(rcs=rcs[:3], turn=turn):
                 elapsed = 0.0
@@ -508,42 +508,7 @@ class ClientLease(unittest.TestCase):
                 self.assertEqual(inside, entered)
                 self.assertEqual(None if refused is None else refused.rc, None if entered else 3)
                 if len(rcs) > 3:
-                    self.assertEqual(elapsed, mergelease.TTL - 5, "the next try would be at the limit")
-
-    def test_a_silence_is_announced_and_no_try_starts_at_its_limit(self) -> None:
-        """#2407: calls that each take ssh's 15 s, and an anchor that would answer the first one made at
-        the limit; with a holder known, and with none."""
-        for known in (True, False):
-            for back_at, entered in ((mergelease.TTL, False), (100, True)):
-                with self.subTest(known=known, back_at=back_at):
-                    elapsed = 0.0
-
-                    def advance(seconds: float) -> None:
-                        nonlocal elapsed
-                        elapsed += seconds
-
-                    def take(action: str, *, timeout: float = 0) -> str:
-                        if action != "take":
-                            return "released\n"
-                        if known and elapsed == 0:
-                            return "held\t8\n"
-                        if elapsed >= back_at:
-                            return "taken\n"
-                        self.assertLessEqual(elapsed + timeout, mergelease.TTL)
-                        advance(min(15, timeout))
-                        raise mergelease._Unanswered(3, "no answer.")  # pyright: ignore[reportPrivateUsage]
-
-                    log, inside = io.StringIO(), False
-                    lease = mergelease.MergeLease("owner/name", "7", wait=3600)
-                    with mock.patch.object(lease, "_call", side_effect=take), contextlib.redirect_stderr(log):
-                        try:
-                            with lease.held(FuncClock(time=lambda: elapsed, sleep=advance)):
-                                inside = True
-                        except cli.Exit as exc:
-                            self.assertEqual(exc.rc, 3)
-                    self.assertEqual(inside, entered)
-                    self.assertLessEqual(elapsed, mergelease.TTL)
-                    self.assertEqual(log.getvalue().count(f"no answer. Waiting up to {100 if known else 105}s for local to answer"), 1)
+                    self.assertGreaterEqual(elapsed, mergelease.TTL)
 
     def test_a_turns_wait_that_runs_out_refuses(self) -> None:
         elapsed = 0.0
