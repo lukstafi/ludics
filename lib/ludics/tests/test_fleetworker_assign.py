@@ -2824,6 +2824,9 @@ esac"""
         self.assertIn(self.FORMS, out)
         self.assertIn("\n    check: use runtest\n", out)
         self.assertEqual((out.count("Nothing is reserved"), out.count('"merge_evidence": false')), (1, 1))
+        self.assertTrue(out.endswith(" That lifts the merge-check alone: a backend pin still applies.\n"), out)
+        rc, out, err = self.place(self.ran("@x/slow", merge_evidence=False))
+        self.assertEqual((rc, self.calls, out.count("EXECUTION_REFUSED a: "), self.FORMS in out), (0, [], 1, True), err)
         self.assertEqual(self.status(status)["refused"], ["a"])
         self.head.assert_called_once()
 

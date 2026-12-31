@@ -6367,7 +6367,7 @@ fixture_done as-part
 git -C "$as_repo" rm -qr tools && git -C "$as_repo" commit -qm "no merge check" || ko "could not remove the merge check (setup)"
 # ludics#2410: THE BACKEND PIN of the requested commit, asked before the reservation by the leg's own reader.
 printf 'pin-env BACKEND\n' > "$as_repo/.github/fleet-leg" && git -C "$as_repo" commit -qam "backend pin" &&
-  as_count=$(git -C "$as_repo" rev-parse HEAD) || ko "could not stage the backend pin (setup)"
+  git -C "$as_repo" update-ref refs/remotes/origin/main HEAD && as_count=$(git -C "$as_repo" rev-parse HEAD) || ko "could not stage the backend pin (setup)"
 as_counted as-pin full
 [ "$rc" -eq 0 ] && grep -q '^EXECUTION_REFUSED as-pin: ' <<<"$msg" && grep -q 'asks for one of: env BACKEND=<backend>;' <<<"$msg" &&
   ! grep -q '^EXECUTION_ASSIGNED' <<<"$msg" && [ -z "$(state_as as-pin)" ] &&

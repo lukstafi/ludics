@@ -1692,6 +1692,8 @@ def refusal_text(refusals: list[Refusal]) -> str:
     if any(refusal.rule == "merge-check" for refusal in refusals):
         closing += (" To run one that the merge-check refuses as it is, knowing that it is no merge evidence, add"
                     ' "merge_evidence": false to its block.')
+        if any(refusal.rule == "backend pin" for refusal in refusals):
+            closing += " That lifts the merge-check alone: a backend pin still applies."
     return "\n\n".join((*(refusal.text() for refusal in refusals), closing))
 
 
