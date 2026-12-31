@@ -2912,6 +2912,14 @@ if [ "$rc" -eq 1 ] && [ "$(red_verdicts)" = 'ONE MISSED TWO MISSED THREE killed 
 else
   ko "RUN_AGAINST_BASE_RED: rc=$rc, [$(red_verdicts)] -- $out"
 fi
+# So does every --build-failed (#2411), which the variable gives way to in the same manner.
+unbuilt() { sed -nE 's/^run-against-base: batch: \[[1-3]\] ([A-Z]+): MISSED, exit 1 \(the build failed\), .*/\1/p' <<<"$out" | tr '\n' ' '; }
+RUN_AGAINST_BASE_BUILD_FAILED='^THREE:' run_rab --command --mutants "$TMP/m.toml" --build-failed '^ONE:' --build-failed '^TWO:' -- sh -c "$red_cmd"
+if [ "$rc" -eq 1 ] && [ "$(unbuilt)" = 'ONE TWO ' ]; then
+  ok "of two --build-failed patterns either one names a failed build, and the variable's then does not"
+else
+  ko "two --build-failed patterns: rc=$rc, [$(unbuilt)] -- $out"
+fi
 # Joined, `(ONE` and `x)` would be one good expression.
 for bad in '[' '(ONE'; do
   run_rab --command --mutants "$TMP/m.toml" --red '^ONE:' --red "$bad" --red 'x)' -- sh -c "$red_cmd"
@@ -2938,10 +2946,10 @@ build_says() { # LABEL FIRST'S-CAUSE: the two verdicts, and the exit status of a
     ko "$1: rc=$rc -- $out"
   fi
 }
-run_rab --command --mutants "$TMP/m.toml" --build-failed '^NOT BUILT' --build-failed '^BUILD:' -- sh -c "$build_cmd"
+run_rab --command --mutants "$TMP/m.toml" --build-failed '^BUILD:' -- sh -c "$build_cmd"
 build_says "a mutant whose build failed is reported so, and one that a test noticed is not" ' (the build failed)'
 if grep -qE '^\| 1 \| does not build \|.*\| MISSED, exit 1 \(the build failed\), nothing red,' <<<"$out"; then ok "...in the table too"; else ko "the table: $out"; fi
-RUN_AGAINST_BASE_BUILD_FAILED='^BUILD:' run_rab --jobs 2 --command --mutants "$TMP/m.toml" -- sh -c "$build_cmd"
+RUN_AGAINST_BASE_MEMORY=100 RUN_AGAINST_BASE_BUILD_FAILED='^BUILD:' run_rab --jobs 2 --command --mutants "$TMP/m.toml" -- sh -c "$build_cmd"
 build_says "...by RUN_AGAINST_BASE_BUILD_FAILED, and side by side" ' (the build failed)'
 run_rab --command --mutants "$TMP/m.toml" -- sh -c "$build_cmd"
 build_says "...and with no line named the report reads as it did" ''
@@ -2952,11 +2960,33 @@ if [ "$rc" -eq 0 ] && grep -qxF 'run-against-base: batch: [1] scripts/lib.sh: s/
 else
   ko "a sed line that does not build: rc=$rc -- $out"
 fi
+# A command whose last line has no end: what the helper says next is no part of it.
+printf '%s\n' 'lib.sh s/+/-/' >"$BM"
+run_rab --command --mutants "$BM" --tally BUILD_FAILED --build-failed BUILD_FAILED -- sh -c 'printf "FAIL: add"; exit 1'
+if [ "$rc" -eq 0 ] && grep -qxF 'run-against-base: batch: [1] scripts/lib.sh: s/+/-/: killed, exit 1, 1 red' <<<"$out" \
+  && grep -qxF 'run-against-base: batch: [1]   FAIL: add' <<<"$out"; then
+  ok "after a last line with no end, the helper's own words are neither a failed build nor part of a red line"
+else
+  ko "the helper's words after an unended line: rc=$rc -- $out"
+fi
+run_rab --command --mutants "$BM" --build-failed '^BUILD_FAILED$' -- sh -c 'printf BUILD_FAILED; exit 1'
+if [ "$rc" -eq 0 ] && grep -qxF 'run-against-base: batch: [1] scripts/lib.sh: s/+/-/: killed, exit 1 (the build failed), nothing red' <<<"$out"; then
+  ok "...such a last line is read whole"
+else
+  ko "an unended line that names a failed build: rc=$rc -- $out"
+fi
+printf '%s\n' '[[mutant]]' 'name = "minus"' 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "$1 + $2"' 'new = "$1 - $2"' >"$TMP/m.toml"
+# shellcheck disable=SC2016 # expanded by the inner sh
+run_rab --command --mutants "$TMP/m.toml" --build-failed BUILD_FAILED -- sh -c '. scripts/lib.sh; printf BUILD_FAILED; [ "$(add 2 3)" = 5 ]'
+if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: batch: [1] minus: MISSED, exit 1, nothing red, no red line names add 2 3' <<<"$out"; then
+  ok "...and does not count when the run with no mutant ended in it too"
+else
+  ko "an unended line of both runs: rc=$rc -- $out"
+fi
 for bad in '' '['; do
   run_rab --command --mutants "$TMP/m.toml" --build-failed '^BUILD:' --build-failed "$bad" -- sh -c "$build_cmd"
   spec_refusal "--build-failed $(printf '%q' "$bad")" --build-failed
 done
-printf '%s\n' '[[mutant]]' 'name = "minus"' 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "$1 + $2"' 'new = "$1 - $2"' >"$TMP/m.toml"
 run_rab test-toy.sh --mutants "$TMP/m.toml"
 if [ "$rc" -eq 0 ] && cap_says 60; then ok "...at 60 s for a quick suite"; else ko "the cap's floor: rc=$rc -- $out"; fi
 run_rab test-toy.sh --mutants "$TMP/m.toml" --timeout 0

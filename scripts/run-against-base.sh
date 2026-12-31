@@ -2027,6 +2027,9 @@ else
   wait "$teepid" 2>/dev/null
 fi
 teepid=
+# The suite's last line may have no end. This helper's next line would then continue it, and a batch, which
+# knows this helper's lines by how they start, would read the two as one line of the suite's (#2411).
+[ ! -s "$LOG" ] || [ "$(tail -c 1 "$LOG" | wc -l)" -eq 1 ] || echo
 [ "$tee_rc" = 0 ] || die "capturing the suite's output failed (tee: $tee_rc); its exit $rc is not a result"
 
 # For a `lib/` unittest suite, Python 3.12+ exits 5 (`NO TESTS RAN`) when 0 tests ran (e.g. a
