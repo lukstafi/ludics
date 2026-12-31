@@ -928,6 +928,11 @@ class Gate:
         self._round_runs = [run for run in runs if run not in self._superseded_runs]
         return self._round_runs
 
+    @property
+    def runs_unread(self) -> str | None:
+        """The failure line of the round's last run read, empty where gh failed without a word; None: it did not fail."""
+        return self._round_runs_failure
+
     def run_superseded(self, rid: str) -> bool:
         """Only a positive replacement retires a recovery wait. A missing run is no proof."""
         return any(run.rid == rid for run in self._superseded_runs)

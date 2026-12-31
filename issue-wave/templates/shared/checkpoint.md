@@ -26,7 +26,7 @@ checkpoint, and a second when the first is blocking — or, when task acceptance
    - `MERGE CLEARED <PR number> <head sha>`: merge that head. A push after it is a new head, so
      ask again before merging it.
    - `MERGE NOT CLEARED <PR number> <head sha>`: blocking findings remain, or review threads
-     are still open (it names them, and no review ran). Fix or rebut each, reply on the PR and
+     are still open or a required check is red (it names them, and no review ran). Fix or rebut each, reply on the PR and
      resolve its thread, then ask again. When you rebutted and pushed nothing, ask at the same SHA.
      For a blocker you cannot rebut and no scope decision settles, stop before fixing it if
      an earlier verdict (`at-open` included) blocked on that invariant, or if the last
