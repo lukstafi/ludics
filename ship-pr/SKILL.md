@@ -333,8 +333,8 @@ multi-PR arc that comment is what makes the phases legible later.
 
 After a push, run `git fetch <target-remote> +refs/heads/<base>:refs/remotes/<target-remote>/<base>`, then
 `pr-review.sh --repo <target-owner>/<target-repo> merge-build --plan-only --base refs/remotes/<target-remote>/<base> --head HEAD`
-to learn what is owed (`no plan`: none). Before a long run, `--recheck-only` runs the config's
-`recheck` and due `guard` on the merged tree: exit 1 is a clash to fix.
+before asking for review: it names the config's owed runs, `evidence` included. Before long runs,
+`--recheck-only` runs `recheck` and due `guard` on the merged tree; on exit 1, fix the clash.
 
 ## Monitor
 

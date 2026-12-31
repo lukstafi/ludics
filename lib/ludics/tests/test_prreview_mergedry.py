@@ -642,6 +642,62 @@ exec {shlex.quote(real)} "$@"
                     self.assertIn(says, done.stderr)
                     self.assertIn("(timed out)", done.stderr)
 
+    def test_the_dry_runs_name_the_evidence_the_heads_own_paths_owe(self) -> None:
+        """#2413: named before the review, by the same list and rule as merge's refusal, above THE
+        CLOSING LINE, with the verdict and the exit as they are without a list."""
+        with open(os.path.join(self.work, "old.sh"), "w", encoding="utf-8") as f:
+            f.write("one\ntwo\nthree\n")
+        git(self.work, "add", "old.sh")
+        git(self.work, "commit", "-q", "-m", "old.sh")
+        self.write(["seam() { :; }"])
+        git(self.work, "mv", "old.sh", "new.sh")
+        git(self.work, "commit", "-q", "-a", "-m", "the head's side")
+        head = git(self.work, "rev-parse", "HEAD")
+        git(self.work, "checkout", "-q", "--detach", "HEAD~1")
+        with open(os.path.join(self.work, "base.ml"), "w", encoding="utf-8") as f:
+            f.write("let x = 1\n")
+        git(self.work, "add", "base.ml")
+        git(self.work, "commit", "-q", "-m", "the base's side")
+        tip = git(self.work, "rev-parse", "HEAD")
+        rest = "requires-grammar 6\ncommand true\ninput *.sh\n"
+        lists = {
+            "direct": "evidence direct sh gpu.sh 'a b'\nevidence-input direct none/*\nevidence-input direct api.sh\n",
+            "renamed": "evidence renamed run old's tests\nevidence-input renamed old.sh\n",
+            "bases": "evidence bases run the base's\nevidence-input bases *.ml\n",
+        }
+        said = {name: f"`{name}` (the project's list: {shlex.quote(what)}), posted as"
+                      f" `ship-pr-evidence: clean|finding {name} head={head} run=<box>:<run dir>`"
+                for name, what in (("direct", "sh gpu.sh 'a b'"), ("renamed", "run old's tests"))}
+        plan = f"plan echo '{mergebuild.PLAN_PREFIX} unadmitted runtest'\n"
+        for what, flags, lines, rc in (
+            ("no plan line", ("--plan-only",), "", 0),
+            ("a plan that refuses", ("--plan-only",), f"trigger always\n{plan}", 1),
+            ("no recheck line", ("--recheck-only",), "", 0),
+            ("a recheck that passes", ("--recheck-only",), "recheck true\n", 0),
+            ("a recheck that fails", ("--recheck-only",), "recheck echo no; exit 1\n", 1),
+            ("the full dry run", (), "", 0),
+        ):
+            with self.subTest(what=what):
+                args = (*flags, "--base", tip, "--head", head, "--config")
+                bare = self.dry(*args, self.config(rest + lines), cwd=self.work)
+                self.assertEqual(bare.returncode, rc, bare.stdout + bare.stderr)
+                self.assertNotIn("evidence", bare.stdout + bare.stderr, "a config with no list says nothing of one")
+                done = self.dry(*args, self.config(rest + lines + "".join(lists.values())), cwd=self.work)
+                self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
+                label = f"merge build {head[:8]} into {tip} (dry run): "
+                out = done.stdout.splitlines()
+                named = [line.removeprefix(label) for line in out if line.startswith(f"{label}evidence owed: ")]
+                self.assertEqual(named[:-1], [f"evidence owed: {line}" for line in said.values()])
+                self.assertIn("2 run(s), without which merge refuses this head; the PR's comments are not read here", named[-1])
+                self.assertEqual(out[1:4], [label + line for line in named], "right after the pair, before any verdict")
+                if "--recheck-only" in flags:
+                    self.assertTrue(out[-1].startswith(f"merge-build --recheck-only: head {head}, base {tip} "), out[-1])
+        done = self.dry("--plan-only", "--base", tip, "--head", head, "--config",
+                        self.config(rest + lists["bases"]), cwd=self.work)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("no evidence owed — the head changed no path of the config's evidence list; the PR's comments", done.stdout)
+        self.assertNotIn("`bases`", done.stdout)
+
     def test_unrelated_histories_are_exit_2(self) -> None:
         head, _ = self.sides("keep", "seam() { :; }")
         self.fetched()
