@@ -156,7 +156,9 @@ def unanswered(asked: str, root: str, done: proc.Completed) -> NoReturn:
 def local_sides(root: str, merge_base: str, side: str) -> tuple[list[str], dict[str, list[str]]] | None:
     """The paths ``side`` changed since ``merge_base`` (old names of renames included) and its
     renames, each name mapped to the other; None when git could not say."""
-    done = run_git(["diff", "-z", "--no-ext-diff", "--no-textconv", "--name-status", "-M", merge_base, side, "--"], root)
+    # --ignore-submodules=none: a checkout's setting may hide a moved submodule, which GitHub lists.
+    done = run_git(["diff", "-z", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--name-status", "-M",
+                    merge_base, side, "--"], root)
     if done.rc != 0:
         return None
     fields = done.stdout.split("\0")
@@ -185,11 +187,20 @@ def local_sides(root: str, merge_base: str, side: str) -> tuple[list[str], dict[
 
 
 def local_drift(root: str, base: str, head: str, merge_base: str, base_ref: str) -> Drift:
-    """The drift read's ``Drift`` for ``base`` and ``head`` from git alone (THE TWO SIDES)."""
+    """``read_local_drift``, or exit 3."""
+    drift = read_local_drift(root, base, head, merge_base, base_ref)
+    if drift is None:
+        fail(3, f"merge-build: git could not list the paths each side changed since {merge_base[:8]} in {root}.")
+    return drift
+
+
+def read_local_drift(root: str, base: str, head: str, merge_base: str, base_ref: str) -> Drift | None:
+    """The drift read's ``Drift`` for ``base`` and ``head`` from git alone (THE TWO SIDES); None when git
+    could not say."""
     mine = local_sides(root, merge_base, head)
     theirs = local_sides(root, merge_base, base)
     if mine is None or theirs is None:
-        fail(3, f"merge-build: git could not list the paths each side changed since {merge_base[:8]} in {root}.")
+        return None
     renamed: dict[str, list[str]] = {}
     for side in (mine[1], theirs[1]):
         for name, others in side.items():

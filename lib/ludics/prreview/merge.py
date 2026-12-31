@@ -195,7 +195,7 @@ from ludics.prreview.clock import Clock, clock_from_env
 from ludics.prreview.gate import Gate, GateConfig, RunKey, load_gate_config
 from ludics.prreview.mergebuild import (
     CONFIG_FILE, BuildConfig, BuildVerdict, Ceiling, SlotOverride, clone_of, clone_preflight, merge_build,
-    owed_evidence, post_merge, read_config, read_turns, refresh_build,
+    owed_evidence, post_merge, read_config, read_local_sides, read_turns, refresh_build,
     retained_build_logs, select_steps, slot_override, window_bound,
 )
 from ludics.prreview.mergelease import WAIT as LEASE_WAIT, MergeLease
@@ -986,7 +986,11 @@ class Merge:
         self.no_list_noted = False  # evidence_owed's: that the project has no EVIDENCE LIST was said
 
     def drift(self) -> Drift:
-        return read_base_drift(self.session, self.repo, self.num, self.config.stale_base)
+        def local(base_ref: str, base_sha: str, head_sha: str, merge_base: str) -> Drift | str:
+            where = self.opts.checkout or os.getcwd()  # the build's clone
+            return read_local_sides(self.repo, self.num, where, base_ref, base_sha, head_sha, merge_base)
+
+        return read_base_drift(self.session, self.repo, self.num, self.config.stale_base, local=local)
 
     def refuse_merge_queue(self) -> None:
         """``refuse_merge_queue``: a close-out merge (or one with --evidence-base) refuses a base with a

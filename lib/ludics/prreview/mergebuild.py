@@ -140,7 +140,8 @@ empty, no build is possible under these two triggers. Otherwise the trigger deci
 catches a clash across paths only one side changed (the PR calls, in ``b.ml``, a name the base
 renamed in ``a.ml``). ``any-input`` builds more often -- replaying a month of OCANNL's merges, 17
 builds against 5 (ludics-lite#635) -- so it suits a cheap command. Sides that are UNKNOWN (a compare
-call that did not answer, GitHub's 300-file cap) are never "none" and build under either trigger.
+call that did not answer, or was cut at GitHub's 300 files with no clone to read them from) are never
+"none" and build under either trigger.
 "The base moved since the head's CI run" is read as "the base's tip is not in the head's history",
 the drift read's own anchor: a ``pull_request`` run that already built the merge with this very tip
 makes the build redundant, never wrong. Under ``same-input``, a semantic conflict across paths only
@@ -3182,6 +3183,52 @@ def fetch_objects(quiet: list[str], root: str, remote: str, *wanted: str) -> pro
         root,
         timeout=FETCH_TIMEOUT,
     )
+
+
+def read_local_sides(
+    repo: str, pr: str, where: str, base_ref: str, base_sha: str, head_sha: str, merge_base: str,
+) -> Drift | str:
+    """drift.py's PAST GITHUB'S CAP in the clone ``where`` is in: git's diffs from GitHub's own merge base
+    to the two commits, or why they were not read. Never a refusal: the caller's overlap is then UNKNOWN.
+
+    Both commits must be there. Where one is not, ``merge`` fetches the PR's head and the base branch from
+    the remote naming ``repo``, as objects only (``fetch_objects``: no ref of the clone moves). A shallow
+    or partial clone is not read, as for the build: it may lack the merge base, or fetch blobs one by one
+    to pair renames."""
+    from ludics.prreview.mergedry import read_local_drift
+
+    if os.name == "nt":  # as the build: INTERRUPTS needs SIGHUP
+        return "a checkout is read on POSIX hosts only"
+    quiet = ["-c", f"core.hooksPath={os.devnull}"]
+    with _INTERRUPTS.installed("the read of both sides' files"):
+        try:
+            root, remote = clone_of(repo, where, os.devnull)
+            if root is None or remote is None:
+                return f"{shlex.quote(where)} is in no clone of {repo} to read them from (name one with -C <clone>)"
+            at = shlex.quote(root)
+            gap = _history_gap(quiet, root)
+            if gap is not None and gap.kind == "unread":
+                return f"git could not say whether the clone {at} is {gap.answer}"
+            if gap is not None:
+                return f"the clone {at} is {gap.kind}, and reading them needs a full one"
+            shas = (base_sha, head_sha, merge_base)
+            if odd := [sha for sha in shas if not FULL_SHA.fullmatch(sha)]:
+                return f"GitHub named {shlex.quote(odd[0])}, which is no full commit SHA"
+
+            def absent() -> str:
+                return next((s for s in shas if _git([*quiet, "cat-file", "-e", f"{s}^{{commit}}"], root).rc != 0), "")
+
+            if absent():
+                fetched = fetch_objects(quiet, root, remote, f"refs/pull/{pr}/head", f"refs/heads/{base_ref}")
+                if fetched.rc != 0:
+                    return f"fetching the PR's head and {base_ref} from {remote} in {at} failed ({_first_line(fetched)})"
+                if missing := absent():
+                    return f"{missing[:8]} is not in {at} after fetching the PR's head and {base_ref} from {remote}"
+            return read_local_drift(root, base_sha, head_sha, merge_base, base_ref) or f"git could not diff them in {at}"
+        except CloneUnread as unread:
+            return unread.message
+        except (OSError, ValueError) as exc:
+            return f"git could not be run in {shlex.quote(where)} ({exc})"
 
 
 def _fetch_gated(subject: _Subject, root: str, remote: str, quiet: list[str], gated: str, base_ref: str, why: str) -> None:

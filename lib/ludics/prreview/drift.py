@@ -12,6 +12,14 @@ there; this module is the one port of the function both call. ``read_base_drift`
 it established handed back (``Drift``), which ``merge``'s build of the would-be merge commit is
 decided on (mergebuild.py, ludics-lite#611).
 
+PAST GITHUB'S CAP (#2414). A compare lists at most ``COMPARE_CAP`` files, so where either list is that
+long both sides are read again by the caller's ``LocalRead``: ``merge``'s is git's diff in the clone it
+runs in or ``-C`` names (mergebuild.py's ``read_local_sides``, which says what is fetched). A side's
+paths hold both names of each rename, so the overlap does not depend on whether git and GitHub pair
+renames alike; ``Drift.renamed`` keeps the pairs of both. Only the paths are read there: the hunks stay
+the compare's, and a path it does not list is UNREAD. The overlap stays UNKNOWN where there is no
+reader (``watch``) or it could not answer, and where a compare failed or was malformed, cap or not.
+
 ``base_advance`` is another question of the same base: what it gained past a commit the caller
 names, for ``merge --evidence-base`` (merge.py's EVIDENCE BASE, #2288).
 """
@@ -26,6 +34,8 @@ from ludics import cli
 from ludics.prreview.core import PROG, GhOk, GhSession, Json
 from ludics.prreview.core import warn as core_warn
 from ludics.prreview.shtext import JqError, encode_ref, is_number, jq_compact, jq_get, tab_fields
+
+COMPARE_CAP = 300  # a compare's file list stops here: a list this long may be cut
 
 _HUNK = re.compile(r"^@@ -(?P<s>[0-9]+)(,(?P<n>[0-9]+))? \+[0-9]+(,(?P<m>[0-9]+))? @@")
 
@@ -158,6 +168,11 @@ class Drift:
     base_paths: list[str] | None = None
 
 
+# (base branch, its tip, the PR's head, their merge base) -> the ``Drift`` git's own diffs give, or why
+# there is none.
+type LocalRead = Callable[[str, str, str, str], Drift | str]
+
+
 def warn_base_drift(
     session: GhSession,
     repo: str,
@@ -179,6 +194,7 @@ def read_base_drift(
     *,
     say: Callable[[str], None] = cli.say,
     err: Callable[[str], None] | None = None,
+    local: LocalRead | None = None,
 ) -> Drift:
     """``warn_base_drift``: the count and the overlap, said on stdout (and loudly on stderr where it
     is to be acted on). Status 0 nothing to act on; 1 a warning (stale, conflicted, or an overlap
@@ -186,7 +202,7 @@ def read_base_drift(
 
     ``say`` takes what the shell printed on stdout and ``err`` (``warn`` by default) its stderr
     lines, ``pr-review.sh: `` included: a ``watch`` round passes one stderr writer for both, so
-    the round's stdout stays poll's."""
+    the round's stdout stays poll's. ``local`` is PAST GITHUB'S CAP's reader."""
 
     def warn(*parts: str) -> None:
         if err is None:
@@ -271,13 +287,29 @@ def read_base_drift(
         overlap_unknown = True
         overlap_reason = "the two compare calls reported different merge bases"
     overlap: list[str] = []
-    if not overlap_unknown and forward_set is not None and reverse_set is not None:
-        if forward_set[0] >= 300 or reverse_set[0] >= 300:
-            overlap_unknown = True
-            overlap_reason = "a compare file list reached GitHub's 300-file cap and may be truncated"
-        else:
-            base_paths = set(reverse_set[1])
-            overlap = sorted({p for p in forward_set[1] if p in base_paths})
+    sides: tuple[list[str] | None, list[str] | None] = (None, None)
+    renamed: dict[str, list[str]] = {}
+    if not overlap_unknown and forward_set is not None and reverse_set is not None and forward_base is not None:
+        sides = (forward_set[1], reverse_set[1])
+        renamed = _renames(forward, reverse)
+        if forward_set[0] >= COMPARE_CAP or reverse_set[0] >= COMPARE_CAP:
+            capped = f"a compare file list reached GitHub's {COMPARE_CAP}-file cap and may be truncated"
+            read = local(base, base_sha, head_sha, forward_base) if local is not None else ""
+            if isinstance(read, Drift) and read.pr_paths is not None and read.base_paths is not None:
+                sides = (read.pr_paths, read.base_paths)
+                for name, others in read.renamed.items():
+                    known = renamed.setdefault(name, [])
+                    known.extend(other for other in others if other not in known)
+                say(
+                    f"base-drift file lists {repo}#{pr}: {len(read.pr_paths)} path(s) changed by the PR and"
+                    f" {len(read.base_paths)} by {base}, read with git in this merge's checkout ({capped})"
+                )
+            else:
+                sides, renamed = (None, None), {}
+                overlap_unknown = True
+                overlap_reason = f"{capped}; {read}" if read else capped
+    if sides[0] is not None:
+        overlap = sorted(set(sides[0]) & set(sides[1]))
     meet: list[str] = []
     unread: list[str] = []
     disjoint: list[str] = []
@@ -355,11 +387,8 @@ def read_base_drift(
             f"{repo}#{pr} CONFLICTS with {base} (mergeable_state=dirty): nothing tests this head merged",
             f"with the current {base} while GitHub cannot build that merge — merge {base} in first.",
         )
-    known = None if overlap_unknown else overlap
-    renamed = _renames(forward, reverse) if not overlap_unknown else {}
-    sides = (forward_set[1], reverse_set[1]) if not overlap_unknown and forward_set and reverse_set else (None, None)
     rc = 3 if count_unknown or overlap_unknown else 1 if count_warn or dirty_warn or meeting else 0
-    return Drift(rc, base, head_sha, base_sha, known, renamed, *sides)
+    return Drift(rc, base, head_sha, base_sha, None if overlap_unknown else overlap, renamed, *sides)
 
 
 @dataclass(frozen=True)
@@ -416,7 +445,7 @@ def base_advance(session: GhSession, repo: str, since: str, tip: str) -> Advance
         read = session.retry("read", ["api", f"repos/{repo}/compare/{since}...{tip}?per_page=100&page={page}"])
         more = _commits(_parse(read.stdout)) if isinstance(read, GhOk) else []
         commits += more
-    return Advance(ahead, commits, None if files is None else files[1], files is not None and files[0] >= 300)
+    return Advance(ahead, commits, None if files is None else files[1], files is not None and files[0] >= COMPARE_CAP)
 
 
 def _commits(doc: Json) -> list[tuple[str, str]]:
@@ -442,7 +471,7 @@ def say_advance(branch: str, since: str, tip: str, advance: Advance, *, say: Cal
     if advance.paths is None:
         say("!!! Their changed paths are UNREAD, which is not 'none'.")
     else:
-        more = " (GitHub's 300-file cap: there may be more)" if advance.truncated else ""
+        more = f" (GitHub's {COMPARE_CAP}-file cap: there may be more)" if advance.truncated else ""
         say(f"!!! They change {len(advance.paths)} path(s){more}: {_json_list(advance.paths)}")
 
 
