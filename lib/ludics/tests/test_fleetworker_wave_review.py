@@ -850,6 +850,7 @@ class Review(WaveDirCase):
         self.checks = self.check_runs(("build", "failure", 1))
         gone = Answer(1, "", "gh: Bad gateway (HTTP 502)\n")
         for name, unread, why in (("checks", gone, "Bad gateway (HTTP 502)"), ("runs", gone, "Bad gateway (HTTP 502)"),
+                                  ("runs", Answer(1), "gh did not answer"), ("checks", Answer(1), "gh did not answer"),
                                   ("advisory", gone, "advisory list could not be read"),
                                   ("checks", Answer(1, "", "unknown flag: --hostname\n"), "unknown flag: --hostname")):
             with self.subTest(name, why=why), mock.patch.object(self, name, unread):

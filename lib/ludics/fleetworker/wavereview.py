@@ -1097,8 +1097,8 @@ def red_checks(cfg: Config, call: Call) -> list[tuple[str, str]]:
         if not gate.red_jobs:
             return []
         rows = gate.drop_unjudged_suites(call.sha, call.pr, rows)
-        if why := session.err_line():  # its run read failed, so it dropped nothing: a red here may be no required one
-            return why
+        if gate.runs_unread is not None:  # so it dropped nothing: a red here may be no required one
+            return gate.runs_unread or "gh did not answer"
         gate.summarize(rows)
         return [(shell_quote(job.name), job.url) for job in gate.red_jobs]
 
