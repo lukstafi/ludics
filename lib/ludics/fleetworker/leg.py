@@ -347,7 +347,8 @@ file that selects the backend does not count. It establishes that the command NA
 that the run held it: that is the runner's own check (OCANNL's ``--expect-backend``), and no refusal
 here is GPU evidence. A repository without the file, a ``--cpu`` leg, and a ``--reads-no-config``
 leg are not checked (the file is still parsed for each, so a line this version cannot read refuses
-them too).
+them too). ``execution assign`` asks the same rule before it reserves (assign.py's THE CHECK BEFORE THE
+SLOT, by ``pin_judged``).
 
 ``--reads-no-config`` (ludics#864) is the caller's declaration that the runner reads none of the
 project's configuration -- a standalone C probe of the driver, which no backend variable reaches:
@@ -743,6 +744,8 @@ NOT_HOME = r"""not_home() {
 #     variable would drop, making a binary file read as one with no pins).
 #   backend_pin <file text> <gpu: 0|1> <runner argv...>: exit 0 when the leg may run. The file is
 #     parsed whatever the leg declares, so a line this version cannot read refuses a --cpu leg too.
+#   backend_unpinned <the same arguments>: its judgment alone, for a caller that has reserved nothing
+#     (`execution assign`): exit 2 when the argv lacks a pin, 1 when the file is not one the fleet reads.
 #   backend_pin_to <file text> <backend> <runner argv...>: exit 0 only when the argv pins <backend>
 #     and nothing else -- every pin it satisfies names exactly <backend> -- and the file names a pin.
 # pin_grammar and pin_scan set the caller's locals (bash scopes dynamically): pin_flags, pin_envs and
@@ -881,7 +884,7 @@ pin_scan() {
     done
   done
 }
-backend_pin() {
+backend_unpinned() {
   local text="$1" gpu="$2" pin_flags pin_envs pin_asks pin_plan pin_report pin_owed pin_floor pin_writes pin_fail pin_checks pin_grace pin_any="" pin_other="" pin_target="" hint="" e
   shift 2
   pin_grammar "$text" || return 1
@@ -906,7 +909,14 @@ backend_pin() {
   printf '%s' \
     ' In a runner request, use {"leg_options":["--cpu"]} for a correctness leg that holds no GPU (replacing any --gpu),' \
     ' or {"leg_options":["--reads-no-config"]} for a runner that reads no project configuration.' \
-    ' Keep other entries in leg_options. In a full leg command, put the option before --.' \
+    ' Keep other entries in leg_options. In a full leg command, put the option before --.'
+  return 2
+}
+backend_pin() {
+  local rc=0
+  backend_unpinned "$@" || rc=$?
+  [ "$rc" -ne 0 ] || return 0
+  [ "$rc" -ne 2 ] || printf '%s' \
     ' Send the refusal log to the coordinator before resubmitting an assignment.' \
     ' To reassign the same correctness request, the coordinator reconciles it to reserved after verifying that nothing ran and no process remains'
   return 1
@@ -1095,6 +1105,9 @@ leg_flock() {
 }
 """
 
+UNPINNED = 2  # backend_unpinned's exit for a runner without a pin
+
+
 @dataclass(frozen=True)
 class DiskPolicy:
     floor: str = ""
@@ -1112,6 +1125,21 @@ def disk_policy(text: str) -> DiskPolicy:
         return DiskPolicy(problem=read.stdout or read.stderr or f"cannot parse .github/fleet-leg (exit {read.rc})")
     floor, writes = read.stdout.split(":")
     return DiskPolicy(floor, int(writes or "0"))
+
+
+def pin_judged(checkout: str, sha: str, argv: Sequence[str], timeout: float) -> tuple[int, str]:
+    """THE BACKEND PIN of a runner that may hold the GPU, by the leg's own reader of the file at ``sha`` in a local
+    ``checkout``: 0 when it pins a backend or none is asked, ``UNPINNED`` with the refusal, any other status when
+    the file could not be read or judged, with why."""
+    script = PIN + """pins=$(fleet_leg_read "$1" "$2") || { rc=$?; [ "$rc" -ne 2 ] || exit 0; printf '%s' "$pins"; exit 1; }
+shift 2
+backend_unpinned "$pins" 1 "$@"
+"""
+    env = dict(os.environ)
+    clear_git_repo_vars(env)
+    read = proc.run_tool("bash", ["-c", script, "pin", checkout, sha, *argv], stdin=subprocess.DEVNULL, timeout=timeout,
+                         env={**env, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"})
+    return read.rc, " ".join(text for text in (read.stdout.strip(), read.stderr.strip()) if text) if read.rc != UNPINNED else read.stdout
 
 
 def merge_checks(text: str) -> dict[str, str]:

@@ -6365,6 +6365,17 @@ as_counted as-part part ',"merge_evidence":false'
   ok "...and so is the refused one, under its own id, once its block says it is no merge evidence" || ko "an unchecked run (rc=$rc): $msg -- $said"
 fixture_done as-part
 git -C "$as_repo" rm -qr tools && git -C "$as_repo" commit -qm "no merge check" || ko "could not remove the merge check (setup)"
+# ludics#2410: THE BACKEND PIN of the requested commit, asked before the reservation by the leg's own reader.
+printf 'pin-env BACKEND\n' > "$as_repo/.github/fleet-leg" && git -C "$as_repo" commit -qam "backend pin" &&
+  git -C "$as_repo" update-ref refs/remotes/origin/main HEAD && as_count=$(git -C "$as_repo" rev-parse HEAD) || ko "could not stage the backend pin (setup)"
+as_counted as-pin full
+[ "$rc" -eq 0 ] && grep -q '^EXECUTION_REFUSED as-pin: ' <<<"$msg" && grep -q 'asks for one of: env BACKEND=<backend>;' <<<"$msg" &&
+  ! grep -q '^EXECUTION_ASSIGNED' <<<"$msg" && [ -z "$(state_as as-pin)" ] &&
+  ok "a runner without the project's backend pin is reserved nowhere, and its message names the forms" || ko "an unpinned run (rc=$rc): $msg -- $said"
+as_counted as-pin full ',"runner":["env","BACKEND=cc","run","full"]'
+[ "$rc" -eq 0 ] && grep -qx 'EXECUTION_ASSIGNED as-pin' <<<"$msg" && [ "$(state_as as-pin)" = launching ] &&
+  ok "...and the same request with the pin is assigned" || ko "a pinned run (rc=$rc): $msg -- $said"
+fixture_done as-pin
 # ludics#1475, THE PROBE: a block whose box does not answer ssh is not reserved or dispatched; the
 # call says ASLEEP, exits 1 (retryable) and names the box in its status for the driver to wake.
 asleep=$(as_msg asleep "$(as_block as-y testbox correctness "$asha" '{"command":"tools/test-run.sh run y"}')" \

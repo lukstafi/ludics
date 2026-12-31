@@ -2446,7 +2446,7 @@ class Driver:
                                   f" earlier call had dispatched {', '.join(earlier)} and its message is not in this one; send"
                                   f" the worker those assignments{counted}", message)
         if done.rc == 0 and status is not None and status["refused"]:
-            return self.note(worker, turn, "request", "answered", "nothing assigned: the project's merge-check refuses"
+            return self.note(worker, turn, "request", "answered", "nothing assigned: the project's own check refuses"
                              f" {', '.join(status['refused'])}, and the worker was told why with {out}{counted}")
         if done.rc == 0:
             return self.note(worker, turn, "request", "answered", f"assigned and resumed with {out}{counted}")

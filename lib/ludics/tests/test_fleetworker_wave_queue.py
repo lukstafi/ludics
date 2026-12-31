@@ -13,7 +13,7 @@ from typing import Any
 from unittest import mock
 
 from ludics.fleetworker import (
-    assign, batchlog, boardstore, execution, placement, registry, runtimes, sshlog, wave, wavedrive, wavelaunch, waveprep, waveunprep,
+    assign, batchlog, boardstore, execution, placement, registry, revision, runtimes, sshlog, wave, wavedrive, wavelaunch, waveprep, waveunprep,
 )
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.transport import Done
@@ -168,7 +168,9 @@ class DrivePlacement(DriveCase):
         def reach(_cfg: Config, box: str) -> tuple[str, str]:
             return ("asleep", "no answer") if box in self.asleep else ("up", "")
 
+        head = subprocess.check_output(["git", "-C", os.path.join(self.dir, "repo"), "rev-parse", "HEAD"], text=True).strip()
         with (mock.patch.object(execution, "listing", return_value=Done(0, "[]")),
+              mock.patch.object(revision, "branch_head", return_value=head),
               mock.patch.object(assign, "record_placement", side_effect=place),
               mock.patch.object(assign, "probe", side_effect=reach),
               mock.patch.object(assign, "read_box", side_effect=self.read_box)):
@@ -259,7 +261,7 @@ class DrivePlacement(DriveCase):
 
         sent = "assigned and resumed with"
         for turn, (status, reader, said) in enumerate((
-                (1, known, "the project's merge-check refuses a, and the worker was told why"), (1, older, sent),
+                (1, known, "the project's own check refuses a, and the worker was told why"), (1, older, sent),
                 (2, known, sent), (2, older, sent))):
             with (self.subTest(status=status, reader=reader is older and "older"), self.world(),
                   mock.patch.object(wavedrive, "assign_status", side_effect=reader)):
@@ -274,6 +276,35 @@ class DrivePlacement(DriveCase):
                                   else "EXECUTION_ASSIGNED a\n", f.read())
                 self.assertRegex(out, f"DRIVE t42 turn {turn}: request answered.*{said}")
         self.assertEqual((self.ledger(), self.attention()), ([(turn, "request", "answered") for turn in range(4)], []))
+
+    def test_a_runner_without_the_backend_pin_is_answered_without_the_coordinator(self) -> None:
+        """THE BACKEND PIN at assignment (ludics#2410) uses the form a running driver knows: the worker is told the
+        forms and the turn is answered, by a driver that reads ``refused`` and by one from before it."""
+        repo = os.path.join(self.dir, "repo")
+        with open(os.path.join(repo, ".github", "fleet-leg"), "w") as f:
+            f.write("pin-env BACKEND\n")
+        git("-C", repo, "add", "-A")
+        git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "pin")
+        git("-C", repo, "push", "-q", "origin", "main")
+        head = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+        known = wavedrive.assign_status
+
+        def older(path: str, rc: int) -> dict[str, Any] | None:
+            status = known(path, rc)
+            assert status is not None
+            return {**status, "refused": []}
+
+        for turn, (reader, said) in enumerate(((known, "the project's own check refuses a, and"), (older, "assigned and resumed with"))):
+            with self.subTest(turn=turn), self.world(), mock.patch.object(wavedrive, "assign_status", side_effect=reader):
+                self.resumes = turn
+                self.payloads.clear()
+                self.message = self.request(requested_revision=head)
+                rc, out = self.once()
+                self.assertEqual((rc, self.payloads), (0, []), out)
+                with open(f"{self.wavedir}/msgs/t42.w1-42.0199-a.{turn}.assigned.md") as f:
+                    self.assertIn("asks for one of: env BACKEND=<backend>;", f.read())
+                self.assertRegex(out, f"DRIVE t42 turn {turn}: request answered.*{said}")
+        self.assertEqual((self.ledger(), self.attention()), ([(0, "request", "answered"), (1, "request", "answered")], []))
 
     def run_step(self, cfg: Config, verb: Sequence[str], payload: dict[str, Any]) -> assign.StepResult:
         """Run the assignment step in process, sending its roster, map and status flag to a private registry."""
