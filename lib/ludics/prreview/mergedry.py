@@ -156,9 +156,11 @@ def unanswered(asked: str, root: str, done: proc.Completed) -> NoReturn:
 def local_sides(root: str, merge_base: str, side: str) -> tuple[list[str], dict[str, list[str]]] | None:
     """The paths ``side`` changed since ``merge_base`` (old names of renames included) and its
     renames, each name mapped to the other; None when git could not say."""
-    # --ignore-submodules=none: a checkout's setting may hide a moved submodule, which GitHub lists.
-    done = run_git(["diff", "-z", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--name-status", "-M",
-                    merge_base, side, "--"], root)
+    # Nothing of the checkout's own may change the answer: a replacement ref, which the build's repository
+    # does not see, a setting that hides a moved submodule, or a rename limit (-l0: none), past which git
+    # leaves pairs out and still succeeds.
+    done = run_git(["--no-replace-objects", "diff", "-z", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+                    "--name-status", "-M", "-l0", merge_base, side, "--"], root)
     if done.rc != 0:
         return None
     fields = done.stdout.split("\0")

@@ -3199,7 +3199,7 @@ def read_local_sides(
 
     if os.name == "nt":  # as the build: INTERRUPTS needs SIGHUP
         return "a checkout is read on POSIX hosts only"
-    quiet = ["-c", f"core.hooksPath={os.devnull}"]
+    quiet = ["--no-replace-objects", "-c", f"core.hooksPath={os.devnull}"]
     with _INTERRUPTS.installed("the read of both sides' files"):
         try:
             root, remote = clone_of(repo, where, os.devnull)

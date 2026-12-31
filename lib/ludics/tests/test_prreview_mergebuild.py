@@ -736,6 +736,8 @@ class PastTheCap(Repo):
         self.write([*API, "keep"])
         git(self.work, "mv", "zz-old.txt", "zz-new.txt")
         Path(self.work, "zz-doc.md").write_text("the PR's\n")
+        with Path(self.work, "zz-new.txt").open("a") as f:
+            f.write("the PR's\n")
         self.head = self.commit("pr", "refs/pull/7/head")
         git(self.work, "checkout", "-q", "--detach", self.fork)
         self.write(["seam() { :; }", *API[1:]])
@@ -812,6 +814,14 @@ class PastTheCap(Repo):
         git(self.work, "push", "-q", "-f", self.remote, f"{self.head}:refs/pull/7/head", f"{self.tip}:refs/heads/main")
         found, out = self.read(self.clone)
         self.assertEqual(found.overlap, ["api.sh", "zz-old.txt"], out)
+
+    def test_the_clones_replacements_and_rename_limit_are_not_read(self) -> None:
+        git(self.clone, "fetch", "-q", "origin", "refs/pull/7/head")
+        git(self.clone, "replace", self.head, self.fork)
+        git(self.clone, "config", "diff.renameLimit", "1")
+        found, out = self.read(self.clone)
+        self.assertEqual(found.overlap, ["api.sh", "zz-old.txt"], out)
+        self.assertEqual(found.renamed, {"zz-old.txt": ["zz-new.txt"], "zz-new.txt": ["zz-old.txt"]})
 
     def test_a_submodule_the_checkout_ignores_still_counts(self) -> None:
         git(self.clone, "config", "diff.ignoreSubmodules", "all")
