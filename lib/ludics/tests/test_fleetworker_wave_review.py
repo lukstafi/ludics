@@ -25,6 +25,7 @@ from ludics.fleetworker.transport import Done
 from ludics.prreview import evidence, threads
 from ludics.prreview.checkpoint import LABEL_SUFFIX, post_of
 from ludics.prreview.comment import coordinator_footer
+from ludics.prreview.gate import Gate, load_gate_config
 from ludics.prreview.state import PR_FEED_FILTER
 from ludics.tests.fake import Answer, FakeTool, When
 from ludics.tests.wave_harness import (
@@ -84,6 +85,8 @@ class Review(WaveDirCase):
         self.scope = Answer(stdout=json.dumps({"comments": []}))
         self.comments: list[dict[str, str]] = []  # the PR's issue comments, a confirm's OWED EVIDENCE read
         self.threads = self.connection()  # the PR's review threads, a confirm's OPEN THREADS read
+        self.checks, self.runs = self.check_runs(), self.workflow_runs()  # the head's, a confirm's RED CHECKS read
+        self.advisory = Answer(stdout="^macos \n")  # the repository's advisory list
         self.registry = Done(0, "[]")  # the execution registry MEASURED INPUTS reads, never this box's
 
     @staticmethod
@@ -93,6 +96,21 @@ class Review(WaveDirCase):
             {"fullDatabaseId": str(ident), "databaseId": ident, "author": {"login": "bot"}, "commit": {"oid": C},
              "originalCommit": {"oid": C}}]}} for ident, path, resolved in threads]
         return Answer(stdout=json.dumps({"totalCount": len(nodes), "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}))
+
+    @staticmethod
+    def check_runs(*checks: tuple[str, str | None, int]) -> Answer:
+        """The head's check runs: one (name, conclusion, check suite) each, None still running."""
+        return Answer(jq=True, stdout=json.dumps({"check_runs": [
+            {"name": name, "conclusion": concl, "html_url": f"https://ci/{n}", "check_suite": {"id": suite},
+             "status": "completed" if concl else "in_progress"} for n, (name, concl, suite) in enumerate(checks, 1)]}))
+
+    @staticmethod
+    def workflow_runs(*runs: tuple[int, str, int]) -> Answer:
+        """The head's workflow runs: one (id, workflow name, check suite) each, a workflow's own id its name's length."""
+        return Answer(jq=True, stdout=json.dumps({"workflow_runs": [
+            {"id": rid, "workflow_id": len(name), "name": name, "event": "pull_request", "status": "completed",
+             "conclusion": "failure", "check_suite_id": suite, "run_attempt": 1, "pull_requests": [{"number": 7}],
+             "created_at": f"2026-12-31T00:00:{rid:02}Z"} for rid, name, suite in runs]}))
 
     def read_registry(self, *_: Any, **__: Any) -> Done:
         return self.registry
@@ -115,6 +133,9 @@ class Review(WaveDirCase):
             gh.route((When(prefix=("api", "--method", "GET"), text=("repos/o/staging/issues/7/comments",)),
                       Answer(stdout=json.dumps(self.comments) + "\n")),
                      (When(prefix=("api",), has=("graphql",)), self.threads),
+                     (When(prefix=("api",), text=("/contents/.github/ship-pr-advisory-checks",)), self.advisory),
+                     (When(prefix=("api",), text=(f"/commits/{self.base}/check-runs?",)), self.checks),
+                     (When(prefix=("api",), text=(f"/actions/runs?head_sha={self.base}&",)), self.runs),
                      (When(prefix=("issue", "view"), has=("comments",)), self.scope),
                      (When(prefix=("pr", "view")), Answer(stdout=json.dumps({"state": state, "headRefOid": head or self.base}))))
             claude.script(reviewer or Answer(stdout=json.dumps(
@@ -727,6 +748,118 @@ class Review(WaveDirCase):
             self.assertEqual((rc, len(self.claude.calls())), (0, 1), out)
         self.assertIn(f"its open review threads are not known (gh could not be started: {os.strerror(errno.EAGAIN)})", out)
         self.assertIn("decision=cleared", out)
+
+    def test_a_confirm_on_a_red_required_check_is_answered_with_it_once_before_a_review(self) -> None:
+        """ludics#2417: the merge refuses on the same check, by the same fold, after the review is spent."""
+        with self.world():
+            self.assertEqual(self.review()[0], 0)
+        self.checks = self.check_runs(("a b", "failure", 1), ("lint", "success", 1), ("slow", None, 1), ("late", "timed_out", 1))
+        with self.world(verdict="VERDICT: clean"):
+            self.shim_calls.clear()
+            rc, out, _ = self.review(kind="confirm")
+            self.assertEqual((rc, self.claude.calls(), self.shim_calls), (0, [], []), out)
+        self.assertIn("verdict=none red checks a\\ b, late decision=checks", out)
+        # The reader of a driver that started before this answer existed takes the line and its message file.
+        said = wavedrive.REVIEWED.fullmatch(out.rstrip("\n"))
+        assert said is not None
+        self.assertEqual(said.groups(), ("checks", self.stem("confirm") + ".message.md"))
+        message = self.read(said.group(2))
+        self.assertTrue(message.startswith(f"MERGE NOT CLEARED 7 {self.base}\nNo review ran: 2 required check(s)"), message)
+        self.assertIn("\n- a\\ b: https://ci/1\n- late: https://ci/4\n\n", message)
+        self.assertIn("CONFIRM_REQUEST 7 <head sha>", message)
+        self.assertIn("A second request at this head is reviewed whatever its checks say.", message)
+        self.assertFalse(os.path.exists(self.stem("confirm") + ".json"), "no review is on record")
+        # Still red: the driver's next request at this head comes with --again, and is reviewed; so is each later round.
+        for _ in range(2):
+            with self.world(verdict="VERDICT: clean"):
+                rc, out, _ = self.review("--again", kind="confirm")
+                self.assertEqual((rc, len(self.claude.calls())), (0, 1), out)
+                self.assertIn("decision=cleared", out)
+
+    def test_a_second_confirm_is_reviewed_on_a_red_check_with_no_again(self) -> None:
+        """A driver that lost its lease in the second request's review replays it without the flag."""
+        with self.world():
+            self.assertEqual(self.review()[0], 0)
+        self.checks = self.check_runs(("build", "failure", 1))
+        with self.world(verdict="VERDICT: clean"):
+            self.assertIn("decision=checks", self.review(kind="confirm")[1])
+            self.assertIn("decision=cleared", self.review(kind="confirm")[1])
+            self.assertEqual(len(self.claude.calls()), 1)
+
+    def test_a_red_check_after_an_open_thread_or_a_recorded_review_is_still_named(self) -> None:
+        with self.world():
+            self.assertEqual(self.review()[0], 0)
+        self.threads, self.checks = self.connection((31, "a.ml", False)), self.check_runs(("build", "failure", 1))
+        with self.world():
+            self.assertIn("decision=threads", self.review(kind="confirm")[1])
+        self.threads = self.connection()
+        with self.world():
+            self.assertIn("red checks build decision=checks", self.review("--again", kind="confirm")[1])
+        os.remove(self.stem("confirm") + ".red-checks")  # as if never answered so: the checks turn red after the review
+        self.checks = self.check_runs()
+        with self.world(verdict="VERDICT: clean"):
+            self.assertIn("decision=cleared", self.review("--again", kind="confirm")[1])
+        self.checks = self.check_runs(("build", "failure", 1))
+        with self.world():
+            self.assertIn("decision=cleared", self.review(kind="confirm")[1], "the recorded answer is replayed")
+            self.assertIn("red checks build decision=checks", self.review("--again", kind="confirm")[1])
+            self.assertEqual(self.claude.calls(), [])
+
+    def test_a_red_check_holds_a_confirm_no_reviewer_would_run_for_and_a_dry_run_goes_on(self) -> None:
+        with self.world(verdict="VERDICT: clean"):
+            self.assertEqual(self.review()[0], 0)
+        self.checks = self.check_runs(("build", "failure", 1))
+        with self.world():
+            out = self.review("--dry-run", kind="confirm")[1]
+            self.assertIn("red checks build (--dry-run goes on)", out)
+            self.assertIn("decision=cleared", out)
+            os.remove(self.stem("confirm") + ".json")
+            self.shim_calls.clear()
+            self.assertIn("decision=checks", self.review(kind="confirm")[1])
+            self.assertEqual(self.shim_calls, [], "nothing is posted that would clear the merge")
+
+    def test_a_check_the_merge_gate_does_not_hold_red_holds_no_confirm(self) -> None:
+        """Running, stopped or advisory; of an advisory workflow; of a run a later one of its workflow replaced."""
+        with self.world():
+            self.assertEqual(self.review()[0], 0)
+        held = self.workflow_runs((1, "ci", 1))
+        for checks, runs, red in (
+                ([("build", None, 1), ("test", "cancelled", 1), ("macos 3.2", "failure", 1), ("lint", "skipped", 1)], held, False),
+                ([("build", "failure", 2)], self.workflow_runs((1, "ci", 1), (2, "macos weekly", 2)), False),
+                ([("build", "failure", 1), ("build", None, 2)], self.workflow_runs((1, "ci", 1), (2, "ci", 2)), False),
+                ([("build", "failure", 1)], held, True)):
+            with self.subTest(checks=checks):
+                for path in glob.glob(self.stem("confirm") + ".*"):
+                    os.remove(path)
+                self.checks, self.runs = self.check_runs(*checks), runs
+                with self.world(verdict="VERDICT: clean"):
+                    rc, out, _ = self.review(kind="confirm")
+                    self.assertEqual((rc, len(self.claude.calls())), (0, 0 if red else 1), out)
+                    gate = Gate(assign.github(self.cfg), "o/staging", load_gate_config(self.cfg.env))
+                    self.assertEqual(gate.advisory_policy(), 0)
+                    rows = gate.build_checks(self.base)
+                    assert rows is not None
+                    gate.summarize(gate.drop_unjudged_suites(self.base, "7", rows))
+                self.assertEqual(gate.verdict == "red", red)
+                self.assertIn(f"decision={'checks' if red else 'cleared'}", out)
+                self.assertNotIn("NOTE", out)
+
+    def test_an_unread_check_list_is_noted_and_holds_no_confirm(self) -> None:
+        with self.world():
+            self.assertEqual(self.review()[0], 0)
+        self.checks = self.check_runs(("build", "failure", 1))
+        gone = Answer(1, "", "gh: Bad gateway (HTTP 502)\n")
+        for name, unread, why in (("checks", gone, "Bad gateway (HTTP 502)"), ("runs", gone, "Bad gateway (HTTP 502)"),
+                                  ("advisory", gone, "advisory list could not be read"),
+                                  ("checks", Answer(1, "", "unknown flag: --hostname\n"), "unknown flag: --hostname")):
+            with self.subTest(name, why=why), mock.patch.object(self, name, unread):
+                for path in glob.glob(self.stem("confirm") + ".*"):
+                    os.remove(path)
+                with self.world(verdict="VERDICT: clean"):
+                    rc, out, _ = self.review(kind="confirm")
+                    self.assertEqual((rc, len(self.claude.calls())), (0, 1), out)
+                self.assertRegex(out, r"(?m)^WAVE REVIEW NOTE t42: .*its red checks are not known \(.*" + re.escape(why))
+                self.assertIn("decision=cleared", out)
 
     def test_a_confirm_names_its_round_and_steers_a_stuck_parser_from_round_three(self) -> None:
         """ludics#1447: the round is 1 + the PR's earlier confirms, --again rounds and ambiguous posts included;

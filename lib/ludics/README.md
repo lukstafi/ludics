@@ -2460,6 +2460,7 @@ prreview/gate.py prreview/ere.py
     lib/ludics/tests/test_prreview_mergeline.py
     lib/ludics/tests/test_prreview_mergedry.py
     lib/ludics/tests/test_fleetworker_wave_queue.py
+    lib/ludics/tests/test_fleetworker_wave_review.py
     lib/ludics/tests/test_prreview_base.py
     lib/ludics/tests/test_prreview_gate.py
     lib/ludics/tests/test_prreview_merge.py

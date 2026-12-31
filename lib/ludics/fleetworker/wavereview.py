@@ -41,6 +41,15 @@ WHAT IT DOES, in this order:
    thread was answered (the merge does not ask), and the threads at an at-open review or when a
    recorded review is posted or replayed. A read that fails holds nothing: a NOTE says so, and the
    confirm goes on, as ``--dry-run`` does past open threads.
+   RED CHECKS (ludics#2417): the merge also refuses on a red required check. So a confirm that OPEN
+   THREADS lets by reads the head's checks as the merge's gate folds them (``prreview.gate.Gate``: the
+   repository's advisory list, superseded runs and advisory workflows left out), and is answered with
+   each red one's name and link, on the same terms: no reviewer, no post, no record. That answer is
+   given once a head: it leaves ``<stem>.red-checks``, and any later request at this head is reviewed
+   with no check read, so a red its worker cannot clear does not lock the review out. Red is a
+   finished check run that failed, timed out or could not start. Holding nothing: one queued, running
+   or cancelled, and a read that fails (a NOTE). Not read: a workflow run that failed before it made
+   any check run, which the merge still refuses on, and the checks where the threads are not read.
 6. The prompt, rendered through ``wavebrief.render`` from the shipped parts
    (``issue-wave/templates/review/``; a wave directory's ``review/<part>`` overrides one; adding
    ``measurement.md`` for measurement-accepted tasks), then the
@@ -174,6 +183,7 @@ THE DECISION, and the message the worker is resumed with (``<wave dir>/reviews/<
            confirm     blocking: before merging, end the turn with ``CONFIRM_REQUEST <pr> <head>``
   confirm  threads     ``MERGE NOT CLEARED <pr> <sha>``, naming the OPEN THREADS: no review ran, so there
                        is no verdict (the line says ``verdict=none``)
+           checks      the same answer, naming the RED CHECKS
            cleared     ``MERGE CLEARED <pr> <sha>``
            findings    ``MERGE NOT CLEARED <pr> <sha>``: fix or rebut, then ``CONFIRM_REQUEST`` again, or
                        ``NEEDS_DESIGN <pr> <class>`` for an invariant an earlier verdict blocked on (#1767)
@@ -197,12 +207,13 @@ call replays its record, and ``--again`` starts the new round: it needs a posted
 PR, kind and head, moves that record's files aside as ``<stem>.r<n>.*`` (the comment stays on the
 PR), and reviews as a first call does. Whoever resumes the worker knows which it is: a new request
 from the worker is a new round. A confirm with no record at all takes ``--again`` as a first call:
-the request before it was answered with its OPEN THREADS, which its caller cannot tell from a review.
+the request before it was answered with its OPEN THREADS or RED CHECKS, which its caller cannot tell
+from a review.
 
 ``--dry-run`` renders, runs the reviewer and writes the files; it takes no lease, checks the PR's
 head only as a NOTE (so a merged PR can be reviewed for a trial), posts nothing and sets no row.
 
-Exit: 0 reviewed (whatever the verdict), or a confirm answered with OPEN THREADS; 1 refused; 2 usage;
+Exit: 0 reviewed (whatever the verdict), or a confirm answered with OPEN THREADS or RED CHECKS; 1 refused; 2 usage;
 4 the anchor, GitHub or the reviewer did not answer, the reviewer's timeout included: no verdict, and
 nothing posted.
 """
@@ -423,6 +434,11 @@ class Call:
     @property
     def stem(self) -> str:
         return self.path("reviews", f"{self.pr}-{self.kind}-{self.sha[:12]}")
+
+    @property
+    def red_named(self) -> str:
+        """The mark that a confirm at this head was answered with its RED CHECKS."""
+        return self.stem + ".red-checks"
 
     @property
     def answer(self) -> str:
@@ -753,13 +769,14 @@ def at_open_record(call: Call, *, posted_only: bool = False) -> dict[str, Any] |
 
 
 def set_aside(call: Call) -> None:
-    """A NEW ROUND (the header): this stem's files moved to ``<stem>.r<n>.*``, the lock aside."""
+    """A NEW ROUND (the header): this stem's files moved to ``<stem>.r<n>.*``, but the lock and the
+    RED CHECKS mark, which holds for every later round at this head."""
     directory, base = os.path.split(call.stem)
     n = 1
     while glob.glob(glob.escape(call.stem) + f".r{n}.*"):
         n += 1
     for name in sorted(os.listdir(directory)):
-        if name.startswith(base + ".") and name != base + ".lock" and not re.fullmatch(r"r[0-9]+\..*", name[len(base) + 1:]):
+        if name.startswith(base + ".") and name not in (base + ".lock", os.path.basename(call.red_named)) and not re.fullmatch(r"r[0-9]+\..*", name[len(base) + 1:]):
             os.replace(os.path.join(directory, name), os.path.join(directory, f"{base}.r{n}.{name[len(base) + 1:]}"))
 
 
@@ -1063,6 +1080,41 @@ def open_threads(cfg: Config, call: Call) -> list[tuple[str, str]]:
             return named
 
 
+def red_checks(cfg: Config, call: Call) -> list[tuple[str, str]]:
+    """RED CHECKS: each one's name, quoted, and its link, or none, a read that fails included (a NOTE says so)."""
+    from ludics.fleetworker.assign import github
+    from ludics.prreview.gate import Gate, load_gate_config  # here: no other fleet verb should load the gate
+
+    def read() -> list[tuple[str, str]] | str:
+        session = github(cfg)
+        gate = Gate(session, call.wave.repository, load_gate_config(cfg.env))
+        if gate.advisory_policy() != 0:
+            return "the repository's advisory list could not be read"
+        rows = gate.build_checks(call.sha)
+        if rows is None:
+            return session.err_line() or "gh did not answer"
+        gate.summarize(rows)
+        if not gate.red_jobs:
+            return []
+        rows = gate.drop_unjudged_suites(call.sha, call.pr, rows)
+        if why := session.err_line():  # its run read failed, so it dropped nothing: a red here may be no required one
+            return why
+        gate.summarize(rows)
+        return [(shell_quote(job.name), job.url) for job in gate.red_jobs]
+
+    try:
+        found = read()
+    except cli.Exit as stopped:  # as for the threads: a refused argument, or a setting that does not parse
+        found = stopped.message
+    except OSError as exc:
+        found = f"gh could not be started: {exc.strerror}"
+    if isinstance(found, str):
+        cli.say(f"WAVE REVIEW NOTE {call.task}: {call.where}: its red checks are not known ({found}); the confirm goes on,"
+                " and pr-review.sh merge reads them again")
+        return []
+    return found
+
+
 def changed_paths(call: Call, measured: str) -> list[str] | None:
     """Every path that differs between the measured commit and the head, both names of a rename
     (mergebuild.py's diff); None when the measured commit cannot be had. A failed diff refuses (exit 4)."""
@@ -1321,6 +1373,18 @@ def threads_message(call: Call, threads: list[tuple[str, str]]) -> str:
             " you pushed nothing.\n")
 
 
+def checks_message(call: Call, red: list[tuple[str, str]]) -> str:
+    """The answer to a confirm asked for over RED CHECKS."""
+    pr = f"{call.wave.repository}#{call.pr}"
+    listed = "\n".join(f"- {name}: {url}" for name, url in red)
+    return (f"MERGE NOT CLEARED {call.pr} {call.sha}\nNo review ran: {len(red)} required check(s) of {pr} finished red at"
+            f" this head, and the merge would refuse on them.\n\n{listed}\n\n"
+            "Read each one. Where this PR causes it, fix it and push. Where it does not, re-run it (pr-review.sh rerun"
+            f" {pr} <run id>), or say on the PR why it is red. Then end your turn with"
+            f" `CONFIRM_REQUEST {call.pr} <head sha>` as the last line of your final message again. A second request at this"
+            " head is reviewed whatever its checks say.\n")
+
+
 def post(cfg: Config, call: Call) -> str:
     """Step 9's comment: its URL.
 
@@ -1371,6 +1435,16 @@ def reviewed(cfg: Config, call: Call) -> int:
         return reviewed_locked(cfg, call)
 
 
+def answered_unreviewed(call: Call, what: str, decision: str, message: str) -> int:
+    """A confirm's answer with no review behind it (OPEN THREADS, RED CHECKS): the message and the line, no record."""
+    if os.path.exists(call.stem + ".json"):
+        set_aside(call)  # an unposted record of an earlier at-open: left here, it would refuse the next --again
+    write_atomically(call.stem + ".message.md", message)
+    cli.say(f"WAVE REVIEW {call.task}: {call.where}: verdict=none {what} decision={decision} comment=-"
+            f" message={call.stem}.message.md")
+    return 0
+
+
 def reviewed_locked(cfg: Config, call: Call) -> int:
     try:
         record = read_record(call.stem + ".json")
@@ -1397,7 +1471,7 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
         raise call.refused(f"existing review record {call.stem}.json declares other owed evidence than the prep manifest;"
                            " remove the unposted record to review again")
     if call.again and record is None and call.kind == "confirm":
-        call.again = False  # A NEW ROUND: the request before this one was answered with its OPEN THREADS
+        call.again = False  # A NEW ROUND: the request before this one was answered with its OPEN THREADS or RED CHECKS
     if call.again:
         if not comment:
             raise call.refused("--again starts a new round after a posted review, and this head has none posted"
@@ -1458,13 +1532,15 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
         if call.kind == "confirm" and (threads := open_threads(cfg, call)):
             ids = ", ".join(ident for ident, _ in threads)
             if not call.dry_run:
-                if os.path.exists(call.stem + ".json"):
-                    set_aside(call)  # an unposted record of an earlier at-open: left here, it would refuse the next --again
-                write_atomically(call.stem + ".message.md", threads_message(call, threads))
-                cli.say(f"WAVE REVIEW {call.task}: {call.where}: verdict=none open threads {ids} decision=threads comment=-"
-                        f" message={call.stem}.message.md")
-                return 0
+                return answered_unreviewed(call, f"open threads {ids}", "threads", threads_message(call, threads))
             cli.say(f"WAVE REVIEW NOTE {call.task}: {call.where}: open review threads {ids} (--dry-run goes on)")
+        if call.kind == "confirm" and not os.path.exists(call.red_named) and (red := red_checks(cfg, call)):
+            names = ", ".join(name for name, _ in red)
+            if not call.dry_run:
+                rc = answered_unreviewed(call, f"red checks {names}", "checks", checks_message(call, red))
+                write_atomically(call.red_named, "")
+                return rc
+            cli.say(f"WAVE REVIEW NOTE {call.task}: {call.where}: red checks {names} (--dry-run goes on)")
         # Only here: a synthetic confirm answers no finding, so the replays below stay safe without it.
         if call.kind == "confirm":
             read_findings(cfg, call)
