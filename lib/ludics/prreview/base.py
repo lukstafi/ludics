@@ -99,13 +99,14 @@ A settled report names each such workflow on a ``pushless`` line, which judges n
 NOT ON THE BRANCH (ludics#2418). GitHub lists a workflow for the whole repository once it has run on any branch,
 and takes a push run's workflow files from the pushed commit
 (https://docs.github.com/en/actions/concepts/workflows-and-actions/workflows). So a workflow with no push run on the
-branch and no file at the tip can owe the tip no run: it holds nothing, whatever the tip's age, and a report that
-settles, an interim or a read without a wait names it once, on an ``off-branch`` line, which judges nothing. The absence is one that was read
-(``push_trigger``'s ``absent``: the file's read answered 404 and the directory's listing at the tip leaves it
-out), of a path under ``.github/workflows/``: a dynamic workflow (Pages') has no file on any branch, so its
-absence says nothing and it holds as before. So does every read that failed. BOUNDARY: "no push run" is the claim
-above, under the same record: where any answer of the command showed a push run of it on the branch, ``report``
-gives no green. A run GitHub left out of every answer cannot be known, and is of an older commit: the tip has none.
+branch and no file at the tip can owe the tip no run: it needs no window for a first one, and holds no dated tip.
+The absence is one that was read (``push_trigger``'s ``absent``: the file's read answered 404 and the
+directory's listing at the tip leaves it out), of a path under ``WORKFLOW_DIR``: a dynamic workflow (Pages') has
+no file on any branch, so its absence says nothing and it holds as before. So do a read that failed and an
+undated tip. A report names each absence the command read, once, on an ``off-branch`` line, which judges nothing
+and is made of no read of its own. BOUNDARY: "no push run" is the claim above, under the same record: where any
+answer of the command showed a push run of it on the branch, ``report`` gives no green and does not name it here.
+A run GitHub left out of every answer cannot be known, and is of an older commit: the tip has none.
 
 WHAT A SNAPSHOT WAITS FOR. A snapshot that ends with no verdict for the tip says what holds it (``_Round.held``) in
 its note and on a verdict line of its own, first because the launch gate shows the first: the exact workflow
@@ -245,7 +246,7 @@ from ludics.prreview import jqsem
 from ludics.prreview import knobs
 from ludics.prreview.ere import Matcher
 from ludics.prreview.gate import GateConfig, Gate, load_gate_config
-from ludics.prreview.workflows import CLEARED_BY, Reads
+from ludics.prreview.workflows import CLEARED_BY, WORKFLOW_DIR, Reads
 from ludics.prreview.checkruns import conclusion_class, newest_first
 from ludics.prreview.runners import tip_whole_run_advice
 from ludics.prreview.budget import pause, sleep_for_poll
@@ -710,7 +711,7 @@ class Trigger:
     @property
     def off_branch(self) -> bool:
         """Whether the tip lacks a file the workflow would need to run there (NOT ON THE BRANCH)."""
-        return self.kind == "absent" and self.path.startswith(".github/workflows/")
+        return self.kind == "absent" and self.path.startswith(WORKFLOW_DIR)
 
 
 @dataclass(frozen=True)
@@ -792,8 +793,7 @@ class _Round:
     exact: str = ""
     left: str = ""
     open: list[str] = field(default_factory=lambda: [])
-    # ``never_on_push``'s lines for a settle, ``off_branch_lines``' alone for an interim or a read without a
-    # wait, which ``report`` prints once the record of push runs allows them.
+    # ``never_on_push``'s lines for a settle, which ``report`` prints once the record of push runs allows them.
     never: str = ""
     uncov_nofly: int = 0
     pend_fly: int = 0
@@ -1218,6 +1218,12 @@ class Base:
     def off_branch(self, wid: str, tip: str) -> bool:
         """``Trigger.off_branch``, of a workflow with no push run on the branch; False where a read failed."""
         trigger = self.push_trigger(wid, tip)
+        return trigger is not None and trigger.off_branch
+
+    def read_off_branch(self, wid: str, tip: str) -> bool:
+        """``off_branch`` as this command has read it already: it asks nothing, so a report may use it after the
+        round's last check, where a failed read made again could wait a quota hold out."""
+        trigger = self._trigger_cache.get(f"{wid}/{tip}")
         return trigger is not None and trigger.off_branch
 
     # --- the push path filter settle ---
@@ -2264,13 +2270,14 @@ class Wait:
                         self.last_tip = tip
                     continue
             if interim_green:
-                rnd.never = self.off_branch_lines(rnd, tip)
                 if self.held_over():
                     interim_green = False
                     continue
                 break
             if wait_for <= 0 and not self.args.snapshot:
-                rnd.never = self.off_branch_lines(rnd, tip)
+                # Nothing here waits on them: read for the report's ``off-branch`` lines alone.
+                for wid, _ in rnd.norun_ids if tip else []:
+                    b.push_trigger(wid, tip)
                 break
             # Only a red AT THE TIP ends the wait early, and only once the tip is confirmed.
             if rnd.red_at_tip > 0 and self.tip_stands(rnd, tip):
@@ -2464,7 +2471,7 @@ class Wait:
     def newcomer(self, rnd: _Round, tip: str, window: str) -> Filtered | None:
         """The refusal of a path filter proof over a listed workflow with no push run on the branch,
         whose filter no proof here reads, or None where each of them NEVER RUNS ON A PUSH or is NOT ON THE
-        BRANCH (the header)."""
+        BRANCH of a dated tip (the header)."""
         for wid, wname in rnd.norun_ids:
             trigger = self.b.push_trigger(wid, tip)
             match trigger.kind if trigger is not None else None:
@@ -2475,7 +2482,8 @@ class Wait:
                 case "unparsed":
                     why = "its file at the tip could not be parsed for its triggers"
                 case "absent":
-                    why = "" if self.b.off_branch(wid, tip) else "its file is not at the tip"
+                    dated = self.tip_dated(tip)[1] is not None
+                    why = "its file is not at the tip" if not self.b.off_branch(wid, tip) else "" if dated else window
                 case "pushless":
                     why = window
             if why:
@@ -2486,18 +2494,11 @@ class Wait:
 
     def never_on_push(self, rnd: _Round, tip: str) -> str:
         """The report's lines for the workflows with no push run on the branch that a settle left out
-        because their files at the tip declare no push trigger, or are not there. It decides nothing."""
-        return self.off_branch_lines(rnd, tip) + "".join(
+        because their files at the tip declare no push trigger. It decides nothing."""
+        return "".join(
             f"  pushless {wname} — never runs on a push: no push trigger at the tip, and no push run on {self.branch}\n"
             for wid, wname in rnd.norun_ids
             if (trigger := self.b.push_trigger(wid, tip)) is not None and trigger.kind == "pushless")
-
-    def off_branch_lines(self, rnd: _Round, tip: str) -> str:
-        """The report's lines for the workflows NOT ON THE BRANCH (the header). They decide nothing. Asked before
-        ``held_over``, never in ``report``: a read that failed is made again, and can wait a quota hold out."""
-        return "".join(
-            f"  off-branch {wname} — not on {self.branch}: no workflow file at the tip, and no push run on {self.branch}\n"
-            for wid, wname in rnd.norun_ids if tip and self.b.off_branch(wid, tip))
 
     def consistency(self, rnd: _Round, tip: str) -> None:
         """ludics-lite#550: GitHub's run listing can serve a stale page while a run changes status,
@@ -2883,7 +2884,7 @@ class Wait:
             if trigger is None:
                 return (f"whether {wname}, which has no push run on {branch}, runs on push could not"
                         f" be read ({b.err_line()})"), False
-            if trigger.kind == "pushless" or trigger.off_branch:
+            if trigger.kind == "pushless":
                 continue
             seen, at = self.tip_dated(tip)
             if at is None:
@@ -2894,7 +2895,7 @@ class Wait:
                 return (f"{wname} may run on push and has no run on {branch}, and the tip's age could"
                         f" not be read{clears}"), False
             age = max(0, math.floor(snap_at - at))
-            if age < grace:
+            if age < grace and not trigger.off_branch:
                 rnd.held_until(math.ceil(at) + grace)
                 return (f"{wname} may run on push and has no run on {branch} yet, and the tip is"
                         f" {age}s old, inside the {grace}s window its first run may still appear in"), False
@@ -3178,6 +3179,9 @@ class Wait:
             cli.say(waited_note)
         if not ran:
             out += rnd.never
+        out += "".join(
+            f"  off-branch {name} — not on {branch}: no workflow file at the tip, and no push run on {branch}\n"
+            for wid, name in rnd.norun_ids if wid not in self.b.ran and self.b.read_off_branch(wid, tip))
         # A wait that ended WITHOUT the tip's verdict says so before the red branch: an older
         # tip's red is not the tip's.
         if no_tip_verdict or torn:

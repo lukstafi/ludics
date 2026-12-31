@@ -1958,12 +1958,22 @@ class ActivityLine(unittest.TestCase):
             {"id": 2, "name": "other", "path": ".github/workflows/other.yml", "state": "disabled_manually"}]})
         rc, out = undated_tip_report(off)
         self.assertEqual(rc, 0, out)
-        # No way out is needed where the tip has no file of it (ludics#2418).
-        gone = undated_tip_world()
-        gone[f"repos/o/r/contents/.github/workflows/other.yml?ref={C}"] = (1, "gh: Not Found (HTTP 404)\n")
-        gone[f"repos/o/r/contents/.github/workflows?ref={C}"] = json.dumps([{"type": "file", "path": CI_YML}])
-        rc, out = undated_tip_report(gone)
-        self.assertEqual((rc, out.count("  off-branch other")), (0, 1), out)
+
+    def test_the_legs_green_waits_no_window_for_a_workflow_that_is_not_on_the_branch(self) -> None:
+        # ludics#2418. A tip no run dates holds all the same.
+        for dated, gone, expected in ((True, True, 0), (True, False, 4), (False, True, 4)):
+            with self.subTest(dated=dated, gone=gone):
+                answers = undated_tip_world()
+                if dated:
+                    page = runs({"conclusion": "cancelled", "head_sha": C, "id": 9, "created_at": "2027-01-15T07:59:40Z"},
+                                {"conclusion": "success", "head_sha": A, "id": 1})
+                    for per_page in (10, 100):
+                        answers[f"repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page={per_page}"] = page
+                if gone:
+                    answers[f"repos/o/r/contents/.github/workflows/other.yml?ref={C}"] = (1, "gh: Not Found (HTTP 404)\n")
+                    answers[f"repos/o/r/contents/.github/workflows?ref={C}"] = json.dumps([{"type": "file", "path": CI_YML}])
+                rc, out = undated_tip_report(answers)
+                self.assertEqual((rc, out.count("  off-branch other")), (expected, int(gone)), out)
 
     def test_the_reader_takes_the_last_line_about_the_tip_and_no_other_words(self) -> None:
         none, older = f"  activity none {C}\n", f"  activity older {C}\n"
@@ -2209,8 +2219,10 @@ class InterimChain(unittest.TestCase):
                 with self.subTest(path, flag=flag, seen=seen, gone=gone):
                     answers = self._world(first)
                     answers["repos/o/r/actions/workflows?per_page=100"] = json.dumps({"workflows": [
-                        {"id": 1, "name": "ci", "path": CI_YML}, {"id": 3, "name": "weekly", "path": weekly}]})
-                    answers[page % 1], answers[page % 3] = list(pages), runs()
+                        {"id": 1, "name": "ci", "path": CI_YML}, {"id": 3, "name": "weekly", "path": weekly},
+                        {"id": 4, "name": "probe", "path": ".github/workflows/probe.yml"}]})
+                    answers[page % 1], answers[page % 3], answers[page % 4] = list(pages), runs(), runs()
+                    answers["repos/o/r/actions/workflows/4"] = json.dumps({"path": ".github/workflows/probe.yml"})
                     if len(pages) > 1:
                         answers["repos/o/r/actions/runs/10"] = json.dumps({"status": "completed", "run_attempt": 1})
                     answers["repos/o/r/actions/workflows/3"] = json.dumps({"path": weekly})
@@ -2223,6 +2235,8 @@ class InterimChain(unittest.TestCase):
                     self.assertTrue(str(fleet_gate.verdict_line(out, "o/r")).startswith(f"o/r main: {said}"), out)
                     self.assertFalse(seen and ("main: green" in out or "  pushless" in out), out)
                     self.assertEqual("  off-branch weekly" in out, gone and not seen, out)
+                    # What the answers say of ``weekly`` is no doubt about ``probe``.
+                    self.assertEqual(out.count("  off-branch probe"), 1, out)
 
     def test_every_reader_of_the_branchs_push_runs_records_them(self) -> None:
         # ``older_runs`` is asked only of a workflow with a run at the tip, so no report can show its record alone.
@@ -3780,21 +3794,29 @@ class LongRangePathFilterCache(unittest.TestCase):
     def test_a_workflow_that_is_not_on_the_branch_holds_no_verdict(self) -> None:
         trailing = "repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=10"
         ci = "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10"
-        # FakeClock starts at 08:00:00Z; undated is a docs-only tip, which no run will ever date.
-        for age, at in (("past the window", "2027-01-15T07:00:00Z"), ("inside the window", "2027-01-15T07:59:40Z"), ("undated", "")):
-            for covered in (False, True) if at else (False,):
-                for flag in ("--snapshot", "--wait=900", "--wait=0"):
-                    with self.subTest(age, covered=covered, flag=flag), tempfile.TemporaryDirectory() as state:
-                        commits, answers, _ = self._off_branch()
-                        sha = commits[-1] if at else A
-                        answers[ci] = runs({"workflow_id": 2, "conclusion": "success", "head_sha": sha,
-                                            **({"created_at": at} if at else {})})
-                        if covered:
-                            answers[trailing] = runs({"name": "Lean proofs", "conclusion": "success", "head_sha": sha, "created_at": at})
-                        clock = FakeClock()
-                        rc, out, err, _ = base_run(answers, ["main", flag], clock=clock, state=state)
-                        self.assertEqual((rc, clock.slept), (0, []), out + err)
-                        self.assertEqual((out.count("weekly"), out.count(self.OFF_LINE)), (1, 1), out)
+        # FakeClock starts at 08:00:00Z.
+        for age, at in (("past the window", "2027-01-15T07:00:00Z"), ("inside the window", "2027-01-15T07:59:40Z")):
+            for covered, flag in itertools.product((False, True), ("--snapshot", "--wait=900", "--wait=0")):
+                with self.subTest(age, covered=covered, flag=flag), tempfile.TemporaryDirectory() as state:
+                    commits, answers, _ = self._off_branch()
+                    answers[ci] = runs({"workflow_id": 2, "conclusion": "success", "head_sha": commits[-1], "created_at": at})
+                    if covered:
+                        answers[trailing] = runs({"name": "Lean proofs", "conclusion": "success", "head_sha": commits[-1], "created_at": at})
+                    clock = FakeClock()
+                    rc, out, err, _ = base_run(answers, ["main", flag], clock=clock, state=state)
+                    self.assertEqual((rc, clock.slept), (0, []), out + err)
+                    self.assertEqual((out.count("weekly"), out.count(self.OFF_LINE)), (1, 1), out)
+
+    def test_an_undated_tip_holds_for_a_workflow_that_is_not_on_the_branch(self) -> None:
+        commits, answers, _ = self._off_branch()
+        answers["repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10"] = runs(
+            {"workflow_id": 2, "conclusion": "success", "head_sha": A})
+        rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+        self.assertEqual(rc, 4, out + err)
+        self.assertIn("weekly has no push run on main, and the tip's age could not be read: no push run at"
+                      f" {commits[-1][:8]} dates it", out.splitlines()[0])
+        self.assertEqual(out.count(self.OFF_LINE), 1, out)
+        self._shown(out, "weekly")
 
     def test_an_absence_that_was_not_read_holds_the_snapshot(self) -> None:
         unread: Answer = (1, "gh: Server Error (HTTP 502)\n")
@@ -3826,13 +3848,21 @@ class LongRangePathFilterCache(unittest.TestCase):
                     self._shown(out, "weekly")
 
     def test_a_file_that_did_not_read_is_not_asked_for_after_the_last_check(self) -> None:
-        # A read that failed is made again when asked for, and could wait a quota hold out past ``held_over``.
-        commits, answers, _ = self._off_branch()
-        answers[f"repos/o/r/contents/{self.WEEKLY}?ref={commits[-1]}"] = (1, "gh: Server Error (HTTP 502)\n")
-        answers["repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=10"] = runs(
-            {"name": "Lean proofs", "conclusion": "success", "head_sha": commits[-1]})
-        rc, out, err, gh = base_run(answers, ["main", "--snapshot"])
-        self.assertEqual((rc, gh.asked[-1]), (0, "repos/o/r/commits/main"), out + err)
+        # A read that failed is made again when asked for, and could wait a quota hold out past ``held_over``. The
+        # file's read here fails once: aged, the settle asks once and names nothing; young, the next round reads it.
+        for case, at, flag, asked, slept in (("aged", "2027-01-15T07:00:00Z", "--snapshot", 1, []),
+                                             ("young", "2027-01-15T07:59:40Z", "--wait=900", 2, [60])):
+            with self.subTest(case), tempfile.TemporaryDirectory() as state:
+                commits, answers, _ = self._off_branch()
+                file = f"repos/o/r/contents/{self.WEEKLY}?ref={commits[-1]}"
+                answers[file] = [(1, "gh: Server Error (HTTP 502)\n"), (1, "gh: Not Found (HTTP 404)\n")]
+                for wid, name in ((1, "Lean proofs"), (2, "ci")):
+                    answers[f"repos/o/r/actions/workflows/{wid}/runs?branch=main&event=push&per_page=10"] = runs(
+                        {"workflow_id": wid, "name": name, "conclusion": "success", "head_sha": commits[-1], "created_at": at})
+                clock = FakeClock()
+                rc, out, err, gh = base_run(answers, ["main", flag], clock=clock, state=state)
+                self.assertEqual((rc, clock.slept, gh.asked[-1]), (0, slept, "repos/o/r/commits/main"), out + err)
+                self.assertEqual((gh.asked.count(file), out.count(self.OFF_LINE)), (asked, asked - 1), out)
 
     def test_only_the_workflow_at_the_tip_waits_its_window(self) -> None:
         commits, answers, _ = self._off_branch()
@@ -3847,7 +3877,7 @@ class LongRangePathFilterCache(unittest.TestCase):
             answers[f"repos/o/r/actions/workflows/{wid}/runs?branch=main&event=push&per_page=10"] = runs(
                 {"workflow_id": wid, "name": name, "conclusion": "success", "head_sha": commits[-1], "created_at": "2027-01-15T07:59:40Z"})
         rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
-        self.assertEqual(rc, 4, out + err)
+        self.assertEqual((rc, out.count(self.OFF_LINE)), (4, 1), out + err)
         self._shown(out, "other")
         with tempfile.TemporaryDirectory() as state:
             clock = FakeClock()
