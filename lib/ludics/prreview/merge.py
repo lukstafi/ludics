@@ -106,8 +106,8 @@ holder current. An unanswered renewal leaves the current proof usable until its 
 holder's token expires, and a waiter can take over. The wait for the lease is what is left of
 ``--wait``, at least 1800 seconds, and the line that starts it says how long (#2407). The build that
 passed before it is used if the base has not moved, and refreshed if it has. No later call takes it
-over. A waiter rides out an anchor that gives no answer for less than the lease's 120 seconds, and then
-refuses: not reaching the anchor says nothing of the holder, which may be renewing. A wait that runs
+over. A waiter rides out an anchor that gives no answer, which it says, but tries no more once the
+lease's 120 seconds since the last answer would have passed, and refuses: not reaching the anchor says nothing of the holder, which may be renewing. A wait that runs
 out or an expired or lost lease refuses a new merge write. Removing the config line restores unleased
 merges. Roll out the reader on every merging box, then drain in-flight merges before enabling it. Older
 readers reject the new config line and exit 2.
@@ -196,7 +196,7 @@ from ludics.prreview.gate import Gate, GateConfig, RunKey, load_gate_config
 from ludics.prreview.mergebuild import (
     CONFIG_FILE, BuildConfig, BuildVerdict, Ceiling, SlotOverride, clone_of, clone_preflight, merge_build,
     owed_evidence, post_merge, read_config, read_turns, refresh_build,
-    retained_build_logs, select_steps, slot_override,
+    retained_build_logs, select_steps, slot_override, window_bound,
 )
 from ludics.prreview.mergelease import WAIT as LEASE_WAIT, MergeLease
 from ludics.prreview import assignedrun, evidence, measurement
@@ -2202,10 +2202,6 @@ class Merge:
             return None
         return Ceiling(self.clock, deadline)
 
-    def lease_wait(self, ceiling: Ceiling | None, least: int) -> int:
-        """How long to wait for the merge lease: what is left of --wait, never less than ``least``."""
-        return least if ceiling is None else max(least, ceiling.deadline - self.clock.now())
-
     def read_build_config(self) -> BuildConfig | None:
         return read_config(self.session, self.repo, self.config.limits.contents_dir_cap)
 
@@ -2237,7 +2233,7 @@ class Merge:
             clock=self.clock, turn="" if turn is None else self.again(),
         )
         if turn is None and build is not None and build.config.fleet_lease:
-            lease = MergeLease(self.repo, self.num, wait=self.lease_wait(ceiling, LEASE_WAIT))
+            lease = MergeLease(self.repo, self.num, wait=window_bound(ceiling, LEASE_WAIT))
             with lease.held(self.clock):
                 self.merge_call(build, ceiling, lease)
         else:
@@ -2245,7 +2241,7 @@ class Merge:
 
     def in_turn(self, judged_head: str, ceiling: Ceiling | None) -> None:
         """``build_and_call`` under the merge lease (the module's MERGE LEASE, TURNS)."""
-        turn = MergeLease(self.repo, self.num, wait=self.lease_wait(ceiling, _TURN_WAIT), turn=True)
+        turn = MergeLease(self.repo, self.num, wait=window_bound(ceiling, _TURN_WAIT), turn=True)
         with turn.held(self.clock):
             # The wait for the turn can be long, and the merges it waited for can change the config.
             self.build_config = self.read_build_config()

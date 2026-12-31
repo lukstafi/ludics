@@ -98,20 +98,26 @@ class MergeLease:
         wait = WAIT if self._wait is None else self._wait
         deadline = answered + wait
         holder = ""
+        silent = False
         while True:
             remaining = deadline - clock.time()
             if remaining < 1 and holder:
                 fail(1, f"NOT merging {self.subject}: merge lease wait ran out after {int(wait)}s on {self._anchor}",
                      f"while held by {shlex.quote(self.repo)}#{holder}. Re-run merge.")
+            allowance = answered + TTL - clock.time()
             started = _lease_time()
             try:
-                reply = self._call("take", timeout=min(_CALL_TIMEOUT, max(1, remaining)))
+                reply = self._call("take", timeout=min(_CALL_TIMEOUT, max(1, min(remaining, allowance))))
             except cli.Exit as exc:
-                if not isinstance(exc, _Unanswered) or clock.time() - answered >= TTL:
+                allowance = answered + TTL - clock.time()
+                if not isinstance(exc, _Unanswered) or allowance <= _POLL:
                     fail(exc.rc, f"NOT merging {self.subject}: {exc.message}")
+                if not silent:
+                    silent = True
+                    warn(f"{self.subject}: {exc.message} Waiting up to {int(allowance)}s for {self._anchor} to answer")
                 clock.sleep(_POLL)
                 continue
-            answered = clock.time()
+            answered, silent = clock.time(), False
             if _TAKE.fullmatch(reply) is None:
                 fail(3, f"NOT merging {self.subject}: merge lease take received an unrecognized answer from {self._anchor}.")
             status, _, pr = reply.rstrip("\n").partition("\t")

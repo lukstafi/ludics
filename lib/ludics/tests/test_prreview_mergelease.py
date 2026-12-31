@@ -508,7 +508,42 @@ class ClientLease(unittest.TestCase):
                 self.assertEqual(inside, entered)
                 self.assertEqual(None if refused is None else refused.rc, None if entered else 3)
                 if len(rcs) > 3:
-                    self.assertGreaterEqual(elapsed, mergelease.TTL)
+                    self.assertEqual(elapsed, mergelease.TTL - 5, "the next try would be at the limit")
+
+    def test_a_silence_is_announced_and_no_try_starts_at_its_limit(self) -> None:
+        """#2407: calls that each take ssh's 15 s, and an anchor that would answer the first one made at
+        the limit; with a holder known, and with none."""
+        for known in (True, False):
+            for back_at, entered in ((mergelease.TTL, False), (100, True)):
+                with self.subTest(known=known, back_at=back_at):
+                    elapsed = 0.0
+
+                    def advance(seconds: float) -> None:
+                        nonlocal elapsed
+                        elapsed += seconds
+
+                    def take(action: str, *, timeout: float = 0) -> str:
+                        if action != "take":
+                            return "released\n"
+                        if known and elapsed == 0:
+                            return "held\t8\n"
+                        if elapsed >= back_at:
+                            return "taken\n"
+                        self.assertLessEqual(elapsed + timeout, mergelease.TTL)
+                        advance(min(15, timeout))
+                        raise mergelease._Unanswered(3, "no answer.")  # pyright: ignore[reportPrivateUsage]
+
+                    log, inside = io.StringIO(), False
+                    lease = mergelease.MergeLease("owner/name", "7", wait=3600)
+                    with mock.patch.object(lease, "_call", side_effect=take), contextlib.redirect_stderr(log):
+                        try:
+                            with lease.held(FuncClock(time=lambda: elapsed, sleep=advance)):
+                                inside = True
+                        except cli.Exit as exc:
+                            self.assertEqual(exc.rc, 3)
+                    self.assertEqual(inside, entered)
+                    self.assertLessEqual(elapsed, mergelease.TTL)
+                    self.assertEqual(log.getvalue().count(f"no answer. Waiting up to {100 if known else 105}s for local to answer"), 1)
 
     def test_a_turns_wait_that_runs_out_refuses(self) -> None:
         elapsed = 0.0
