@@ -1959,6 +1959,22 @@ class ActivityLine(unittest.TestCase):
         rc, out = undated_tip_report(off)
         self.assertEqual(rc, 0, out)
 
+    def test_the_legs_green_waits_no_window_for_a_workflow_that_is_not_on_the_branch(self) -> None:
+        # ludics#2418. A tip no run dates holds all the same.
+        for dated, gone, expected in ((True, True, 0), (True, False, 4), (False, True, 4)):
+            with self.subTest(dated=dated, gone=gone):
+                answers = undated_tip_world()
+                if dated:
+                    page = runs({"conclusion": "cancelled", "head_sha": C, "id": 9, "created_at": "2027-01-15T07:59:40Z"},
+                                {"conclusion": "success", "head_sha": A, "id": 1})
+                    for per_page in (10, 100):
+                        answers[f"repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page={per_page}"] = page
+                if gone:
+                    answers[f"repos/o/r/contents/.github/workflows/other.yml?ref={C}"] = (1, "gh: Not Found (HTTP 404)\n")
+                    answers[f"repos/o/r/contents/.github/workflows?ref={C}"] = json.dumps([{"type": "file", "path": CI_YML}])
+                rc, out = undated_tip_report(answers)
+                self.assertEqual((rc, out.count("  off-branch other")), (expected, int(gone)), out)
+
     def test_the_reader_takes_the_last_line_about_the_tip_and_no_other_words(self) -> None:
         none, older = f"  activity none {C}\n", f"  activity older {C}\n"
         cases: list[tuple[str, base.Activity | None]] = [
@@ -2188,7 +2204,7 @@ class InterimChain(unittest.TestCase):
                 self.assertEqual("  pushless weekly" in out, expected == 0, out)
 
     def test_no_green_past_the_chain_rests_on_no_push_run_where_the_chain_read_one(self) -> None:
-        """PR #2344's second confirm: ``weekly``'s own page is empty and its file declares no push, but the chain's
+        """PR #2344's second confirm: ``weekly``'s own page is empty and its file declares no push, or is not at the tip, but the chain's
         answer at B shows a push run of it. The interim refuses, and so does the covered tip of the round after it."""
         def at(sha: str, rid: int, created: str, wid: int = 1, name: str = "ci", **more: object) -> dict[str, object]:
             return {"conclusion": "success", "head_sha": sha, "id": rid, "created_at": created, "workflow_id": wid,
@@ -2199,22 +2215,28 @@ class InterimChain(unittest.TestCase):
         weekly, page = ".github/workflows/weekly.yml", "repos/o/r/actions/workflows/%d/runs?branch=main&event=push&per_page=10"
         for path, pages, green in (("the interim", [runs(*first)], "green, interim (tip cccccccc;"),
                                    ("a covered tip after a reround", [runs(*first), runs(*ended)], "green (tip cccccccc)")):
-            for flag, seen in itertools.product(("--snapshot", "--wait=120"), (False, True)):
-                with self.subTest(path, flag=flag, seen=seen):
+            for flag, seen, gone in itertools.product(("--snapshot", "--wait=120"), (False, True), (False, True)):
+                with self.subTest(path, flag=flag, seen=seen, gone=gone):
                     answers = self._world(first)
                     answers["repos/o/r/actions/workflows?per_page=100"] = json.dumps({"workflows": [
-                        {"id": 1, "name": "ci", "path": CI_YML}, {"id": 3, "name": "weekly", "path": weekly}]})
-                    answers[page % 1], answers[page % 3] = list(pages), runs()
+                        {"id": 1, "name": "ci", "path": CI_YML}, {"id": 3, "name": "weekly", "path": weekly},
+                        {"id": 4, "name": "probe", "path": ".github/workflows/probe.yml"}]})
+                    answers[page % 1], answers[page % 3], answers[page % 4] = list(pages), runs(), runs()
+                    answers["repos/o/r/actions/workflows/4"] = json.dumps({"path": ".github/workflows/probe.yml"})
                     if len(pages) > 1:
                         answers["repos/o/r/actions/runs/10"] = json.dumps({"status": "completed", "run_attempt": 1})
                     answers["repos/o/r/actions/workflows/3"] = json.dumps({"path": weekly})
-                    answers[f"repos/o/r/contents/{weekly}?ref={C}"] = "on: workflow_dispatch\n"
+                    answers[f"repos/o/r/contents/{weekly}?ref={C}"] = (1, "gh: HTTP 404\n") if gone else "on: workflow_dispatch\n"
+                    answers[f"repos/o/r/contents/.github/workflows?ref={C}"] = json.dumps([{"type": "file", "path": CI_YML}])
                     answers[self.at(B)] = runs(first[1], *([at(B, 31, "2026-11-10T10:20:00Z", 3, "weekly")] if seen else []))
                     rc, out, err, _ = base_run(answers, ["main", flag, "--interim"], clock=FakeClock(), gate=gate_by({}))
                     self.assertEqual(rc, 4 if seen else 0, out + err)
                     said = "NO VERDICT for the tip cccccccc — " + DISAGREE if seen else green
                     self.assertTrue(str(fleet_gate.verdict_line(out, "o/r")).startswith(f"o/r main: {said}"), out)
                     self.assertFalse(seen and ("main: green" in out or "  pushless" in out), out)
+                    self.assertEqual("  off-branch weekly" in out, gone and not seen, out)
+                    # What the answers say of ``weekly`` is no doubt about ``probe``.
+                    self.assertEqual(out.count("  off-branch probe"), 1, out)
 
     def test_every_reader_of_the_branchs_push_runs_records_them(self) -> None:
         # ``older_runs`` is asked only of a workflow with a run at the tip, so no report can show its record alone.
@@ -3757,13 +3779,111 @@ class LongRangePathFilterCache(unittest.TestCase):
                               f" attempted: weekly has no push run on main, and {why}", out.splitlines()[0])
                 self.assertNotIn("never runs on a push", out)
                 self._shown(out, "weekly")
-        # Not at the tip, confirmed: no file was read there, so nothing says what it runs on.
+
+    # --- a workflow that is not on the branch (ludics#2418) ---
+
+    OFF_LINE = "  off-branch weekly — not on main: no workflow file at the tip, and no push run on main\n"
+
+    def _off_branch(self) -> tuple[list[str], dict[str, Answer], str]:
+        """``_weekly``, whose file a listing that read leaves out of the tip, and that listing's endpoint."""
         commits, answers = self._weekly((1, "gh: Not Found (HTTP 404)\n"))
-        answers[f"repos/o/r/contents/.github/workflows?ref={commits[-1]}"] = json.dumps([{"type": "file", "path": self.LEAN}])
+        listing = f"repos/o/r/contents/.github/workflows?ref={commits[-1]}"
+        answers[listing] = json.dumps([{"type": "file", "path": p} for p in (self.LEAN, self.CI)])
+        return commits, answers, listing
+
+    def test_a_workflow_that_is_not_on_the_branch_holds_no_verdict(self) -> None:
+        trailing = "repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=10"
+        ci = "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10"
+        # FakeClock starts at 08:00:00Z.
+        for age, at in (("past the window", "2027-01-15T07:00:00Z"), ("inside the window", "2027-01-15T07:59:40Z")):
+            for covered, flag in itertools.product((False, True), ("--snapshot", "--wait=900", "--wait=0")):
+                with self.subTest(age, covered=covered, flag=flag), tempfile.TemporaryDirectory() as state:
+                    commits, answers, _ = self._off_branch()
+                    answers[ci] = runs({"workflow_id": 2, "conclusion": "success", "head_sha": commits[-1], "created_at": at})
+                    if covered:
+                        answers[trailing] = runs({"name": "Lean proofs", "conclusion": "success", "head_sha": commits[-1], "created_at": at})
+                    clock = FakeClock()
+                    rc, out, err, _ = base_run(answers, ["main", flag], clock=clock, state=state)
+                    self.assertEqual((rc, clock.slept), (0, []), out + err)
+                    self.assertEqual((out.count("weekly"), out.count(self.OFF_LINE)), (1, 1), out)
+
+    def test_an_undated_tip_holds_for_a_workflow_that_is_not_on_the_branch(self) -> None:
+        commits, answers, _ = self._off_branch()
+        answers["repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10"] = runs(
+            {"workflow_id": 2, "conclusion": "success", "head_sha": A})
         rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
         self.assertEqual(rc, 4, out + err)
-        self.assertIn("waiting for weekly; path-filter proof not attempted: weekly has no push run on main, and its file is"
-                      " not at the tip; not polling)", out.splitlines()[0])
+        self.assertIn("weekly has no push run on main, and the tip's age could not be read: no push run at"
+                      f" {commits[-1][:8]} dates it", out.splitlines()[0])
+        self.assertEqual(out.count(self.OFF_LINE), 1, out)
+        self._shown(out, "weekly")
+
+    def test_an_absence_that_was_not_read_holds_the_snapshot(self) -> None:
+        unread: Answer = (1, "gh: Server Error (HTTP 502)\n")
+        unknown = "whether it runs on a push could not be read ("
+        dynamic = "dynamic/pages/pages-build-deployment"
+        for case, change, why in (
+            ("the file's read failed", {"file": unread}, unknown),
+            ("the listing's read failed", {"listing": unread}, unknown),
+            ("the listing has the file", {"listing": json.dumps([{"type": "file", "path": self.WEEKLY}])}, unknown),
+            ("the listing is empty", {"listing": "[]"}, unknown),
+            ("a dynamic workflow, which has a file on no branch", {"path": json.dumps({"path": dynamic})}, "its file is not at the tip"),
+        ):
+            for window in (False, True):
+                with self.subTest(case, window=window):
+                    commits, answers, listing = self._off_branch()
+                    keys = {"file": f"repos/o/r/contents/{self.WEEKLY}?ref={commits[-1]}", "listing": listing,
+                            "path": "repos/o/r/actions/workflows/3"}
+                    answers.update({keys[k]: v for k, v in change.items()})
+                    if window:
+                        for wid, name in ((1, "Lean proofs"), (2, "ci")):
+                            answers[f"repos/o/r/actions/workflows/{wid}/runs?branch=main&event=push&per_page=10"] = runs(
+                                {"workflow_id": wid, "name": name, "conclusion": "success", "head_sha": commits[-1],
+                                 "created_at": "2027-01-15T07:59:40Z"})
+                    rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+                    self.assertEqual(rc, 4, out + err)
+                    self.assertIn("weekly: no push run on main yet, and the tip is 20s old" if window else
+                                  f"weekly has no push run on main, and {why}", out.splitlines()[0])
+                    self.assertNotIn("  off-branch", out)
+                    self._shown(out, "weekly")
+
+    def test_a_file_that_did_not_read_is_not_asked_for_after_the_last_check(self) -> None:
+        # A read that failed is made again when asked for, and could wait a quota hold out past ``held_over``. The
+        # file's read here fails once: aged, the settle asks once and names nothing; young, the next round reads it.
+        for case, at, flag, asked, slept in (("aged", "2027-01-15T07:00:00Z", "--snapshot", 1, []),
+                                             ("young", "2027-01-15T07:59:40Z", "--wait=900", 2, [60])):
+            with self.subTest(case), tempfile.TemporaryDirectory() as state:
+                commits, answers, _ = self._off_branch()
+                file = f"repos/o/r/contents/{self.WEEKLY}?ref={commits[-1]}"
+                answers[file] = [(1, "gh: Server Error (HTTP 502)\n"), (1, "gh: Not Found (HTTP 404)\n")]
+                for wid, name in ((1, "Lean proofs"), (2, "ci")):
+                    answers[f"repos/o/r/actions/workflows/{wid}/runs?branch=main&event=push&per_page=10"] = runs(
+                        {"workflow_id": wid, "name": name, "conclusion": "success", "head_sha": commits[-1], "created_at": at})
+                clock = FakeClock()
+                rc, out, err, gh = base_run(answers, ["main", flag], clock=clock, state=state)
+                self.assertEqual((rc, clock.slept, gh.asked[-1]), (0, slept, "repos/o/r/commits/main"), out + err)
+                self.assertEqual((gh.asked.count(file), out.count(self.OFF_LINE)), (asked, asked - 1), out)
+
+    def test_only_the_workflow_at_the_tip_waits_its_window(self) -> None:
+        commits, answers, _ = self._off_branch()
+        other = ".github/workflows/other.yml"
+        listed = json.loads(str(answers["repos/o/r/actions/workflows?per_page=100"]))
+        listed["workflows"].append({"id": 4, "name": "other", "path": other})
+        answers.update({"repos/o/r/actions/workflows?per_page=100": json.dumps(listed),
+                        "repos/o/r/actions/workflows/4": json.dumps({"path": other}),
+                        "repos/o/r/actions/workflows/4/runs?branch=main&event=push&per_page=10": runs(),
+                        f"repos/o/r/contents/{other}?ref={commits[-1]}": "on: push\n"})
+        for wid, name in ((1, "Lean proofs"), (2, "ci")):
+            answers[f"repos/o/r/actions/workflows/{wid}/runs?branch=main&event=push&per_page=10"] = runs(
+                {"workflow_id": wid, "name": name, "conclusion": "success", "head_sha": commits[-1], "created_at": "2027-01-15T07:59:40Z"})
+        rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+        self.assertEqual((rc, out.count(self.OFF_LINE)), (4, 1), out + err)
+        self._shown(out, "other")
+        with tempfile.TemporaryDirectory() as state:
+            clock = FakeClock()
+            rc, out, err, _ = base_run(answers, ["main", "--wait=900"], clock=clock, state=state)
+        self.assertEqual((rc, clock.slept), (0, [60, 120, 100]), out + err)
+        self.assertIn(self.OFF_LINE, out)
 
     def test_a_changed_workflow_that_never_runs_on_a_push_keeps_the_proof(self) -> None:
         # ``claude`` is advisory, so no round reads its runs and only the changed file asks about it.
