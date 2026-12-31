@@ -44,10 +44,10 @@ told. A runner that used a directory for a second run would have to remove ``exi
 
 Any other path is named as not read. The run directory of the slot batch around a test runner has the facts.
 
-ANOTHER TREE (ludics#2402). ``scripts/run-against-base.sh`` runs a suite in a tree of its own, so the commit of a batch that
-runs it is the worktree's alone: the evidence says so, and that the commit that ran is missing. Its lines in the log name that
-one, in short. It is looked for by its name, as a whole file name, in the command's words, and its record says whether the
-text of the batch's script has it (runfacts.py's ``own_tree``): a command that only reads that file is told of too. One started
+ANOTHER TREE (ludics#2402). ``scripts/run-against-base.sh`` runs a suite in a tree of its own, so the commit of a batch, a
+hold or a project's record that runs it is the worktree's alone: the evidence says so, and that the commit that ran is missing. Its lines in the log name that
+one, in short. It is looked for by its name, as a whole file name, in the command's words, and a slot's or a leg's record says
+whether the text of its script has it (runfacts.py's ``own_tree``): a command that only reads that file is told of too. One started
 from any other file is not seen, nor one in a script whose record is an older launcher's.
 
 THE LOG IS NO SOURCE of a slot's or a leg's facts: it has them beside the command's own text and output, which may
@@ -287,13 +287,16 @@ def script_facts(batch: Mapping[str, Any], directory: str) -> list[str]:
     return [which, missing(f"the contents of {it}", f"the run directory's `{runfacts.SCRIPT}` is not that file, or there is none")]
 
 
+def another_tree(words: Sequence[str], own_tree: object = None) -> list[str]:
+    """That the commit told is not the one that ran, of a command that runs a suite elsewhere (ANOTHER TREE)."""
+    if own_tree is not True and not any(map(runfacts.OWN_TREE.search, words)):
+        return []
+    return [missing("the commit run-against-base.sh ran on", "it runs a suite in a tree of its own, whose base its lines"
+                                                             " in the log name; the commit of this line is only the worktree's")]
+
+
 def commit_facts(batch: Mapping[str, Any], why: str) -> list[str]:
-    """``tree_facts`` of the batch, and whether what it ran was on another tree (ANOTHER TREE)."""
-    facts = tree_facts(batch.get("commit"), batch.get("tree"), why)
-    if batch.get("own_tree") is True or any(map(runfacts.OWN_TREE.search, batch["command"])):
-        facts.append(missing("the commit run-against-base.sh ran on", "it runs a suite in a tree of its own, whose base its lines"
-                                                                      " in the log name; the commit of this line is only the worktree's"))
-    return facts
+    return [*tree_facts(batch.get("commit"), batch.get("tree"), why), *another_tree(batch["command"], batch.get("own_tree"))]
 
 
 def inner_line(batch: Mapping[str, Any], which: str, status: str, where: str) -> tuple[str, bool]:
@@ -358,7 +361,8 @@ def project_facts(directory: str) -> list[str]:
     return [f"{span(command)}, as its test runner recorded it" if command else missing("command", "no readable cmd"),
             f"exit {code.strip()}" if re.fullmatch(r"[0-9]+\n", code) else
             missing("exit status", "no `exit` with a status, which the runner writes last: the run is not over, or died"),
-            *record_tree(directory, "no readable head and dirty"), box_fact((text_of(directory, "box") or "").strip())]
+            *record_tree(directory, "no readable head and dirty"), *another_tree([command]),
+            box_fact((text_of(directory, "box") or "").strip())]
 
 
 def hold_facts(directory: str) -> list[str]:
@@ -373,7 +377,7 @@ def hold_facts(directory: str) -> list[str]:
     else:
         status = f"exit {code}" if how == "exited" else f"exit {code} ({plain(how) or 'how it ended is not recorded'})"
     return [span(shell_line(command)) if command else missing("command", "no readable cmd"), status,
-            *record_tree(directory, "the hold recorded no launch source"),
+            *record_tree(directory, "the hold recorded no launch source"), *another_tree(command),
             box_fact((text_of(directory, "box") or "").strip())]
 
 

@@ -427,11 +427,11 @@ class SharedStepFixtures(unittest.TestCase):
                 self.assertEqual(last_result_jq(stream), expected)
 
 
-def assert_batch_wait(test: unittest.TestCase, brief: str) -> None:
+def assert_batch_wait(test: unittest.TestCase, prep: waveprep.Prep, brief: str) -> None:
     """THE BATCH WAIT (ludics#1766): a rendered brief's batch form and the assigned command's form it
     states both wait execution.BATCH_SLOT_WAIT, the wait ``execution assign`` renders (assign.BATCH_FORM)."""
     test.assertIn(f"--cpu --wait {execution.BATCH_SLOT_WAIT} --wait-window --own-checkout", brief)
-    test.assertIn(f'`fleet-worker.sh {assign.BATCH_FORM} --own-checkout "', brief)
+    test.assertIn(f'`fleet-worker.sh {assign.BATCH_FORM} --own-checkout "{prep.worktree}" -- <command>`', brief)
     # THE SHORT LANE (ludics#1749): the short form and its bound, config.SHORT_BOUND.
     test.assertIn(f"adds `--short` before\nthe `--`: the box's short-batch lane, which no full-suite leg takes, may then"
                   f" take it, and the\nbatch is ended at {SHORT_BOUND} s.", brief)
@@ -510,7 +510,7 @@ class ShippedTemplate(unittest.TestCase):
                             self.assertIn("gh api --paginate 'repos/lukstafi/ludics/issues/<pr>/reactions'", brief)
                             self.assertIn("gh api --paginate 'repos/lukstafi/ludics/pulls/<pr>/comments'", brief)
                             self.assertEqual(brief.count("- Credentials:"), 1, "a rule both transports follow is stated once")
-                            assert_batch_wait(self, brief)
+                            assert_batch_wait(self, prep, brief)
                             if profile == "native":
                                 self.assertIn("You are a native Codex worker", brief)
                                 self.assertIn("`send_message`", brief)
@@ -599,7 +599,7 @@ class ShippedTemplate(unittest.TestCase):
             self.assertIn("## The review checkpoint", brief)
             self.assertIn("## Paired planning (mode: paired+critique)", brief)
             self.assertIn("Antigravity's reactive wakeup", brief)
-            assert_batch_wait(self, brief)
+            assert_batch_wait(self, prep, brief)
             assert_bound_slot(self, prep, brief)
 
     def test_a_minimal_ludics_wave_renders_every_shipped_part(self) -> None:
@@ -629,7 +629,7 @@ class ShippedTemplate(unittest.TestCase):
                     brief = waveprep.brief_text(prep)
                     self.assertNotIn("@@", brief)
                     self.assertIn("## Project conventions (read before editing)", brief)
-                    assert_batch_wait(self, brief)
+                    assert_batch_wait(self, prep, brief)
                     assert_bound_slot(self, prep, brief)
                     landing = " ".join(brief.split("## Landing: ship-pr", 1)[1].split("\n## ", 1)[0].split())
                     self.assertIn(f"`git push --force-with-lease={prep.branch}:<that SHA> origin {prep.branch}`", landing)

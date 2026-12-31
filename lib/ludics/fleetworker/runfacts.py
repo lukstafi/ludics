@@ -22,10 +22,14 @@ A SLOT'S SCRIPT (ludics#2402). A command such as ``bash /scratch/batch.sh`` says
 that word as given, with ``script`` or ``file_bytes`` and ``file_sha256`` as a leg's ``--file`` has them, read right
 before the command starts. Its text may end up on a public PR, and a command may name any file (a key, a
 configuration), so only a word that the command runs as a script counts, a closed list. ``env`` with its ``NAME=value``
-words and ``run-bash32.sh`` are passed over, and then the command is
+words, and ``run-bash32.sh`` with its ``--``, are passed over, and then the command is
 
-- a shell (``SHELLS``) or Python (``python``, ``python3``, ``python3.N``, ``scripts/py``): the first word after its options.
-  ``VALUED`` options take the word after them along. After ``-c``, ``-s``, ``-m`` or ``-`` there is no script file;
+- a shell (``SHELLS``): the first word after options that are ``-`` and letters of ``efnuvx``, the last of which may be an
+  ``o`` that takes the next word along;
+- or Python (``python``, ``python3``, ``python3.N``, ``scripts/py``): the first word after options that are ``-`` and
+  letters of ``bBdEiIOPqRsSuvx``, the last of which may be a ``W`` or ``X`` whose value is the rest of that word or, where it
+  has none, the next one. In either, ``--`` ends the options. With any other word there that begins with ``-``, or ``+``
+  for a shell (``-c``, ``-m``, ``-``, ``--version``), no script is told: a guess could take an argument for it;
 - or a program spelled with a ``/``, itself a file that begins with ``#!``.
 
 It is a regular file of at most ``SCRIPT_READ`` bytes that git does not track, in whichever checkout it lies: a tracked one
@@ -85,7 +89,8 @@ ARGV, BATCH, INNER, SCRIPT = "argv", "batch", "inner", "script"
 SCRIPT_MAX = 4096
 SCRIPT_READ = 1 << 20  # bytes of a slot's script, which is read while the slot is held
 SHELLS = ("sh", "bash", "dash", "zsh", "ksh")
-VALUED = ("--rcfile", "--init-file")  # and a word of letters that ends in o or O, of Python in W or X
+_SHELL_OPTION = re.compile(r"-[efnuvx]*(?:[efnuvx]|(?P<next>o))")
+_PYTHON_OPTION = re.compile(r"-[bBdEiIOPqRsSuvx]*(?:[bBdEiIOPqRsSuvx]|(?P<next>[WX])|[WX].+)", re.DOTALL)
 _PYTHON = re.compile(r"python(?:3(?:\.[0-9]+)?)?|py")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 OWN_TREE = re.compile(r"(?<![\w.-])run-against-base\.sh(?![\w.-])")
@@ -183,20 +188,21 @@ def script_word(command: Sequence[str]) -> tuple[str, bool]:
         words.pop(0)
         while name == "env" and words and _ASSIGNMENT.match(words[0]):
             words.pop(0)
+        if name != "env" and words[:1] == ["--"]:
+            words.pop(0)
     if not words:
         return "", False
     program, *rest = words
     python = _PYTHON.fullmatch(os.path.basename(program)) is not None
     if not python and os.path.basename(program) not in SHELLS:
         return (program, True) if "/" in program else ("", False)
-    while rest and rest[0].startswith(("-", "+")):
-        option = rest.pop(0)
-        if option == "--":
+    while rest and rest[0].startswith("-" if python else ("-", "+")):
+        if (option := rest.pop(0)) == "--":
             break
-        letters = "" if option.startswith("--") else option[1:]
-        if option == "-" or set(letters) & set("cm" if python else "cs"):
+        read = (_PYTHON_OPTION if python else _SHELL_OPTION).fullmatch(option)
+        if read is None:
             return "", False
-        if option in VALUED or (letters and letters[-1] in ("WX" if python else "oO")):
+        if read["next"]:
             rest[:1] = []
     return (rest[0], False) if rest else ("", False)
 

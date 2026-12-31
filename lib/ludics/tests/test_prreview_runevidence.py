@@ -338,6 +338,14 @@ class SlotBatch(treestate.Fixture):
         self.assertIn(f"; its script is `{long}`, {os.path.getsize(long)} bytes, SHA-256 ", two)
         self.assertIn(", of which the run directory keeps no copy; a slot batch inside this run, 2 of the 2 ", two)
         self.assertTrue(got[1], got[0])
+        self.assertFalse(os.path.exists(os.path.join(self.run_dir, "script")))
+        # The slot is the run's own command here, but nothing shows that it was the whole run, so it is told as an inner batch.
+        for command in (["env", *self.slot("sh", long)], ["bash", "-c", 'exec "$@"', "bash", *self.slot("sh", long)]):
+            with self.subTest(command=command[0]):
+                line, whole = self.ran(*command)
+                self.assertIn(", of which the run directory keeps no copy; a slot batch inside this run, 1 of the 1 ", line)
+                self.assertFalse(os.path.exists(os.path.join(self.run_dir, "script")))
+                self.assertTrue(whole)
 
     def test_which_word_is_the_script(self) -> None:
         tracked, scratch = os.path.join(self.wt, "run[1].sh"), self.scratch("x.py", "pass\n")
@@ -350,14 +358,18 @@ class SlotBatch(treestate.Fixture):
         large, program = self.scratch("large.sh", "#!/bin/sh\n" + " " * runfacts.SCRIPT_READ), self.scratch("program", "#!/bin/sh\n")
         os.symlink(tracked, link := os.path.join(self.dir, "link.sh"))
         for command, word in (
-            (["python3", scratch, config], scratch), (["/usr/bin/python3.14", "-IX", "dev", "-W", "error", scratch], scratch),
+            (["python3", scratch, config], scratch), (["/usr/bin/python3.14", "-IX", "dev", "-W", "error", scratch, config], scratch),
+            (["python3", "-Wignore:EX", scratch, config], scratch), (["python3", "-uXtracemalloc", "--", scratch], scratch),
             (["scripts/py", scratch], scratch), (["bash", bare], bare), (["bash", "-euo", "pipefail", "--", bare, key], bare),
-            (["bash", "+x", "--rcfile", key, bare], bare), (["env", "A=1", "_b=", "sh", ignored], ignored), ([program, key], program),
+            (["bash", "-n", "-o", "errexit", bare, key], bare), (["scripts/run-bash32.sh", "--", "bash", bare], bare), (["env", "A=1", "_b=", "sh", ignored], ignored), ([program, key], program),
             (["env", "scripts/run-bash32.sh", program], program), ([bare], None), ([key], None), (["env", "-i", "sh", bare], None),
             # What a command reads and does not run is never told: it may hold a secret.
             (["tool", "--config", config], None), (["cat", key], None), (["python3", "-m", "tool", config], None),
             (["python3", "-Ic", "pass", config], None), (["sh", "-ec", ". x", config], None), (["bash", "-s", key], None),
-            (["python3", "-", config], None), (["bash", os.path.join(self.dir, "absent"), config], None), (["bash", "-x"], None),
+            (["python3", "-", config], None), (["python3", "--version", config], None), (["python3", "+job.py", config], None),
+            (["python3", "--check-hash-based-pycs", "always", scratch], None), (["python3", "-Z", config], None), (["python3", "-W"], None),
+            (["bash", "+x", bare], None), (["bash", "--rcfile", key, bare], None), (["bash", "--version", key], None), (["bash", "-O", key], None),
+            (["scripts/run-bash32.sh", "--jobs", "2", key], None), (["sh", "-oe", key], None), (["bash", "-", key], None), (["bash", os.path.join(self.dir, "absent"), config], None), (["bash", "-x"], None),
             ([tracked, "x"], None), (["sh", tracked, scratch], None), (["sh", link], None), (["sh", large], None),
             (["sh", self.dir], None), (["sh", "a\0.sh"], None), (["env"], None), ([], None)):
             with self.subTest(command=command):
@@ -679,6 +691,11 @@ class Hold(treestate.Fixture):
     def test_a_holds_command_keeps_its_carriage_returns(self) -> None:
         self.assertTrue(runevidence.evidence(self.held("x", "a\r\nb"))[0].startswith("`x $'a\\r\\nb'`; exit 0; "))
 
+    def test_a_hold_on_the_base_is_never_given_the_worktrees_commit(self) -> None:
+        line, whole = runevidence.evidence(self.held("scripts/run-against-base.sh", "suite.sh"))
+        self.assertIn(f"; commit {self.sha}; tree clean at start; MISSING the commit run-against-base.sh ran on: ", line)
+        self.assertFalse(whole)
+
     def test_a_dirty_path_is_one_whatever_separator_it_holds(self) -> None:
         self.git("config", "core.quotePath", "false")
         Path(self.wt, "a\u2028b").touch()
@@ -712,7 +729,8 @@ class Project(Directory):
         self.assertEqual(self.project(), (f"{lead}exit 1; commit {SHA}; tree clean at start; on far; {end}", True))
         self.assertEqual(self.project(dirty=" M a\n?? b\n"),
                          (f"{lead}exit 1; commit {SHA}; tree NOT CLEAN at start (2 uncommitted path(s): a, b); on far; {end}", True))
-        line, whole = self.project(box=None)
+        self.assertIn("; tree clean at start; MISSING the commit run-against-base.sh ran on: ", self.project(cmd="scripts/run-against-base.sh x\n")[0])
+        line, whole = self.project(cmd=self.FILES["cmd"], box=None)
         self.assertEqual((line.count("MISSING "), whole), (1, False), line)
         self.assertIn("; MISSING box: ", line)
 
