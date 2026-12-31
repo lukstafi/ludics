@@ -512,7 +512,7 @@ class Holds(MergeCase):
             with self.subTest(case):
                 self.route([(["contents/.github/ship-pr-merge-build"], 0, config, ""),
                             (["repos/o/r/git/ref/heads/main"], 0, tip + "\n", ""),
-                            ([f"compare/{tip}...{H}"], 0, json.dumps([{"filename": path} for path in own]) + "\n", ""),
+                            ([f"compare/{tip}...{H}"], 0, json.dumps({"files": [{"filename": path} for path in own]}) + "\n", ""),
                             *hexed([*GREEN, *self._pr_routes("sched/a.ml")])])
                 done = self.run_cmd(self.entries()[0], "merge", "o/r#7", "--override", "the build is elsewhere")
                 self.assertEqual(done.returncode, rc, done.stdout + done.stderr)

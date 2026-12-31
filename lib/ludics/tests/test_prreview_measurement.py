@@ -339,45 +339,70 @@ class OwnRows(unittest.TestCase):
     STALE = ({"filename": "sched/a.ml", "status": "modified"}, {"filename": "tools/x.sh", "status": "modified"})
 
     def read(self, own: GhResult, *, stored: Sequence[Any] = STALE, changed: int = 2, head: str = HEAD,
-             tip: GhResult = GhOk(LIVE + "\n")) -> tuple[Any, list[str]]:
-        session = Session({PULL: [ok(pr(changed=changed))], FILES: [ok(list(stored))], self.TIP: [tip], self.OWN: [own]})
+             tips: Sequence[GhResult] = (GhOk(LIVE + "\n"),), pulls: Sequence[dict[str, Any]] = ()) -> tuple[Any, list[str]]:
+        session = Session({PULL: [ok(p) for p in pulls or [pr(changed=changed)]], FILES: [ok(list(stored))],
+                           self.TIP: tips, self.OWN: [own]})
         return m.own_rows(session, "o/r", "7", head), session.asked  # pyright: ignore[reportArgumentType]
+
+    @staticmethod
+    def compared(*rows: dict[str, str]) -> GhOk:
+        return ok({"merge_base_commit": {"sha": "d" * 40}, "files": list(rows)})
 
     def test_a_pr_that_merged_its_base_in_has_only_its_own_files(self) -> None:
         """#2412: the stored list names the base's file too, and here is longer than GitHub lists at all."""
         for changed in (2, m.FILES_CAP + 1):
             with self.subTest(changed=changed):
-                found, asked = self.read(ok([{"filename": "tools/x.sh", "previous_filename": None}]), changed=changed)
+                found, asked = self.read(self.compared({"filename": "tools/x.sh"}), changed=changed)
                 self.assertEqual(found, m.OwnRows([("tools/x.sh",)]))
-                self.assertEqual(asked, [PULL, self.TIP, self.OWN])
+                self.assertEqual(asked, [PULL, self.TIP, self.OWN, PULL, self.TIP])
+
+    def test_a_retarget_or_a_moved_tip_during_the_comparison_is_a_reason(self) -> None:
+        """Another base can make a path the PR's that neither list names, such as a revert of what it brings."""
+        own = self.compared({"filename": "tools/x.sh"})
+        live, moved = GhOk(self.LIVE), GhOk("e" * 40)
+        for case, found in {
+            "a retarget": self.read(own, pulls=[pr(), pr(base_ref="release")])[0],
+            "a push": self.read(own, pulls=[pr(), pr(head="2" * 40)])[0],
+            "the base advanced": self.read(own, tips=[live, moved])[0],
+            "the tip unread": self.read(own, tips=[live, GhFailed()])[0],
+        }.items():
+            with self.subTest(case):
+                self.assertIn("while the two were compared", found)
 
     def test_both_names_of_a_rename_are_read_from_either_list(self) -> None:
         row = {"filename": "b.ml", "previous_filename": "a.ml", "status": "renamed"}
-        self.assertEqual(self.read(ok([row]))[0].rows, [("b.ml", "a.ml")])
+        self.assertEqual(self.read(self.compared(row))[0].rows, [("b.ml", "a.ml")])
         self.assertEqual(self.read(GhFailed(), stored=[row], changed=1)[0].rows, [("b.ml", "a.ml")])
 
     def test_a_comparison_that_is_cut_or_unread_leaves_the_stored_list(self) -> None:
         def own(count: int) -> GhOk:
-            return ok([{"filename": f"f{i}"} for i in range(count)])
+            return self.compared(*({"filename": f"f{i}"} for i in range(count)))
         self.assertEqual(self.read(own(m.COMPARE_CAP - 1))[0].stored, "")
+        live = GhOk(self.LIVE)
         cases: dict[str, tuple[GhResult, GhResult, str]] = {
-            "at its cap": (GhOk(self.LIVE), own(m.COMPARE_CAP), "lists 300 files"),
-            "failed": (GhOk(self.LIVE), GhFailed(), "could not be read"),
-            "unanswered": (GhOk(self.LIVE), GhUnanswered(), "could not be read"),
-            "no JSON": (GhOk(self.LIVE), GhOk("<html>"), "is not a file list"),
-            "no list": (GhOk(self.LIVE), ok({"message": "Not Found"}), "is not a file list"),
-            "a row with no name": (GhOk(self.LIVE), ok([{"filename": "docs/a"}, {}]), "is not a file list"),
-            "no tip": (GhFailed(), own(1), "the tip of main could not be read"),
-            "a tip that is no commit": (GhOk("-"), own(1), "the tip of main could not be read"),
+            "at its cap": (live, own(m.COMPARE_CAP), "lists 300 files"),
+            "failed": (live, GhFailed(), "could not be read"),
+            "unanswered": (live, GhUnanswered(), "could not be read"),
+            "no JSON": (live, GhOk("<html>"), "is not a file list"),
+            "no list": (live, ok({"message": "Not Found"}), "is not a file list"),
+            "a row with no name": (live, self.compared({"filename": "docs/a"}, {}), "is not a file list"),
+            "no tip": (GhFailed(), own(1), "the tip of its base could not be read"),
+            "a tip that is no commit": (GhOk("-"), own(1), "the tip of its base could not be read"),
         }
         for case, (tip, compared, why) in cases.items():
             with self.subTest(case):
-                found = self.read(compared, tip=tip)[0]
+                found = self.read(compared, tips=[tip])[0]
                 self.assertEqual(found.rows, [("sched/a.ml",), ("tools/x.sh",)])
                 self.assertIn(why, found.stored)
 
+    def test_both_lists_past_their_caps_name_the_change_of_base(self) -> None:
+        cut = self.compared(*({"filename": f"f{i}"} for i in range(m.COMPARE_CAP)))
+        found = self.read(cut, changed=m.FILES_CAP + 1)[0]
+        for want in ("the PR changes 3001 files", "lists 300 files", m.refresh_advice("o/r", "7")):
+            self.assertIn(want, found)
+
     def test_another_head_or_a_short_stored_list_is_a_reason(self) -> None:
-        found, asked = self.read(ok([]), head="2" * 40)
+        found, asked = self.read(self.compared(), head="2" * 40)
         self.assertIn("not the gated", found)
         self.assertEqual(asked, [PULL], "no comparison is asked about another head")
         self.assertIn("2 of the PR's 3", self.read(GhFailed(), changed=3)[0])

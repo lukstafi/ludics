@@ -1653,10 +1653,8 @@ class Merge:
                          " this head has a confirm). A coordinator may answer with `pr-review.sh comment --coordinator`: "
                          + "; ".join(f"`{evidence.answered_line(e.name, e.run)}`" for h in holds for e in h.findings) + ".")
         if stored and any(h.name in owed and not h.findings for h in holds):
-            steps.append(f"The project's list was matched against GitHub's stored file list of the PR ({stored}), which can"
-                         " name what the base changed, where the base was merged into the branch. Changing the PR's base"
-                         f" refreshes it at the same head: `gh pr edit {pr} --repo {repo} --base <another branch at the"
-                         " base's tip>`, then `--base` with the base again, then re-run merge.")
+            steps.append(f"The project's list was matched against the PR's stored file list, because {stored}."
+                         f" {measurement.refresh_advice(repo, pr)}, then re-run merge.")
         said = [*(f"{m.url} has an unreadable line {shlex.quote(m.line[:200])}" for m in malformed),
                 *(evidence.said(h, owed, head) for h in holds)]
         fail(1, f"REFUSING to merge {repo}#{pr} at {head[:8]}: evidence it owes holds it — {'; '.join(said)}.", *steps)

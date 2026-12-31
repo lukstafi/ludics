@@ -451,48 +451,68 @@ def _file_count(pr: dict[str, Any], head: str) -> int | str:
     return count
 
 
-def _own_difference(session: GhSession, repo: str, pr: dict[str, Any], head: str) -> list[tuple[str, ...]] | str:
-    """The files that differ between ``head`` and its merge base with the live tip of the PR's base, or why
-    they are unknown. The tip is read from the branch: the PR's ``base.sha`` is as old as its stored list."""
+def _base_tip(session: GhSession, repo: str, pr: dict[str, Any]) -> str:
+    """The live tip of the PR's base branch, or '' when it was not read. The PR's ``base.sha`` is as old as
+    its stored list."""
     base = cast(dict[str, Any], pr.get("base") or {}).get("ref")
     if not isinstance(base, str) or not base:
-        return "the PR's read names no base branch"
+        return ""
     read = session.retry("read", ["api", f"repos/{repo}/git/ref/heads/{encode_ref(base)}", "--jq", REF_JQ])
     tip = read.stdout.strip() if isinstance(read, GhOk) else ""
-    if not FULL_SHA.fullmatch(tip):
-        return f"the tip of {shlex.quote(base)} could not be read"
-    result = session.retry("read", ["api", f"repos/{repo}/compare/{tip}...{head}?per_page=1", "--jq",
-                                    "[.files[] | {filename, previous_filename}]"])
+    return tip if FULL_SHA.fullmatch(tip) else ""
+
+
+def _own_difference(session: GhSession, repo: str, tip: str, head: str) -> list[tuple[str, ...]] | str:
+    """The files that differ between ``head`` and its merge base with ``tip``, or why they are unknown."""
+    if not tip:
+        return "the tip of its base could not be read"
+    result = session.retry("read", ["api", f"repos/{repo}/compare/{tip}...{head}?per_page=1"])
     if not isinstance(result, GhOk):
-        return f"the comparison with the tip of {shlex.quote(base)} could not be read"
+        return "its comparison with the base's tip could not be read"
     try:
-        items: Any = json.loads(result.stdout)
+        doc: Any = json.loads(result.stdout)
     except ValueError:
-        items = None
+        doc = None
+    items = cast(dict[str, Any], doc).get("files") if isinstance(doc, dict) else None
     rows = _names(cast(list[Any], items)) if isinstance(items, list) else None
     if rows is None:
-        return f"the comparison with the tip of {shlex.quote(base)} is not a file list"
+        return "its comparison with the base's tip is not a file list"
     if len(rows) >= COMPARE_CAP:
-        return f"the comparison with the tip of {shlex.quote(base)} lists {len(rows)} files, where GitHub may cut it"
+        return f"its comparison with the base's tip lists {len(rows)} files, where GitHub may cut it"
     return rows
+
+
+def refresh_advice(repo: str, num: str) -> str:
+    """The way out of a stored list as old as the base the PR was opened on."""
+    return ("GitHub's stored file list of a PR can name what the base changed, where the base was merged into the branch."
+            f" Changing the PR's base refreshes it at the same head: `gh pr edit {num} --repo {repo} --base <another"
+            " branch at the base's tip>`, then `--base` with the base again")
 
 
 def own_rows(session: GhSession, repo: str, num: str, head: str) -> OwnRows | str:
     """THE PR'S OWN DIFFERENCE at ``head``, or why it could not be established. The comparison runs from the
     merge base to ``head``, so its 300-file cap counts the PR's files, never the base's. Where it is cut or
-    unread, the stored list stands, whole, since a cut one could hide a path that owes evidence. A push or a retarget after this read is not ruled out: ``merge`` pins ``head``, and reads
-    this again at each attempt."""
+    unread, the stored list stands, whole, since a cut one could hide a path that owes evidence. A PR or a
+    base's tip that moved meanwhile is a reason: the comparison was with another base than the merge's, and
+    the stored list need not name what the new one makes the PR's. A move after these reads is not ruled
+    out: ``merge`` pins ``head``, and reads this again at each attempt."""
     pr = read_pr(session, repo, num)
     if isinstance(pr, str):
         return pr
     if why := _other_head(pr, head):
         return why
-    own = _own_difference(session, repo, pr, head)
+    tip = _base_tip(session, repo, pr)
+    own = _own_difference(session, repo, tip, head)
     if not isinstance(own, str):
+        after = read_pr(session, repo, num)
+        if isinstance(after, str):
+            return after
+        if _identity(after) != _identity(pr) or _base_tip(session, repo, after) != tip:
+            return "the PR's head or base, or its base's tip, moved or was not read again while the two were compared"
         return OwnRows(own)
     count = _file_count(pr, head)
     if isinstance(count, str):
-        return count
+        return f"{count}, and {own}. {refresh_advice(repo, num)}"
     rows = _read_rows(session, repo, num)
     if isinstance(rows, str):
         return rows
