@@ -92,6 +92,15 @@ a ``guard-input``. It needs no ``recheck`` line, and with none it takes no slot:
 recheck``, then the guard's verdict is the exit. A guard that is not due is not run, since the head's
 own CI judged that side. It reads the base as it is now: a base that moves later is merge's to judge.
 
+THE EVIDENCE OWED (ludics#2413). Merge refuses a head without a result for each run the config's list
+owes (mergebuild.py's THE EVIDENCE LIST), and it does so after the review, so a run learned of there
+costs a confirm round too. Every run of this command that has read a config therefore names, before
+its own verdict, each listed run that the head's side of THE TWO SIDES owes, under both names of the
+head's own renames and none of the base's, with what the list says to run and the line that posts its
+result. Where the list owes nothing, one line says so; without a list, or a config, there is none. The
+lines change no verdict and no exit. Not read, and the output says so: the PR's comments, so neither a
+result already posted nor evidence they declare (evidence.py) is known here.
+
 It may run while the worker's own measurement is assigned on this box, until that measurement's hold opens
 (ludics#875; fleetworker/slot.py's THE CHECK BEFORE THE HOLD). The full dry run is refused there, as merge is.
 
@@ -113,6 +122,7 @@ from typing import NoReturn
 from ludics import cli, proc
 from ludics.prreview.core import PROG, GhSession, die, fail, shell_quote
 from ludics.prreview.drift import Drift
+from ludics.prreview.evidence import result_line
 from ludics.prreview.gate import load_gate_config
 from ludics.prreview.knobs import SLOT_WAIT_MAX, merge_slot_wait, positive_seconds
 from ludics.prreview.mergebuild import (
@@ -125,6 +135,7 @@ from ludics.prreview.mergebuild import (
     dry_build,
     first_line,
     floor_refusal,
+    owed_evidence,
     parse_config,
     read_config,
     remotes_of,
@@ -229,6 +240,21 @@ def matching_refs(root: str, rev: str) -> tuple[str, list[str]]:
         elif done.rc != 1:  # 1 is git's "no such ref"; an unread one could be the second match
             unanswered(f"look up {shlex.quote(ref)}", root, done)
     return name, found
+
+
+def evidence_lines(paths: list[str], config: BuildConfig, head: str) -> list[str]:
+    """THE EVIDENCE OWED by a PR at ``head`` that changes ``paths``, as the run says it."""
+    if not config.evidence:
+        return []
+    unread = "the PR's comments are not read here, so neither is a result posted there or evidence they declare"
+    owed = owed_evidence([tuple(paths)], config.evidence)
+    if not owed:
+        return [f"no evidence owed — the head changed no path of the config's evidence list; {unread}"]
+    return [
+        *(f"evidence owed: `{name}` (the project's list: {shlex.quote(what)}), posted as `{result_line(name, head)}`"
+          for name, what in owed.items()),
+        f"evidence owed: {len(owed)} run(s), without which merge refuses this head; {unread}",
+    ]
 
 
 def _take(rest: list[str], flag: str) -> tuple[str, list[str]]:
@@ -387,6 +413,8 @@ def _run(session: GhSession, args: list[str], checked: list[tuple[str, str, str]
             cli.say(f"merge build {label}: no {activity} — {repo}'s default branch has no {CONFIG_FILE}")
             return 0
         source = f"{repo}'s default branch's {CONFIG_FILE}"
+    for line in evidence_lines(drift.pr_paths, config, head):
+        cli.say(f"merge build {label}: {line}")
     if plan_only and config.plan is None:
         cli.say(f"merge build {label}: no plan — no plan line in the merge-build config ({source})")
         return 0
