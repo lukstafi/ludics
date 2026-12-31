@@ -363,7 +363,7 @@
 #                                          # batch or an `execution leg` under bg-run.sh, or an
 #                                          # `execution hold --record` directory, its command, exit,
 #                                          # commit, tree and box (#2291), and of a script it names the
-#                                          # text or the size and hash (#2402); of a merge-build --recheck-only
+#                                          # size and hash (#2402); of a merge-build --recheck-only
 #                                          # or --plan-only its own last line (#2275); of a test runner's
 #                                          # record the files cmd, head, dirty and exit (#2402); of a `checks`
 #                                          # the call, PR, head judged, verdict and box (#2365); of any other

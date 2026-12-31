@@ -19,22 +19,17 @@ THE FILES of a run that is one slot or one leg, each complete before it is visib
   its bytes. ``kept_script`` takes it for the file that ran by its SHA-256 alone.
 
 A SLOT'S SCRIPT (ludics#2402). A command such as ``bash /scratch/batch.sh`` says nothing of what ran, so ``file`` is
-that word as given, with ``script`` or ``file_bytes`` and ``file_sha256`` as a leg's ``--file`` has them, read right
-before the command starts. Its text may end up on a public PR, and a command may name any file (a key, a
-configuration), so only a word that the command runs as a script counts, a closed list. ``env`` with its ``NAME=value``
-words, and ``run-bash32.sh`` with its ``--``, are passed over, and then the command is
+that word as given, with ``file_bytes`` and ``file_sha256`` read right before the command starts. Its text is never
+recorded, short or long: which file a command runs cannot be told for every interpreter and option, the evidence goes on
+a public PR, and a command may name a key or a configuration. So a wrong pick tells the size and the hash of a file that
+the command names anyway. After ``env``, ``NAME=value`` words and ``run-bash32.sh`` with its ``--``, the file is
 
-- a shell (``SHELLS``): the first word after options that are ``-`` and letters of ``efnuvx``, the last of which may be an
-  ``o`` that takes the next word along;
-- or Python (``python``, ``python3``, ``python3.N``, ``scripts/py``): the first word after options that are ``-`` and
-  letters of ``bBdEiIOPqRsSuvx``, the last of which may be a ``W`` or ``X`` whose value is the rest of that word or, where it
-  has none, the next one. In either, ``--`` ends the options. With any other word there that begins with ``-``, or ``+``
-  for a shell (``-c``, ``-m``, ``-``, ``--version``), no script is told: a guess could take an argument for it;
-- or a program spelled with a ``/``, itself a file that begins with ``#!``.
+- the first word that is a file, of what follows a shell (``SHELLS``) or Python (``python``, ``python3``, ``python3.N``, ``scripts/py``);
+- or the program itself, spelled with a ``/``, when it begins with ``#!``.
 
-It is a regular file of at most ``SCRIPT_READ`` bytes that git does not track, in whichever checkout it lies: a tracked one
-is named by the commit, and an installed one by its own repository, whose commit is not told. Not told: any other
-form of command, a script that ``-c`` text or another script starts, and an edit made while it runs.
+It is told when it has at most ``SCRIPT_READ`` bytes and git does not track it, in whichever checkout it lies: a tracked one
+is named by the commit, and an installed one by its own repository, whose commit is not told. Not told: a file of any
+other form of command, a second one, one that ``-c`` text or another script starts, and an edit made while it runs.
 
 ``own_tree`` is true, of a slot's script and a leg's ``--file``, where its text names ``run-against-base.sh``, which runs a
 suite in a tree of its own (``OWN_TREE``; prreview/runevidence.py, ANOTHER TREE).
@@ -89,8 +84,6 @@ ARGV, BATCH, INNER, SCRIPT = "argv", "batch", "inner", "script"
 SCRIPT_MAX = 4096
 SCRIPT_READ = 1 << 20  # bytes of a slot's script, which is read while the slot is held
 SHELLS = ("sh", "bash", "dash", "zsh", "ksh")
-_SHELL_OPTION = re.compile(r"-[efnuvx]*(?:[efnuvx]|(?P<next>o))")
-_PYTHON_OPTION = re.compile(r"-[bBdEiIOPqRsSuvx]*(?:[bBdEiIOPqRsSuvx]|(?P<next>[WX])|[WX].+)", re.DOTALL)
 _PYTHON = re.compile(r"python(?:3(?:\.[0-9]+)?)?|py")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 OWN_TREE = re.compile(r"(?<![\w.-])run-against-base\.sh(?![\w.-])")
@@ -181,55 +174,44 @@ def batch_ended(env: Mapping[str, str], words: Sequence[str], kind: str, facts: 
             place_run_file(run_dir, BATCH, json.dumps({"words": list(words), "kind": kind, **facts}) + "\n")
 
 
-def script_word(command: Sequence[str]) -> tuple[str, bool]:
-    """The word of ``command`` that it runs as a script file, or empty, and whether it is the program itself (A SLOT'S SCRIPT)."""
-    words = list(command)
-    while words and (name := os.path.basename(words[0])) in ("env", "run-bash32.sh"):
-        words.pop(0)
-        while name == "env" and words and _ASSIGNMENT.match(words[0]):
-            words.pop(0)
-        if name != "env" and words[:1] == ["--"]:
-            words.pop(0)
-    if not words:
-        return "", False
-    program, *rest = words
-    python = _PYTHON.fullmatch(os.path.basename(program)) is not None
-    if not python and os.path.basename(program) not in SHELLS:
-        return (program, True) if "/" in program else ("", False)
-    while rest and rest[0].startswith("-" if python else ("-", "+")):
-        if (option := rest.pop(0)) == "--":
-            break
-        read = (_PYTHON_OPTION if python else _SHELL_OPTION).fullmatch(option)
-        if read is None:
-            return "", False
-        if read["next"]:
-            rest[:1] = []
-    return (rest[0], False) if rest else ("", False)
-
-
 def named_script(command: Sequence[str], tracked: Callable[[str], bool]) -> tuple[str, bytes] | None:
-    """``command``'s script and its bytes (A SLOT'S SCRIPT)."""
-    word, program = script_word(command)
-    if not word or not os.path.isfile(word):
+    """The file ``command`` names as its script, and its bytes (A SLOT'S SCRIPT)."""
+    words = list(command)
+    while words and (os.path.basename(words[0]) in ("env", "run-bash32.sh", "--") or _ASSIGNMENT.match(words[0])):
+        words.pop(0)
+    if not words:
+        return None
+    program = os.path.basename(words[0])
+    interpreted = program in SHELLS or _PYTHON.fullmatch(program) is not None
+    word = next(filter(os.path.isfile, words[1:]), "") if interpreted else words[0]
+    if "/" not in word and not interpreted or not os.path.isfile(word):
         return None
     try:
         with open(word, "rb") as f:
             data = f.read(SCRIPT_READ + 1)
     except OSError:
         return None
-    return None if len(data) > SCRIPT_READ or (program and not data.startswith(b"#!")) or tracked(word) else (word, data)
+    return None if len(data) > SCRIPT_READ or not (interpreted or data.startswith(b"#!")) or tracked(word) else (word, data)
 
 
 def script_shipped(env: Mapping[str, str], data: bytes) -> dict[str, object]:
-    """What ``batch`` says of a leg's ``--file`` or a slot's script, a copy kept as ``SCRIPT`` where that is not its text."""
-    own: dict[str, object] = {"own_tree": True} if OWN_TREE.search(data.decode("utf-8", "replace")) else {}
+    """What ``batch`` says of a leg's ``--file``: its text, or what ``script_named`` says."""
     if len(data) <= SCRIPT_MAX:
         with contextlib.suppress(ValueError):
-            return {"script": data.decode("utf-8"), **own}
+            return {"script": data.decode("utf-8"), **own_tree(data)}
+    return script_named(env, data)
+
+
+def script_named(env: Mapping[str, str], data: bytes) -> dict[str, object]:
+    """The size and hash of a script, a copy kept as ``SCRIPT``."""
     if run_dir := own_run_dir(env):
         with contextlib.suppress(OSError):
             place_run_file(run_dir, SCRIPT, data)
-    return {"file_bytes": len(data), "file_sha256": hashlib.sha256(data).hexdigest(), **own}
+    return {"file_bytes": len(data), "file_sha256": hashlib.sha256(data).hexdigest(), **own_tree(data)}
+
+
+def own_tree(data: bytes) -> dict[str, object]:
+    return {"own_tree": True} if OWN_TREE.search(data.decode("utf-8", "replace")) else {}
 
 
 def kept_script(directory: str, sha256: str) -> bool:

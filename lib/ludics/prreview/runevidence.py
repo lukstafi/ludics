@@ -13,9 +13,9 @@ THE DIRECTORIES IT READS -- the boundary, a closed list. A bg-run.sh run directo
 - whose whole run was one slot batch or one leg, as its files ``argv`` and ``batch`` show together
   (fleetworker/runfacts.py): every fact is read there, and the exit status in ``rc``. A leg's is the runner's,
   which its box reported, with ``rc`` beside it where they differ. The far side of a leg leaves no such
-  directory: the one to give is on the box the leg was started from. A leg's ``--file`` and a slot's script (runfacts.py,
-  A SLOT'S SCRIPT) are told by their text, and one over ``SCRIPT_MAX`` bytes, or no text, by its path, size and
-  SHA-256, and by the run directory's copy of it;
+  directory: the one to give is on the box the leg was started from. A leg's ``--file`` is told by its text, and one
+  over ``SCRIPT_MAX`` bytes, or no text, by its path, size and SHA-256, and by the run directory's copy of it. A file that a
+  slot's command names as its script is told in that second way alone, never by its text (runfacts.py, A SLOT'S SCRIPT);
 - of a merged-tree check: the log's last line is ``merge-build --recheck-only``'s or ``--plan-only``'s own (THE
   CLOSING LINE);
 - of a CI wait: the log ends with ``checks``' own lines (THE CI WAIT);
@@ -268,17 +268,19 @@ def box_fact(box: object) -> str:
 
 
 def script_facts(batch: Mapping[str, Any], directory: str) -> list[str]:
-    """What a leg's ``--file`` or a slot's script held, or which file it was; ``directory`` is empty for an inner batch."""
+    """What a leg's ``--file`` held, or which file it or a slot's script was; ``directory`` is empty for an inner batch."""
     script, size, sha256 = batch.get("script"), batch.get("file_bytes"), batch.get("file_sha256")
     if not batch.get("file"):
         return []
     name = span(shell_line([str(batch["file"])]))
-    it, name, which = ("{file}", f"--file {name}", f"{{file}} is --file {name}") if batch.get("kind") == "leg" else (
-        "its script", name, f"its script is {name}")
-    if isinstance(script, str):
+    leg = batch.get("kind") == "leg"
+    it, name, which = ("{file}", f"--file {name}", f"{{file}} is --file {name}") if leg else (
+        "the file it names", name, f"the command names the file {name}")
+    if leg and isinstance(script, str):
         return [f"{which}, holding {span(shell_line([script]))}"]
     if type(size) is not int or not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256):
-        return [missing(f"what {it} ran", f"{name} is no text of at most {runfacts.SCRIPT_MAX} bytes")]
+        return [missing("what {file} ran", f"{name} is no text of at most {runfacts.SCRIPT_MAX} bytes") if leg else
+                missing("the size and SHA-256 of the file it names", "the record does not state them")]
     which = f"{which}, {size} bytes, SHA-256 {sha256}"
     if not directory:
         return [f"{which}, of which the run directory keeps no copy"]

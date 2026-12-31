@@ -271,7 +271,7 @@ class SlotBatch(treestate.Fixture):
                 self.assertEqual(self.log.splitlines().count("check"), 2, self.log)
                 batch = json.loads(Path(self.run_dir, "batch").read_text())
                 self.assertEqual((batch["words"], batch["tree"]), (whole, "not clean: 1 uncommitted path(s): new"))
-                script = runevidence.script_facts({"file": again, "script": Path(again).read_text()}, "")[0] + "; "
+                script = self.named(again, Path(again).read_text())[2:] + ", of which the run directory keeps no copy; "
                 self.assertEqual(got, (self.inside(again, script=script, tree=f"commit {self.sha}; tree NOT CLEAN at start (1 uncommitted path(s): new)"), True))
 
     def test_either_file_alone_states_nothing(self) -> None:
@@ -312,33 +312,36 @@ class SlotBatch(treestate.Fixture):
         os.chmod(path, 0o755)
         return path
 
-    def test_a_script_the_command_names_is_told_by_its_text_or_its_hash(self) -> None:
-        end = f"; exit 0; commit {self.sha}; tree clean at start; on testbox; run directory `"
+    def named(self, path: str, data: str) -> str:
+        return f"; the command names the file {runevidence.span(shlex.quote(path))}, {len(data)} bytes, SHA-256 {hashlib.sha256(data.encode()).hexdigest()}"
+
+    def test_a_script_the_command_names_is_told_by_its_size_and_hash(self) -> None:
         # Told as it stood before the command, which changes it.
-        batch = self.scratch("a b.sh", 'echo "$1"\n: > "$0"\n')
-        line, whole = self.ran(*self.slot("env", "X=1", "sh", batch, "arg"))
-        self.assertEqual((line, whole), (f"`env X=1 sh '{batch}' arg`; its script is `'{batch}'`, holding `$'echo \"$1\"\\n: > \"$0\"\\n'`"
-                                         f"{end}{self.run_dir}`", True))
-        text = "#!/bin/sh\n" + "# a comment\n" * 1000
-        long, sha256 = self.scratch("long", text), hashlib.sha256(text.encode()).hexdigest()
-        line, whole = self.ran(*self.slot(long))
-        self.assertEqual((line, whole), (f"`{long}`; its script is `{long}`, {len(text)} bytes, SHA-256 {sha256}, kept as `script` in the run"
-                                         f" directory{end}{self.run_dir}`", True))
-        self.assertEqual(Path(self.run_dir, "script").read_text(), text)
-        os.remove(os.path.join(self.run_dir, "script"))
-        line, whole = runevidence.evidence(self.run_dir)
-        self.assertIn(f"SHA-256 {sha256}; MISSING the contents of its script: ", line)
-        self.assertFalse(whole)
+        for name, text in (("a b.sh", ': SECRET > "$0"\n'), ("long.sh", ': SECRET > "$0"\n' + "# a comment\n" * 1000)):
+            with self.subTest(name=name):
+                path = self.scratch(name, text)
+                line, whole = self.ran(*self.slot("env", "X=1", "sh", "-e", path, "arg"))
+                self.assertEqual((line, whole), (f"`env X=1 sh -e {shlex.quote(path)} arg`{self.named(path, text)}, kept as `script` in the run directory; exit 0;"
+                                                 f" commit {self.sha}; tree clean at start; on testbox; run directory `{self.run_dir}`", True))
+                self.assertEqual(Path(self.run_dir, "script").read_text(), text)
+                os.remove(os.path.join(self.run_dir, "script"))
+                line, whole = runevidence.evidence(self.run_dir)
+                self.assertIn("; MISSING the contents of the file it names: ", line)
+                self.assertFalse(whole)
+                # Nothing but that copy may hold the text: not a record, and not a line printed from one that does.
+                record = Path(self.run_dir, "batch")
+                self.assertNotIn("SECRET", record.read_text())
+                record.write_text(json.dumps({**json.loads(record.read_text()), "script": text}))
+                self.assertNotIn("SECRET", runevidence.evidence(self.run_dir)[0])
 
     def test_an_inner_batchs_script_is_told_too(self) -> None:
-        small, long = self.scratch("small.sh", "true\n"), self.scratch("long.sh", "#!/bin/sh\n" + "#\n" * 4096)
+        texts = {"small.sh": ": SECRET\n", "long.sh": ": SECRET\n" + "#\n" * 4096}
+        small, long = (self.scratch(name, text) for name, text in texts.items())
         got = self.ran(self.script(*(shlex.join(self.slot("sh", path)) for path in (small, long))))
-        one, two = got[0].split("\n")
-        self.assertTrue(one.startswith(f"`sh {small}`; its script is `{small}`, holding `$'true\\n'`; a slot batch inside this run, 1 of the 2 "), one)
-        self.assertIn(f"; its script is `{long}`, {os.path.getsize(long)} bytes, SHA-256 ", two)
-        self.assertIn(", of which the run directory keeps no copy; a slot batch inside this run, 2 of the 2 ", two)
+        for n, (path, text, line) in enumerate(zip((small, long), texts.values(), got[0].split("\n"), strict=True), 1):
+            self.assertTrue(line.startswith(f"`sh {path}`{self.named(path, text)}, of which the run directory keeps no copy;"
+                                            f" a slot batch inside this run, {n} of the 2 "), line)
         self.assertTrue(got[1], got[0])
-        self.assertFalse(os.path.exists(os.path.join(self.run_dir, "script")))
         # The slot is the run's own command here, but nothing shows that it was the whole run, so it is told as an inner batch.
         for command in (["env", *self.slot("sh", long)], ["bash", "-c", 'exec "$@"', "bash", *self.slot("sh", long)]):
             with self.subTest(command=command[0]):
@@ -346,32 +349,23 @@ class SlotBatch(treestate.Fixture):
                 self.assertIn(", of which the run directory keeps no copy; a slot batch inside this run, 1 of the 1 ", line)
                 self.assertFalse(os.path.exists(os.path.join(self.run_dir, "script")))
                 self.assertTrue(whole)
+                self.assertNotIn("SECRET", line + Path(self.run_dir, "inner").read_text())
 
     def test_which_word_is_the_script(self) -> None:
-        tracked, scratch = os.path.join(self.wt, "run[1].sh"), self.scratch("x.py", "pass\n")
+        tracked, ignored = os.path.join(self.wt, "run[1].sh"), os.path.join(self.wt, "_build", "x.sh")
         Path(tracked).write_text("#!/bin/sh\n")
         self.git("--literal-pathspecs", "add", "run[1].sh")
-        ignored = os.path.join(self.wt, "_build", "x.sh")
         os.mkdir(os.path.dirname(ignored))
         Path(ignored).write_text("")
-        key, config, bare = self.scratch("key", "secret\n"), self.scratch("settings.py", "KEY = 1\n"), self.scratch("bare", "true\n")
-        large, program = self.scratch("large.sh", "#!/bin/sh\n" + " " * runfacts.SCRIPT_READ), self.scratch("program", "#!/bin/sh\n")
+        bare, other, program = self.scratch("bare", "true\n"), self.scratch("other", ""), self.scratch("program", "#!/bin/sh\n")
+        large, absent = self.scratch("large.sh", "#!/bin/sh\n" + " " * runfacts.SCRIPT_READ), os.path.join(self.dir, "absent")
         os.symlink(tracked, link := os.path.join(self.dir, "link.sh"))
         for command, word in (
-            (["python3", scratch, config], scratch), (["/usr/bin/python3.14", "-IX", "dev", "-W", "error", scratch, config], scratch),
-            (["python3", "-Wignore:EX", scratch, config], scratch), (["python3", "-uXtracemalloc", "--", scratch], scratch),
-            (["scripts/py", scratch], scratch), (["bash", bare], bare), (["bash", "-euo", "pipefail", "--", bare, key], bare),
-            (["bash", "-n", "-o", "errexit", bare, key], bare), (["scripts/run-bash32.sh", "--", "bash", bare], bare), (["env", "A=1", "_b=", "sh", ignored], ignored), ([program, key], program),
-            (["env", "scripts/run-bash32.sh", program], program), ([bare], None), ([key], None), (["env", "-i", "sh", bare], None),
-            # What a command reads and does not run is never told: it may hold a secret.
-            (["tool", "--config", config], None), (["cat", key], None), (["python3", "-m", "tool", config], None),
-            (["python3", "-Ic", "pass", config], None), (["sh", "-ec", ". x", config], None), (["bash", "-s", key], None),
-            (["python3", "-", config], None), (["python3", "--version", config], None), (["python3", "+job.py", config], None),
-            (["python3", "--check-hash-based-pycs", "always", scratch], None), (["python3", "-Z", config], None), (["python3", "-W"], None),
-            (["bash", "+x", bare], None), (["bash", "--rcfile", key, bare], None), (["bash", "--version", key], None), (["bash", "-O", key], None),
-            (["scripts/run-bash32.sh", "--jobs", "2", key], None), (["sh", "-oe", key], None), (["bash", "-", key], None), (["bash", os.path.join(self.dir, "absent"), config], None), (["bash", "-x"], None),
-            ([tracked, "x"], None), (["sh", tracked, scratch], None), (["sh", link], None), (["sh", large], None),
-            (["sh", self.dir], None), (["sh", "a\0.sh"], None), (["env"], None), ([], None)):
+            (["bash", bare, other], bare), (["bash", "-euo", "pipefail", "--", bare], bare), (["/usr/bin/python3.14", "-W", "error", bare], bare),
+            (["scripts/py", bare], bare), (["env", "A=1", "_b=", "sh", ignored], ignored), (["scripts/run-bash32.sh", "--", "sh", bare], bare),
+            (["env", "scripts/run-bash32.sh", program], program), ([program, other], program),
+            ([bare], None), (["tool", bare], None), (["sh", absent], None), ([absent], None), (["sh", self.dir], None), (["sh", "a\0.sh"], None),
+            ([tracked, bare], None), (["sh", tracked, bare], None), (["sh", link], None), (["sh", large], None), (["env"], None), ([], None)):
             with self.subTest(command=command):
                 found = runfacts.named_script(command, git_tracks)
                 self.assertEqual(found and found[0], word)

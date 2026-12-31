@@ -1459,7 +1459,7 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
             script: dict[str, object] = {}
             if (around is not None or runfacts.own_run_dir(os.environ)) and (
                     named := runfacts.named_script(command, treestate.tracked)) is not None:
-                script = {"file": named[0], **runfacts.script_shipped(os.environ if around is None else {}, named[1])}
+                script = {"file": named[0], **runfacts.script_named(os.environ if around is None else {}, named[1])}
 
             def inner(**end: int) -> None:
                 if around is not None and tree is not None:
