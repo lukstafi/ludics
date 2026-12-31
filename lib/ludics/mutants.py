@@ -65,6 +65,9 @@ BOUNDARY:
   that ``--timeout``, the helper's own cap where none is given, or its memory limit stopped, whatever
   it printed first. Whether the red line came of the reason the author has in mind is the reader's to judge;
   what the helper noted of red tests that stopped at an import is repeated below the red lines.
+- The verdict of a run that failed says ``the build failed`` when it printed a line that ``--build-failed``
+  matches and that the run with no mutant did not print. That changes no kind of verdict. The closed rule is
+  the helper's header, A FAILED BUILD (ludics#2411).
 - The table names each mutant, path and required test in full; only a quoted log line is clipped.
 - A line of the ``sed`` form names no test, so any failure kills its mutant, a run the helper stopped
   included.
@@ -400,15 +403,19 @@ class Verdict:
     quoted: list[str]  # the lines the table quotes
 
 
-def judge(mutant: Mutant, status: int, red: list[str], own: list[str], armed: set[int]) -> Verdict:
+def judge(
+    mutant: Mutant, status: int, red: list[str], own: list[str], armed: set[int], *, unbuilt: bool = False
+) -> Verdict:
     """``own``: the helper's own lines of that run, whose last one is a refusal's reason. ``armed``: the
-    statuses of ``STOPPED`` that are the helper's in this batch, not the suite's own."""
+    statuses of ``STOPPED`` that are the helper's in this batch, not the suite's own. ``unbuilt``: a line of
+    that run says that a build failed."""
     if status == 125:
         return Verdict("refused", f"refused, exit 125: {own[-1] if own else ''}", [], [])
     if status == 0:
         return Verdict("survived", "SURVIVED, exit 0", red, [])
     stop = STOPPED[status] if status in armed else None
-    how = f"exit {status}{f' ({stop[0]})' if stop else ''}, {len(red) or 'nothing'} red"
+    causes = ", ".join([*([stop[0]] if stop else []), *(["the build failed"] if unbuilt else [])])
+    how = f"exit {status}{f' ({causes})' if causes else ''}, {len(red) or 'nothing'} red"
     naming = {want: [line for line in red if names(line, want)] for want in mutant.red}
     if mutant.red and stop:
         return Verdict("missed", f"MISSED, {how}: {stop[1]} is no kill", red, red[:1])
@@ -488,24 +495,36 @@ def fitting(jobs: int, limit: int, memory: int) -> int:
 
 
 def report(
-    directory: Path, pattern: str, armed: set[int], heading: str, statuses: list[int], against: str = ""
+    directory: Path,
+    pattern: str,
+    armed: set[int],
+    heading: str,
+    statuses: list[int],
+    against: str = "",
+    build: str = "",
 ) -> tuple[list[str], int]:
     """The batch's lines and its exit status: 125 on a refusal, else 1 on a survivor or a miss. ``against``:
-    what each row says that its run was made against, when the batch asks for that column."""
+    what each row says that its run was made against, when the batch asks for that column. ``build``: the
+    pattern of a line that says a build failed, if the caller named one."""
     mutants = read_plan(directory)
     spec = bool(mutants[0].red)
     alike = lists(mutants)
-    unmutated = {
-        n: set(red_lines((directory / ("mutant.0" if n == 1 else f"mutant.0.{n}")).read_bytes(), pattern))
-        for n in (set(alike) if spec else ())
-    }
+    before: dict[tuple[int, str], set[str]] = {}
+    for n in set(alike) if spec else ():
+        log = (directory / ("mutant.0" if n == 1 else f"mutant.0.{n}")).read_bytes()
+        before.update({(n, ere): set(red_lines(log, ere)) for ere in (pattern, build) if ere})
+
+    def turned(log: bytes, n: int, ere: str) -> list[str]:
+        """The matching lines that the run with no mutant and the same arguments did not print."""
+        return [line for line in red_lines(log, ere) if line not in before.get((n, ere), ())]
+
     lines: list[str] = []
     verdicts: list[Verdict] = []
     for k, (mutant, status) in enumerate(zip(mutants, statuses, strict=True), 1):
         log = (directory / f"mutant.{k}").read_bytes()
         own = [decoded(line[len(OWN) :]) for line in log.split(b"\n") if line.startswith(OWN)]
-        red = [line for line in red_lines(log, pattern) if line not in unmutated.get(alike[k - 1], ())]
-        verdict = judge(mutant, status, red, own, armed)
+        unbuilt = bool(build and turned(log, alike[k - 1], build))
+        verdict = judge(mutant, status, turned(log, alike[k - 1], pattern), own, armed, unbuilt=unbuilt)
         verdicts.append(verdict)
         tag = f"run-against-base: batch: [{k}]"
         lines.append(f"{tag} {mutant.name}: {verdict.text}")
@@ -530,7 +549,7 @@ def main(argv: list[str]) -> int:
     arguments and, when the spec has any ``args``, writes that one's to ``args.<number>``, a NUL after each.
     ``try <dir> <file> <checkout> <tree>`` writes no plan: it applies each mutant to a
     copy of the tree, and prints how many there are. ``check <dir> <tree>``, ``apply <dir> <k> <tree>``. ``report <dir> <red ERE>
-    <timeout or cap> <memory limit> <against> <heading> <status>...``, a limit of 0 being none and an empty
+    <failed build ERE, or empty> <timeout or cap> <memory limit> <against> <heading> <status>...``, a limit of 0 being none and an empty
     ``against`` no such column. ``fit <dir> <jobs> <memory limit>`` prints how many of them fit this box's
     physical memory, in MiB. A refusal is printed on stdout, exit 3."""
     cast(io.TextIOWrapper, sys.stdout).reconfigure(errors="surrogateescape")
@@ -563,8 +582,9 @@ def main(argv: list[str]) -> int:
                 memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") >> 20
                 print(fitting(int(rest[0]), int(rest[1]), memory))
             case "report":
-                armed = {status for status, limit in ((124, rest[1]), (123, rest[2])) if limit != "0"}
-                lines, status = report(directory, rest[0], armed, rest[4], [int(s) for s in rest[5:]], rest[3])
+                red, build, cap, memory_limit, against, heading, *statuses = rest
+                armed = {status for status, limit in ((124, cap), (123, memory_limit)) if limit != "0"}
+                lines, status = report(directory, red, armed, heading, list(map(int, statuses)), against, build)
                 print("\n".join(lines))
                 return status
             case _:

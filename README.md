@@ -493,7 +493,10 @@ plus the `--command` form to pass a literal `--` or a helper option name verbati
   head's tests). Each mutant names the test it must turn `red`. The tree with no mutant runs first,
   must pass, and is where every mutant is checked to apply, before any of them runs. A run that
   fails without the named red line (a build error, a filter matching no test), or that the timeout or the memory limit stopped, is
-  `MISSED`, and exits 1 as a survivor does. With no timeout given, a mutant is stopped after 5 times
+  `MISSED`, and exits 1 as a survivor does. `--build-failed <ERE>` (or `RUN_AGAINST_BASE_BUILD_FAILED`;
+  #2411), repeatable, names the line by which the project's runner says a build failed: the verdict of a
+  mutant that does not compile then reads `exit 1 (the build failed)`, in either batch, and nothing else
+  changes. With no timeout given, a mutant is stopped after 5 times
   what the run with no mutant took, 60 s at least (`--timeout 0` lifts that; #2027). The closed list
   of forms, with an example of each kind, is the head of `lib/ludics/mutants.py`. A mutant's optional
   `args = ["<section>"]` replaces the command line's suite arguments for it (in the command form, all

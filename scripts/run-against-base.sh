@@ -78,10 +78,10 @@
 #     corrected invocation (`-- env <path> ...`, or `sh -c` when the path holds `=`) (#1296).
 # Path arguments of the command are spelled from the root of the checkout, where it runs. The
 # helper does not read or interpret the command or its output beyond the result line: it cannot
-# tell a runner's own refusal or a build failure from a failing test (the output says), so the
-# caller reads the output and shows the head passing too. A runner whose last line is a trace row
-# rather than a verdict names its verdict line with --tally (below). The *.py rules below are the
-# suite form's only.
+# tell a runner's own refusal or a build failure from a failing test (the output says; a mutant
+# batch can be told the line, A FAILED BUILD below), so the caller reads the output and shows the
+# head passing too. A runner whose last line is a trace row rather than a verdict names its
+# verdict line with --tally (below). The *.py rules below are the suite form's only.
 #
 # Examples (run from the checkout root):
 #   # Targeted Python unittest (suite form; no `--` before unittest args; repeat `-k` for OR):
@@ -200,6 +200,10 @@
 #                    finds nothing, and the report says so. Repeatable (#2325): a line that any of the
 #                    patterns matches is red, and each is checked as an expression of its own. The
 #                    variable, one expression, counts when no --red is given. Only with --mutants.
+#   --build-failed <ERE>
+#                    a line by which the project's runner says that a build failed (default
+#                    RUN_AGAINST_BASE_BUILD_FAILED, else none: no runner's words are built in here).
+#                    Read, repeated and checked as --red is. Only with --mutants. A FAILED BUILD, below.
 #   --jobs <n>       run up to <n> mutants of a batch side by side (#2183). Only with --mutants, and only
 #                    BEFORE the suite path, or in the command form before its `--`: after a suite path
 #                    it is the suite's own word, as it always was (test-fleet-worker.sh has a --jobs).
@@ -228,14 +232,24 @@
 #   under bg-run.sh, the run directory
 # where <verdict> is `killed, exit <rc>, <r> red` (`exit 124 (timed out)` for a hang, `exit 123 (over
 # the memory limit)` for one MEMORY stopped), `killed,
-# exit <rc>, nothing red` (the run failed but no line matched --red: a crash or a build failure,
-# not a case, may have caught it -- read its run), `SURVIVED, exit 0` (no case saw the mutation:
+# exit <rc>, nothing red` (the run failed but no line matched --red: a crash or a build failure (A FAILED
+# BUILD), not a case, may have caught it -- read its run), `SURVIVED, exit 0` (no case saw the mutation:
 # that is the finding), or `refused, exit 125: <the run's refusal>` (it never ran as a mutant: a
 # mutation that changed nothing, say). A spec's mutant goes by its name, and is `MISSED, exit <rc>,
 # <r> red...` when its run failed without the red line it must turn, or was stopped by the timeout or
 # the memory limit. The batch exits
 # 125 when any mutant was refused, else 1 when any survived or missed, else 0 -- the reverse sense
 # of a single run, where the base failing is the expected result. The batch's own refusals are 125 before any run, like a single run's.
+# A FAILED BUILD (#2411). A mutant that does not compile fails its run as a weak test's mutant does, so its
+# verdict says `exit <rc> (the build failed)`, after a stop's own words where the helper stopped it:
+# `exit 124 (timed out, the build failed)`. It says so when all of this holds, and else reads as it always did:
+#   - the caller named a line, with --build-failed or its variable;
+#   - the run failed: its status is neither 0 nor the 125 of a refusal;
+#   - a line of its output, this helper's own aside, matches, and the run with no mutant and the same
+#     arguments did not print that line too. A list of sed lines has no such run, so there any match counts.
+# BOUNDARY: the exit status alone never says it, since a runner may give one status to both; the project's
+# line is taken at its word, so a pattern that a test's own output matches calls that a failed build. Only the
+# words change: what is killed or missed, the counts and the exit status are what they are without it.
 # AN IMPORT IS NO TEST (#2027). A test that ends in an ImportError on the base, for want of a module or
 # a name there, tested nothing, though unittest counts it as an ERROR and its verdict is FAILED. After
 # the result line, a run that failed names each such ERROR, whose traceback is in unittest's report
@@ -370,7 +384,7 @@ mutants() {
   "$MUTANTS_PY" -I -B -X utf8 "$dir/mutants.py" "$verb" "$dir" "$@"
 }
 
-[ $# -ge 1 ] || die "usage: run-against-base.sh [options] <suite-path> [--base <ref>] [--also <path>]... [--mutate <file> <sed-expr>]... [--revert <commit> <path>]... [--timeout <s>] [--tally <ERE>] [--mutants <file> [--red <ERE>]] [--check-mutants <spec>.toml] [suite args...]
+[ $# -ge 1 ] || die "usage: run-against-base.sh [options] <suite-path> [--base <ref>] [--also <path>]... [--mutate <file> <sed-expr>]... [--revert <commit> <path>]... [--timeout <s>] [--tally <ERE>] [--mutants <file> [--red <ERE>] [--build-failed <ERE>]] [--check-mutants <spec>.toml] [suite args...]
        run-against-base.sh [options] --command [the same options] -- <program> [args...]
        run-against-base.sh --jobs <n> --mutants <file> [the same options] <suite-path> [suite args...]"
 case "$1" in -h | --help)
@@ -396,7 +410,7 @@ case "$1" in
   CMD_MODE=1
   shift
   ;;
---base | --also | --mutate | --revert | --timeout | --tally | --mutants | --check-mutants | --red | --jobs) ;;
+--base | --also | --mutate | --revert | --timeout | --tally | --mutants | --check-mutants | --red | --build-failed | --jobs) ;;
 *)
   suite_arg=$1
   have_suite=1
@@ -415,6 +429,7 @@ TALLY=${RUN_AGAINST_BASE_TALLY:-}
 MUTANTS_FILE=
 CHECK_ONLY=
 RED_ARGS=()
+BUILD_ARGS=()
 OPTS=()
 # --jobs, apart from OPTS: a printed command has it before the suite path, where alone it is an option.
 BM_JOBS=1
@@ -509,6 +524,13 @@ while [ $# -gt "$SUITE_WORDS" ]; do
     OPTS+=(--red "$2")
     shift 2
     ;;
+  --build-failed)
+    [ $# -ge 2 ] || die "--build-failed needs an extended regular expression"
+    [ -n "$2" ] || die "--build-failed: an empty pattern matches every line; name the line that says a build failed"
+    BUILD_ARGS+=("$2")
+    OPTS+=(--build-failed "$2")
+    shift 2
+    ;;
   --jobs)
     [ -z "$have_suite" ] || break
     case "${2-}" in '' | 0* | *[!0-9]* | ?????*) die "--jobs needs a whole number from 1 to 9999: $(printf '%q' "${2-}")" ;; esac
@@ -551,6 +573,7 @@ kept=()
 done
 [ $((${#moved[@]} % 2)) -eq 0 ] || moved+=(FILE)
 [ "${#RED_ARGS[@]}" -eq 0 ] || [ -n "$MUTANTS_FILE" ] || [ "${#moved[@]}" -gt 0 ] || die "--red names a mutant batch's red lines; it takes --mutants <file>"
+[ "${#BUILD_ARGS[@]}" -eq 0 ] || [ -n "$MUTANTS_FILE" ] || [ "${#moved[@]}" -gt 0 ] || die "--build-failed names the line of a mutant batch's failed build; it takes --mutants <file>"
 [ "${#LEAD[@]}" -eq 0 ] || [ -n "$MUTANTS_FILE" ] || [ "${#moved[@]}" -gt 0 ] || die "--jobs runs a batch's mutants side by side; it takes --mutants <file>"
 # check_ere <what> <pattern>: grep -E accepts it (exit 1 on empty input; a malformed pattern is 2).
 check_ere() {
@@ -565,6 +588,13 @@ RED=
 for red in "${reds[@]}"; do
   [ -z "$MUTANTS_FILE" ] || check_ere "the red pattern (--red, RUN_AGAINST_BASE_RED)" "$red"
   RED=${RED:+$RED$'\n'}$red
+done
+# BUILD_FAILED: the same for --build-failed, and empty where the caller names no such line.
+BUILD_FAILED=
+[ "${#BUILD_ARGS[@]}" -gt 0 ] || [ -z "${RUN_AGAINST_BASE_BUILD_FAILED:-}" ] || BUILD_ARGS=("$RUN_AGAINST_BASE_BUILD_FAILED")
+for line in ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"}; do
+  [ -z "$MUTANTS_FILE" ] || check_ere "the failed build's pattern (--build-failed, RUN_AGAINST_BASE_BUILD_FAILED)" "$line"
+  BUILD_FAILED=${BUILD_FAILED:+$BUILD_FAILED$'\n'}$line
 done
 # Whole seconds, checked before anything is allocated, like the grace below; 0 is no timeout.
 [ -n "$TIMEOUT_GIVEN" ] || TIMEOUT=0
@@ -877,8 +907,8 @@ else
     said="${moved[0]} stands among the suite's arguments, so it would be an argument of $(printf '%q' "$rel") and no option of the helper"
     [ "$1" != -- ] \
       || die "$said: drop the \`--\`, which the suite form has not, and put ${moved[0]} and its file right after the suite path; a word of the suite's own that is spelled like an option of the helper goes in the \`args\` of a spec's mutant"
-    # --jobs and --red take a batch, so that command is one for neither.
-    if [ -z "$MUTANTS_FILE" ] && [ "${#LEAD[@]}" -eq 0 ] && [ "${#RED_ARGS[@]}" -eq 0 ]; then
+    # --jobs, --red and --build-failed take a batch, so that command is one for neither.
+    if [ -z "$MUTANTS_FILE" ] && [ "${#LEAD[@]}" -eq 0 ] && [ $((${#RED_ARGS[@]} + ${#BUILD_ARGS[@]})) -eq 0 ]; then
       verbatim=("$SELF" --command ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" "$@")
       other="for a suite that takes ${moved[0]} itself: $(shell_join "${verbatim[@]}")"
     else
@@ -897,7 +927,7 @@ else
     orig_args=("$@")
     while [ $# -gt 0 ] && [ "$1" = -- ]; do shift; done
     case "${1-}" in
-    --base | --also | --mutate | --revert | --timeout | --tally | --mutants | --check-mutants | --red)
+    --base | --also | --mutate | --revert | --timeout | --tally | --mutants | --check-mutants | --red | --build-failed)
       # Dropping `--` would let the helper consume the suite's own leading option; use --command
       # to pass it verbatim (with $TOP/scripts/py so lib/ commands work from any subdirectory).
       fixed=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" ${@+"$@"})
@@ -1636,7 +1666,7 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
   # The report's heading says what the table is evidence for: the tree, and the run that shows it.
   [ -n "$SNAPSHOT" ] || tree="$base ($sha), with the files carried in from $tree"
   # Whether there is a cap, not which: every list has one, or none has.
-  mutants "$SCRATCH" report "$RED" "${BM_CAP[1]:-$TIMEOUT}" "$MEMORY" "$BM_AGAINST" \
+  mutants "$SCRATCH" report "$RED" "$BUILD_FAILED" "${BM_CAP[1]:-$TIMEOUT}" "$MEMORY" "$BM_AGAINST" \
     "Mutants of \`$what\` at $tree${BG_RUN_DIR:+, run \`$BG_RUN_DIR\`}" "${BM_RC[@]}"
   exit "$?"
 fi
@@ -2100,7 +2130,7 @@ refuse_unittest_no_tests() {
   fi
   if [ -n "$saw_k" ]; then
     case "${dropped[0]-}" in
-    -- | --base | --also | --mutate | --revert | --timeout | --tally | --mutants | --check-mutants | --red)
+    -- | --base | --also | --mutate | --revert | --timeout | --tally | --mutants | --check-mutants | --red | --build-failed)
       dropped=()
       ;;
     esac
