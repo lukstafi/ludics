@@ -502,6 +502,24 @@ class Holds(MergeCase):
         self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
         self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]], [])
 
+    def test_a_pr_that_merged_its_base_in_owes_only_its_own_evidence(self) -> None:
+        """#2412: GitHub's stored list gives the PR a listed path of the base's. The comparison with the base's
+        tip decides; where it is cut the stored list stands, and the refusal names the change of base."""
+        config = "requires-grammar 6\ncommand true\ninput none.c\nevidence gpu run it\nevidence-input gpu sched/*\n"
+        tip = "c3" * 20
+        for case, own, rc in (("its own", ["tools/x.sh"], 0), ("listed", ["sched/b.ml"], 1),
+                              ("cut", [f"doc/{i}" for i in range(300)], 1)):
+            with self.subTest(case):
+                self.route([(["contents/.github/ship-pr-merge-build"], 0, config, ""),
+                            (["repos/o/r/git/ref/heads/main"], 0, tip + "\n", ""),
+                            ([f"compare/{tip}...{H}"], 0, json.dumps({"files": [{"filename": path} for path in own]}) + "\n", ""),
+                            *hexed([*GREEN, *self._pr_routes("sched/a.ml")])])
+                done = self.run_cmd(self.entries()[0], "merge", "o/r#7", "--override", "the build is elsewhere")
+                self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
+                self.assertEqual("`gpu` (the project's list: 'run it') has no result" in done.stderr, rc == 1)
+                self.assertEqual("`gh pr edit 7 --repo o/r --base <another branch at the base's tip>`" in done.stderr, case == "cut")
+                self.assertEqual(len([c for c in self.calls() if c[:2] == ["pr", "merge"]]), 1 - rc)
+
     def test_a_settings_only_measurement_releases_its_inputs_at_conclusion(self) -> None:
         """ludics#1923: the owner's PR stays open throughout, and only the conclusion releases."""
         entry = self.entries()[0]
