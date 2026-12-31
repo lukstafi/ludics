@@ -83,6 +83,22 @@ def _git(args: Sequence[str], env: Mapping[str, str]) -> str | Unread:
     return done.stdout
 
 
+def _env() -> dict[str, str] | Unread:
+    """The environment less git's own: a caller's GIT_DIR and the like would name another repository."""
+    selecting = _git(["rev-parse", "--local-env-vars"], os.environ)
+    if isinstance(selecting, Unread):
+        return selecting
+    return {name: value for name, value in os.environ.items() if name not in selecting.split()}
+
+
+def tracked(path: str) -> bool:
+    """Whether git tracks the file ``path`` leads to, in the checkout it lies in; False too where git does not say."""
+    where, name = os.path.split(os.path.realpath(path))
+    env = _env()
+    return not isinstance(env, Unread) and not isinstance(
+        _git(["--literal-pathspecs", "-C", where, "ls-files", "--error-unmatch", "--", name], env), Unread)
+
+
 def parse(status: str) -> Tree | Unread:
     """``git status --porcelain=v2 --branch -z --no-renames``: its records are one path each. A record
     of an unknown kind still counts, as its whole text: it is no clean tree."""
@@ -104,11 +120,9 @@ def read(checkout: str, cwd: str) -> Tree | Unread | Elsewhere:
     here = os.path.realpath(cwd)
     if checkout and here != checkout and not here.startswith(checkout.rstrip(os.sep) + os.sep):
         return Elsewhere(here)
-    # A caller's GIT_DIR and the like would name another repository than the one the batch runs in.
-    selecting = _git(["rev-parse", "--local-env-vars"], os.environ)
-    if isinstance(selecting, Unread):
-        return selecting
-    env = {name: value for name, value in os.environ.items() if name not in selecting.split()}
+    env = _env()
+    if isinstance(env, Unread):
+        return env
     top = _git(["-C", here, "rev-parse", "--show-toplevel"], env)
     if isinstance(top, Unread):
         return top

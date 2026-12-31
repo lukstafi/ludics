@@ -13,28 +13,47 @@ THE DIRECTORIES IT READS -- the boundary, a closed list. A bg-run.sh run directo
 - whose whole run was one slot batch or one leg, as its files ``argv`` and ``batch`` show together
   (fleetworker/runfacts.py): every fact is read there, and the exit status in ``rc``. A leg's is the runner's,
   which its box reported, with ``rc`` beside it where they differ. The far side of a leg leaves no such
-  directory: the one to give is on the box the leg was started from. A ``--file`` over ``SCRIPT_MAX`` bytes, or no
-  text, is named by its path, size and SHA-256, and by the run directory's copy of it;
-- of a merged-tree check: the log's last line is ``merge-build --recheck-only``'s own (THE CLOSING LINE);
+  directory: the one to give is on the box the leg was started from. A leg's ``--file`` and a slot's script (runfacts.py,
+  A SLOT'S SCRIPT) are told by their text, and one over ``SCRIPT_MAX`` bytes, or no text, by its path, size and
+  SHA-256, and by the run directory's copy of it;
+- of a merged-tree check: the log's last line is ``merge-build --recheck-only``'s or ``--plan-only``'s own (THE
+  CLOSING LINE);
 - of a CI wait: the log ends with ``checks``' own lines (THE CI WAIT);
 - of any other run inside which slot batches ran (a script that takes a slot), as its file ``inner`` states them
   (runfacts.py, AN INNER BATCH): one line for each, every fact and the exit status its slot's own, with ``rc`` beside
   it where they differ. Each says that it is a batch inside the run (``INNER_ALONE``), for nothing shows that it was
-  the whole. They follow the line of a merged-tree check or a CI wait that ends the log;
+  the whole. They follow the line of a merged-tree check or a CI wait that ends the log, and lines of ``inner`` that
+  cannot be read are said there too;
 - of any other run (one from an older launcher or wrapper, say): its exit status is
   printed, and its command, commit, tree at start and box are missing, for the worker to supply.
 
 And an ``execution hold --record`` directory (fleetworker/holdrecord.py; its ``held`` says so), one hold's by its
 claim. One from before ludics#2291 lacks its box.
 
-Any other path is named as not read, a project's own test-runner record too: only that runner can say that its run
-is over (``conclude --from-run`` asks it), and this command runs no project code. The run directory of the slot
-batch around it has the facts.
+And A PROJECT'S OWN RECORD (ludics#2402): any other directory, with neither ``held`` nor ``cpid``, that a test runner made
+for one run and that holds these plain files:
+
+- ``cmd``: the command, shown as the runner wrote it and never parsed: it may leave out the program;
+- ``head``: the full commit, and ``dirty``: ``git status --porcelain``, empty for a clean tree, both as the run started;
+- ``exit``: its status in decimal and a newline, which the runner writes last. That file alone says that the run is over: with
+  none, or with anything else in it, the exit status is missing, whatever the other files say;
+- ``box``, where the runner writes one: the box's name. The first three are what the form is known by.
+
+No other file of it is read, and no project's code is run, so what only its runner knows (that a run died, say) is not
+told. A runner that used a directory for a second run would have to remove ``exit`` first.
+
+Any other path is named as not read. The run directory of the slot batch around a test runner has the facts.
+
+ANOTHER TREE (ludics#2402). ``scripts/run-against-base.sh`` runs a suite in a tree of its own, so the commit of a batch that
+runs it is the worktree's alone: the evidence says so, and that the commit that ran is missing. Its lines in the log name that
+one, in short. It is looked for by its name, as a whole file name, in the command's words, and its record says whether the
+text of the batch's script has it (runfacts.py's ``own_tree``): a command that only reads that file is told of too. One started
+from any other file is not seen, nor one in a script whose record is an older launcher's.
 
 THE LOG IS NO SOURCE of a slot's or a leg's facts: it has them beside the command's own text and output, which may
 quote any line of the wrapper's, and nothing marks which is which.
 
-THE CLOSING LINE. ``merge-build --recheck-only`` ends its output with it once both revisions are resolved,
+THE CLOSING LINE. ``merge-build --recheck-only``, or ``--plan-only``, ends its output with it once both revisions are resolved,
 whatever the verdict (``MergedTree``, written by mergedry.py and read back here). The run directory it
 names is the one whose ``log`` is the check's own stdout: ``BG_RUN_DIR`` alone may be inherited from
 another run. A line that names another directory, or none, is not taken as this run's check. The line is
@@ -82,12 +101,14 @@ SHA = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
 TAIL = 1 << 16  # bytes of a log's end, far over THE CLOSING LINE's length
 MISSING = "MISSING "
 FACTS = "command, commit, tree at start and box"
+PROJECT_FILES = ("cmd", "head", "dirty")  # what A PROJECT'S OWN RECORD is known by
 ALONE = "this states that check alone, not what else the run did"
 INNER_ALONE = "not known to be the whole of it: what else the run did is not told"
 NO_TREE = "a CI wait judges the head GitHub serves, not a checkout, so it has no tree at start"
 NO_DIRECTORY = "no run directory (its output goes to no bg-run.sh log)"
 _CLOSING = re.compile(
-    rf"merge-build --recheck-only: head ({SHA}), base ({SHA}) \((.*)\), exit ([0-9]+), (?:run directory (.*)|no run directory .*)"
+    rf"merge-build --(?:recheck|plan)-only: head {SHA}, base {SHA} \(.*\), exit (?P<exit>[0-9]+),"
+    r" (?:run directory (?P<directory>.*)|no run directory .*)"
 )
 CI_RUN = "checks: run="
 _CI_TRAILER = re.compile(r"checks: (verdict=[a-z]+(?: runners=(?:no-runner|never-started|no-runner,never-started))?"
@@ -97,17 +118,18 @@ _CI_BETWEEN = ("checks: held: ", "checks: --head: ")  # from the trailer up, in 
 
 @dataclass(frozen=True)
 class MergedTree:
-    """A ``merge-build --recheck-only`` run's facts, and THE CLOSING LINE that states them."""
+    """A ``merge-build --recheck-only`` or ``--plan-only`` run's facts, and THE CLOSING LINE that states them."""
 
     head: str
     base: str
     named: str  # --base as given, ``shell_quote``d
     exit: int
     directory: str = ""
+    mode: str = "--recheck-only"
 
     def line(self) -> str:
         where = f"run directory {shell_quote(self.directory)}" if self.directory else NO_DIRECTORY
-        return (f"merge-build --recheck-only: head {self.head}, base {self.base} ({self.named}),"
+        return (f"merge-build {self.mode}: head {self.head}, base {self.base} ({self.named}),"
                 f" exit {self.exit}, {where}")
 
 
@@ -179,9 +201,9 @@ def same_directory(written: str, directory: str) -> bool:
 
 def merged_facts(closing: re.Match[str], status: str, directory: str) -> list[str]:
     facts = [plain(closing[0]), ALONE]
-    if closing[5] is None or not same_directory(closing[5], directory):
+    if closing["directory"] is None or not same_directory(closing["directory"], directory):
         facts.append(missing(f"that this was the check of {shell_quote(directory)}", "the line names another run directory, or none"))
-    if status != f"exit {closing[4]}":
+    if status != f"exit {closing['exit']}":
         facts.append(f"the run's own {status}" if status.startswith("exit ") else status)
     return facts
 
@@ -245,17 +267,33 @@ def box_fact(box: object) -> str:
     return f"on {plain(box)}" if isinstance(box, str) and box else missing("box", "the record does not name it")
 
 
-def script_facts(batch: Mapping[str, Any], name: str, directory: str) -> list[str]:
-    """What a leg's ``--file`` held, or which file it was."""
+def script_facts(batch: Mapping[str, Any], directory: str) -> list[str]:
+    """What a leg's ``--file`` or a slot's script held, or which file it was; ``directory`` is empty for an inner batch."""
     script, size, sha256 = batch.get("script"), batch.get("file_bytes"), batch.get("file_sha256")
+    if not batch.get("file"):
+        return []
+    name = span(shell_line([str(batch["file"])]))
+    it, name, which = ("{file}", f"--file {name}", f"{{file}} is --file {name}") if batch.get("kind") == "leg" else (
+        "its script", name, f"its script is {name}")
     if isinstance(script, str):
-        return [f"{{file}} is {name}, holding {span(shell_line([script]))}"]
+        return [f"{which}, holding {span(shell_line([script]))}"]
     if type(size) is not int or not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256):
-        return [missing("what {file} ran", f"{name} is no text of at most {runfacts.SCRIPT_MAX} bytes")]
-    which = f"{{file}} is {name}, {size} bytes, SHA-256 {sha256}"
+        return [missing(f"what {it} ran", f"{name} is no text of at most {runfacts.SCRIPT_MAX} bytes")]
+    which = f"{which}, {size} bytes, SHA-256 {sha256}"
+    if not directory:
+        return [f"{which}, of which the run directory keeps no copy"]
     if runfacts.kept_script(directory, sha256):
         return [f"{which}, kept as `{runfacts.SCRIPT}` in the run directory"]
-    return [which, missing("the contents of {file}", f"the run directory's `{runfacts.SCRIPT}` is not that file, or there is none")]
+    return [which, missing(f"the contents of {it}", f"the run directory's `{runfacts.SCRIPT}` is not that file, or there is none")]
+
+
+def commit_facts(batch: Mapping[str, Any], why: str) -> list[str]:
+    """``tree_facts`` of the batch, and whether what it ran was on another tree (ANOTHER TREE)."""
+    facts = tree_facts(batch.get("commit"), batch.get("tree"), why)
+    if batch.get("own_tree") is True or any(map(runfacts.OWN_TREE.search, batch["command"])):
+        facts.append(missing("the commit run-against-base.sh ran on", "it runs a suite in a tree of its own, whose base its lines"
+                                                                      " in the log name; the commit of this line is only the worktree's"))
+    return facts
 
 
 def inner_line(batch: Mapping[str, Any], which: str, status: str, where: str) -> tuple[str, bool]:
@@ -263,31 +301,28 @@ def inner_line(batch: Mapping[str, Any], which: str, status: str, where: str) ->
     code = batch.get("exit")
     ran = f"exit {code}" if type(code) is int and 0 <= code <= 255 else missing(
         "the batch's exit status", "its slot recorded no end, so it still ran or was killed")
-    facts = [span(shell_line(batch["command"])), f"a slot batch inside this run, {which}, {INNER_ALONE}", ran,
-             *tree_facts(batch.get("commit"), batch.get("tree"), str(batch.get("untold"))), box_fact(batch.get("box"))]
+    facts = [span(shell_line(batch["command"])), *script_facts(batch, ""), f"a slot batch inside this run, {which}, {INNER_ALONE}", ran,
+             *commit_facts(batch, str(batch.get("untold"))), box_fact(batch.get("box"))]
     if status != ran:
         facts.append(f"the run's own {status}" if status.startswith("exit ") else status)
     return joined([*facts, where])
 
 
-def inner_lines(directory: str, status: str, where: str) -> list[tuple[str, bool]]:
+def inner_lines(directory: str, status: str, where: str) -> tuple[list[tuple[str, bool]], int]:
+    """The lines of a run's inner batches and of what of them cannot be read, and how many batches they tell."""
     batches, unread = runfacts.inner_batches(directory)
-    if not batches:
-        return []
     lines = [inner_line(batch, f"{n} of the {len(batches)} it recorded", status, where) for n, batch in enumerate(batches, 1)]
     if unread:
-        lines.append(joined([missing("another slot batch's facts", f"{unread} line(s) of the run directory's `{runfacts.INNER}`"
+        lines.append(joined([missing(f"{'another' if batches else 'a'} slot batch's facts", f"{unread} line(s) of the run directory's `{runfacts.INNER}`"
                                      " cannot be read"), where]))
-    return lines
+    return lines, len(batches)
 
 
 def batch_facts(batch: Mapping[str, Any], status: str, directory: str) -> list[str]:
     """What the slot batch or the leg that was the whole run left (runfacts.py)."""
-    facts = [span(shell_line(batch["command"]))]
+    facts = [span(shell_line(batch["command"])), *script_facts(batch, directory)]
     if batch["kind"] == "slot":
-        return [*facts, status, *tree_facts(batch.get("commit"), batch.get("tree"), str(batch.get("untold"))), box_fact(batch.get("box"))]
-    if shipped := batch.get("file"):
-        facts += script_facts(batch, f"--file {span(shell_line([str(shipped)]))}", directory)
+        return [*facts, status, *commit_facts(batch, str(batch.get("untold"))), box_fact(batch.get("box"))]
     code = batch.get("exit")
     ran = f"exit {code}" if type(code) is int and 0 <= code <= 255 else missing("the runner's exit status", "not in the leg's report")
     facts.append(ran)
@@ -295,7 +330,7 @@ def batch_facts(batch: Mapping[str, Any], status: str, directory: str) -> list[s
         facts.append(f"the leg's own {status}" if status.startswith("exit ") else status)
     if control := batch.get("control"):
         facts.append(f"--control {span(shell_line([str(control)]))} asked for: the log says whether it ran, and its verdict")
-    return [*facts, *tree_facts(batch.get("commit"), batch.get("tree"), "not in the leg's report"), box_fact(batch.get("box"))]
+    return [*facts, *commit_facts(batch, "not in the leg's report"), box_fact(batch.get("box"))]
 
 
 def text_of(directory: str, name: str) -> str | None:
@@ -305,6 +340,25 @@ def text_of(directory: str, name: str) -> str | None:
         with contextlib.suppress(OSError), open(path, encoding="utf-8", errors="replace", newline="") as handle:
             return handle.read()
     return None
+
+
+def record_tree(directory: str, why: str) -> list[str]:
+    """The commit and the tree's state of a record with the files ``head`` and ``dirty``."""
+    dirty = text_of(directory, "dirty")
+    # Git ends each path with a newline; it may leave another line separator in one as it is.
+    paths = [line[3:] for line in (dirty or "").split("\n")[:-1]]
+    tree = None if dirty is None else "clean" if not dirty else (
+        f"not clean: {len(paths)} uncommitted path(s): {', '.join(paths[:3])}{', ...' if len(paths) > 3 else ''}")
+    return tree_facts((text_of(directory, "head") or "").strip(), tree, why)
+
+
+def project_facts(directory: str) -> list[str]:
+    """A PROJECT'S OWN RECORD's."""
+    command, code = (text_of(directory, "cmd") or "").strip(), text_of(directory, "exit") or ""
+    return [f"{span(command)}, as its test runner recorded it" if command else missing("command", "no readable cmd"),
+            f"exit {code.strip()}" if re.fullmatch(r"[0-9]+\n", code) else
+            missing("exit status", "no `exit` with a status, which the runner writes last: the run is not over, or died"),
+            *record_tree(directory, "no readable head and dirty"), box_fact((text_of(directory, "box") or "").strip())]
 
 
 def hold_facts(directory: str) -> list[str]:
@@ -318,13 +372,8 @@ def hold_facts(directory: str) -> list[str]:
         status = missing("exit status", "no readable exit: the hold has not finished, or could not say that it had")
     else:
         status = f"exit {code}" if how == "exited" else f"exit {code} ({plain(how) or 'how it ended is not recorded'})"
-    dirty = text_of(directory, "dirty")
-    # Git ends each path with a newline; it may leave another line separator in one as it is.
-    paths = [line[3:] for line in (dirty or "").split("\n")[:-1]]
-    tree = None if dirty is None else "clean" if not dirty else (
-        f"not clean: {len(paths)} uncommitted path(s): {', '.join(paths[:3])}{', ...' if len(paths) > 3 else ''}")
     return [span(shell_line(command)) if command else missing("command", "no readable cmd"), status,
-            *tree_facts((text_of(directory, "head") or "").strip(), tree, "the hold recorded no launch source"),
+            *record_tree(directory, "the hold recorded no launch source"),
             box_fact((text_of(directory, "box") or "").strip())]
 
 
@@ -344,10 +393,13 @@ def evidence(directory: str) -> tuple[str, bool]:
     where = f"run directory {span(directory)}"
     if text_of(directory, "held") == holdrecord.KIND + "\n":
         return joined([*hold_facts(directory), where])
+    if not any(os.path.lexists(os.path.join(directory, name)) for name in ("held", "cpid")) and all(
+            os.path.isfile(os.path.join(directory, name)) for name in PROJECT_FILES):
+        return joined([*project_facts(directory), where])
     if os.path.lexists(os.path.join(directory, "held")) or not all(map(os.path.isfile, (log, os.path.join(directory, "cpid")))):
-        return not_read + ("no bg-run.sh run directory (one has the files log and cpid, and no held) and no `execution hold"
-                           " --record` one; for a project's own test-run record, give the run directory of the batch"
-                           " that ran it"), False
+        return not_read + ("no bg-run.sh run directory (one has the files log and cpid, and no held), no `execution hold"
+                           f" --record` one, and no test runner's own record with the files {', '.join(PROJECT_FILES)} and exit;"
+                           " for another record, give the run directory of the batch that ran it"), False
     status = exit_status(directory)
     try:
         ending = last_lines(log)
@@ -356,16 +408,17 @@ def evidence(directory: str) -> tuple[str, bool]:
     batch = runfacts.whole_run(directory)
     closing, wait = _CLOSING.fullmatch(ending[-1]), ci_wait(ending, directory)
     facts = merged_facts(closing, status, directory) if closing else ci_facts(*wait, status) if wait else []
-    inner: list[tuple[str, bool]] = []
+    inner, batches = list[tuple[str, bool]](), 0
     if batch is not None:
         facts += [*batch_facts(batch, status, directory), where]
     else:
-        inner = inner_lines(directory, status, where)
+        inner, batches = inner_lines(directory, status, where)
         if wait:
             facts.append(where)
-    if not facts and not inner:
+    if not facts and not batches:
         facts = [missing(FACTS, "no files of the run directory show that one slot batch or one leg was the whole run,"
-                                " and the log cannot show which of its lines are the wrapper's"), status, where]
+                                " and the log cannot show which of its lines are the wrapper's; a command run as `fleet-worker.sh"
+                                " execution slot --own-checkout <dir> -- <command>` leaves them"), status, where]
     lines = [joined(facts), *inner] if facts else inner
     return "\n".join(line for line, _ in lines), all(whole for _, whole in lines)
 

@@ -26,6 +26,7 @@ from typing import Any
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
 from ludics.fleetworker import holdrecord, runfacts
+from ludics.fleetworker.treestate import tracked as git_tracks
 from ludics.prreview import runevidence
 from ludics.prreview.core import GhSession, load_config
 from ludics.tests import test_fleetworker_treestate as treestate
@@ -188,8 +189,8 @@ class SlotBatch(treestate.Fixture):
         """The lines are these batches', each marked as one inside the run, with every fact."""
         self.assertEqual(got, ("\n".join(self.inside(batch, n, len(batches)) for n, batch in enumerate(batches, 1)), True), self.log)
 
-    def inside(self, batch: str, n: int = 1, of: int = 1, code: int = 0, tree: str = "", after: str = "") -> str:
-        return (f"`{batch}`; a slot batch inside this run, {n} of the {of} it recorded, {runevidence.INNER_ALONE}; exit {code}; "
+    def inside(self, batch: str, n: int = 1, of: int = 1, code: int = 0, tree: str = "", after: str = "", script: str = "") -> str:
+        return (f"`{batch}`; {script}a slot batch inside this run, {n} of the {of} it recorded, {runevidence.INNER_ALONE}; exit {code}; "
                 f"{tree or f'commit {self.sha}; tree clean at start'}; on testbox; {after}run directory `{self.run_dir}`")
 
     def test_a_batchs_line_holds_every_fact_whatever_the_command_quotes(self) -> None:
@@ -270,7 +271,8 @@ class SlotBatch(treestate.Fixture):
                 self.assertEqual(self.log.splitlines().count("check"), 2, self.log)
                 batch = json.loads(Path(self.run_dir, "batch").read_text())
                 self.assertEqual((batch["words"], batch["tree"]), (whole, "not clean: 1 uncommitted path(s): new"))
-                self.assertEqual(got, (self.inside(again, tree=f"commit {self.sha}; tree NOT CLEAN at start (1 uncommitted path(s): new)"), True))
+                script = runevidence.script_facts({"file": again, "script": Path(again).read_text()}, "")[0] + "; "
+                self.assertEqual(got, (self.inside(again, script=script, tree=f"commit {self.sha}; tree NOT CLEAN at start (1 uncommitted path(s): new)"), True))
 
     def test_either_file_alone_states_nothing(self) -> None:
         for name in (runfacts.ARGV, runfacts.BATCH):  # an older bg-run.sh, an older wrapper
@@ -303,6 +305,86 @@ class SlotBatch(treestate.Fixture):
         Path(path).write_text("#!/bin/sh\n" + "\n".join(lines) + "\n")
         os.chmod(path, 0o755)
         return path
+
+    def scratch(self, name: str, text: str) -> str:
+        path = os.path.join(self.dir, name)
+        Path(path).write_text(text)
+        os.chmod(path, 0o755)
+        return path
+
+    def test_a_script_the_command_names_is_told_by_its_text_or_its_hash(self) -> None:
+        end = f"; exit 0; commit {self.sha}; tree clean at start; on testbox; run directory `"
+        # Told as it stood before the command, which changes it.
+        batch = self.scratch("a b.sh", 'echo "$1"\n: > "$0"\n')
+        line, whole = self.ran(*self.slot("env", "X=1", "sh", batch, "arg"))
+        self.assertEqual((line, whole), (f"`env X=1 sh '{batch}' arg`; its script is `'{batch}'`, holding `$'echo \"$1\"\\n: > \"$0\"\\n'`"
+                                         f"{end}{self.run_dir}`", True))
+        text = "#!/bin/sh\n" + "# a comment\n" * 1000
+        long, sha256 = self.scratch("long", text), hashlib.sha256(text.encode()).hexdigest()
+        line, whole = self.ran(*self.slot(long))
+        self.assertEqual((line, whole), (f"`{long}`; its script is `{long}`, {len(text)} bytes, SHA-256 {sha256}, kept as `script` in the run"
+                                         f" directory{end}{self.run_dir}`", True))
+        self.assertEqual(Path(self.run_dir, "script").read_text(), text)
+        os.remove(os.path.join(self.run_dir, "script"))
+        line, whole = runevidence.evidence(self.run_dir)
+        self.assertIn(f"SHA-256 {sha256}; MISSING the contents of its script: ", line)
+        self.assertFalse(whole)
+
+    def test_an_inner_batchs_script_is_told_too(self) -> None:
+        small, long = self.scratch("small.sh", "true\n"), self.scratch("long.sh", "#!/bin/sh\n" + "#\n" * 4096)
+        got = self.ran(self.script(*(shlex.join(self.slot("sh", path)) for path in (small, long))))
+        one, two = got[0].split("\n")
+        self.assertTrue(one.startswith(f"`sh {small}`; its script is `{small}`, holding `$'true\\n'`; a slot batch inside this run, 1 of the 2 "), one)
+        self.assertIn(f"; its script is `{long}`, {os.path.getsize(long)} bytes, SHA-256 ", two)
+        self.assertIn(", of which the run directory keeps no copy; a slot batch inside this run, 2 of the 2 ", two)
+        self.assertTrue(got[1], got[0])
+
+    def test_which_word_is_the_script(self) -> None:
+        tracked, scratch = os.path.join(self.wt, "run[1].sh"), self.scratch("x.py", "pass\n")
+        Path(tracked).write_text("#!/bin/sh\n")
+        self.git("--literal-pathspecs", "add", "run[1].sh")
+        ignored = os.path.join(self.wt, "_build", "x.sh")
+        os.mkdir(os.path.dirname(ignored))
+        Path(ignored).write_text("")
+        key, config, bare = self.scratch("key", "secret\n"), self.scratch("settings.py", "KEY = 1\n"), self.scratch("bare", "true\n")
+        large, program = self.scratch("large.sh", "#!/bin/sh\n" + " " * runfacts.SCRIPT_READ), self.scratch("program", "#!/bin/sh\n")
+        os.symlink(tracked, link := os.path.join(self.dir, "link.sh"))
+        for command, word in (
+            (["python3", scratch, config], scratch), (["/usr/bin/python3.14", "-IX", "dev", "-W", "error", scratch], scratch),
+            (["scripts/py", scratch], scratch), (["bash", bare], bare), (["bash", "-euo", "pipefail", "--", bare, key], bare),
+            (["bash", "+x", "--rcfile", key, bare], bare), (["env", "A=1", "_b=", "sh", ignored], ignored), ([program, key], program),
+            (["env", "scripts/run-bash32.sh", program], program), ([bare], None), ([key], None), (["env", "-i", "sh", bare], None),
+            # What a command reads and does not run is never told: it may hold a secret.
+            (["tool", "--config", config], None), (["cat", key], None), (["python3", "-m", "tool", config], None),
+            (["python3", "-Ic", "pass", config], None), (["sh", "-ec", ". x", config], None), (["bash", "-s", key], None),
+            (["python3", "-", config], None), (["bash", os.path.join(self.dir, "absent"), config], None), (["bash", "-x"], None),
+            ([tracked, "x"], None), (["sh", tracked, scratch], None), (["sh", link], None), (["sh", large], None),
+            (["sh", self.dir], None), (["sh", "a\0.sh"], None), (["env"], None), ([], None)):
+            with self.subTest(command=command):
+                found = runfacts.named_script(command, git_tracks)
+                self.assertEqual(found and found[0], word)
+        os.chdir(self.dir)
+        self.addCleanup(os.chdir, treestate.CHECKOUT)
+        self.assertIsNone(runfacts.named_script(["program"], git_tracks), "a program that PATH finds, not this file")
+        self.assertEqual(runfacts.named_script(["sh", "bare"], git_tracks), ("bare", b"true\n"))
+
+    def test_a_run_on_the_base_is_never_given_the_worktrees_commit(self) -> None:
+        """#2402: run-against-base.sh runs the suite in a tree of its own."""
+        base = self.scratch("run-against-base.sh", "#!/bin/sh\n")
+        said = f"; commit {self.sha}; tree clean at start; MISSING the commit run-against-base.sh ran on: "
+        batches = [self.slot(base, "x.sh"), self.slot("sh", self.scratch("batch.sh", f"make\n{base} x.sh\n")),
+                   self.slot("sh", self.scratch("big.sh", "#\n" * 4096 + f"{base} x.sh\n")), self.slot("sh", "-c", f"true && {base} x.sh")]
+        for batch in batches:
+            with self.subTest(batch=batch):
+                line, whole = self.ran(*batch)
+                self.assertIn(said, line)
+                self.assertFalse(whole)
+        got = self.ran(self.script(*map(shlex.join, batches)))
+        self.assertEqual([said in line for line in got[0].split("\n")], [True] * 4, got[0])
+        self.assertFalse(got[1])
+        line, whole = self.ran(*self.slot("echo", "scripts/test-run-against-base.sh"))
+        self.assertNotIn(MISSING[:8], line)
+        self.assertTrue(whole)
 
     def test_a_batch_a_script_takes_a_slot_for_is_stated_as_one_inside_the_run(self) -> None:
         # Detached from the script's own process, as a runner's supervisor is.
@@ -337,7 +419,10 @@ class SlotBatch(treestate.Fixture):
         self.assertTrue(lines.split("\n")[1].startswith("MISSING another slot batch's facts: 2 line(s) "), lines)
         self.assertFalse(whole)
         path.write_text("[]\n")
-        self.unstated(runevidence.evidence(self.run_dir))
+        lines, whole = runevidence.evidence(self.run_dir)
+        self.assertTrue(lines.startswith(MISSING) and "; exit 0; run directory" in lines.split("\n")[0], lines)
+        self.assertTrue(lines.split("\n")[1].startswith("MISSING a slot batch's facts: 1 line(s) "), lines)
+        self.assertEqual((lines.count("\n"), whole), (1, False))
 
     def test_the_batches_of_a_run_whose_log_ends_with_a_check_follow_its_line(self) -> None:
         line, batches = f"{MergedTree.LINE}run directory ", [shlex.join(self.slot(word)) for word in ("true", "echo")]
@@ -347,6 +432,10 @@ class SlotBatch(treestate.Fixture):
 
         got = self.ran(self.script(*batches, f'printf "%s\\n" "{line}$BG_RUN_DIR"', "exit 1"))
         self.assertEqual(got, ("\n".join([f"{line}{self.run_dir}; {runevidence.ALONE}", *own("the run's own exit 1; ")]), True))
+        Path(self.run_dir, "inner").write_text("[]\n{\n")
+        first, unread = (got := runevidence.evidence(self.run_dir))[0].split("\n")
+        self.assertEqual((first, got[1]), (f"{line}{self.run_dir}; {runevidence.ALONE}", False))
+        self.assertTrue(unread.startswith("MISSING a slot batch's facts: 2 line(s) "), unread)
         # An earlier check's log, printed last: no evidence of this run, and no reason to pass its batches over.
         got = self.ran(self.script(*batches, f"echo {shlex.quote(line + '/elsewhere')}", "exit 1"))
         first, *rest = got[0].split("\n")
@@ -528,6 +617,8 @@ class Leg(Directory):
             self.assertEqual(kept.read_bytes(), data)
             kept.unlink()
             self.assertEqual(runfacts.script_shipped({}, data), said)
+            runs = data + b"\nscripts/run-against-base.sh x\n"
+            self.assertIs(runfacts.script_shipped({}, runs).get("own_tree"), True)
             self.assertFalse(kept.exists(), "a leg that is not the run's own command keeps none")
 
     def test_a_fact_the_record_lacks_is_named(self) -> None:
@@ -604,13 +695,44 @@ class Hold(treestate.Fixture):
         os.remove(os.path.join(where := self.held("x"), "dirty"))
         self.assertIn("; MISSING commit and tree at start: ", runevidence.evidence(where)[0])
 
-    def test_a_projects_own_record_is_not_read(self) -> None:
-        where = self.held("x")
-        os.remove(os.path.join(where, "held"))
-        line, whole = runevidence.evidence(where)
-        self.assertTrue(line.startswith(f"NOT READ {where}: "), line)
-        self.assertIn("for a project's own test-run record, give the run directory of the batch that ran it", line)
-        self.assertFalse(whole)
+
+class Project(Directory):
+    """A PROJECT'S OWN RECORD (#2402), as a test runner leaves it."""
+
+    FILES = {"cmd": "build -j 4 @run\\ test \n", "head": SHA + "\n", "dirty": "", "exit": "1\n", "box": "far\n", "log": "exit: 0\n", "pid": "1\n"}
+
+    def project(self, **files: str | None) -> tuple[str, bool]:
+        for name, text in {**self.FILES, **files}.items():
+            path = Path(self.dir, name)
+            path.unlink(missing_ok=True) if text is None else path.write_text(text)
+        return runevidence.evidence(self.dir)
+
+    def test_its_plain_files_are_the_line(self) -> None:
+        lead, end = "`build -j 4 @run\\ test`, as its test runner recorded it; ", f"run directory `{self.dir}`"
+        self.assertEqual(self.project(), (f"{lead}exit 1; commit {SHA}; tree clean at start; on far; {end}", True))
+        self.assertEqual(self.project(dirty=" M a\n?? b\n"),
+                         (f"{lead}exit 1; commit {SHA}; tree NOT CLEAN at start (2 uncommitted path(s): a, b); on far; {end}", True))
+        line, whole = self.project(box=None)
+        self.assertEqual((line.count("MISSING "), whole), (1, False), line)
+        self.assertIn("; MISSING box: ", line)
+
+    def test_a_run_that_is_not_over_has_no_status(self) -> None:
+        for code in (None, "", "\n", "1", "0 of 3\n", "-1\n"):  # its log's last line is no source
+            with self.subTest(exit=code):
+                line, whole = self.project(exit=code)
+                self.assertIn("; MISSING exit status: no `exit` with a status, ", line)
+                self.assertNotIn("; exit ", line)
+                self.assertFalse(whole)
+
+    def test_a_directory_that_lacks_one_of_its_files_or_is_another_kind_is_not_read_as_one(self) -> None:
+        for name in ("cmd", "head", "dirty"):
+            with self.subTest(without=name):
+                line, whole = self.project(**{name: None})
+                self.assertTrue(line.startswith(f"NOT READ {self.dir}: "), line)
+                self.assertIn("give the run directory of the batch that ran it", line)
+                self.assertFalse(whole)
+        self.assertTrue(self.project(held="another kind\n")[0].startswith("NOT READ "))
+        self.assertTrue(self.project(held=None, cpid="1\n")[0].startswith(MISSING), "a bg-run.sh directory stays one")
 
 
 class Closed(Directory):

@@ -121,7 +121,9 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
   worker's own box reads the same layout. A block with ``command`` is assigned that text unchanged.
 - THE BATCH WAIT (ludics#1766): the assignment's run-it-as line names a bare correctness batch's
   wrapper as ``BATCH_FORM``, the brief's batch form: ``execution slot --cpu --wait <seconds>
-  --wait-window``, the seconds ``execution.BATCH_SLOT_WAIT``, the value the brief renders too.
+  --wait-window``, the seconds ``execution.BATCH_SLOT_WAIT``, the value the brief renders too, then
+  ``--own-checkout`` and the block's ``checkout`` where it names one, without which the batch's record has no
+  commit (ludics#2402).
 
 THE MEASUREMENT'S DEADLINE (ludics#1755). Every window this verb opens records a deadline, since a
 worker blocked on a measurement with none reads as stalled (wavedrive.py's A STALL) and a batch
@@ -1153,7 +1155,8 @@ def assignment_text(block: dict[str, Any], command: str, revision: str, placed: 
         form = "run it as: the command above already uses execution leg, which chooses slot or hold from the record's kind"
     else:
         record = "--record <a new run directory, EXECUTION_RESULT's run>"
-        wrapper = (f"{BATCH_FORM} -- <command> (use --gpu instead of --cpu for a GPU batch), a plain"
+        own = f" --own-checkout {shlex.quote(block['checkout'])}" if "checkout" in block else ""
+        wrapper = (f"{BATCH_FORM}{own} -- <command> (use --gpu instead of --cpu for a GPU batch), a plain"
                    f" harness or benchmark as <command> = fleet-worker.sh execution hold {record} -- <it>"
                    if block["kind"] == "correctness"
                    else f"execution hold --request {shlex.quote(block['request_id'])} {record} -- <command>")

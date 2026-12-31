@@ -381,6 +381,9 @@ class Composition(unittest.TestCase):
                 expected = ("run it as: an execution leg command runs as written; for a bare batch on rog, "
                             f"{form}; when <command> is the project's test runner, its own record is the run")
                 self.assertEqual([line for line in text.splitlines() if line.startswith("run it as:")], [expected])
+                text = assign.assignment_text(block("a", kind=kind, checkout="/srv/a b"), "true", SHA)
+                # A slot batch that names no checkout has no commit in its record (#2402); a hold records it unasked.
+                self.assertEqual("--wait-window --own-checkout '/srv/a b' -- <command>" in text, kind == "correctness", text)
                 leg = block("a", kind=kind, runner="true", clone="/c", checkout="/w")
                 text = assign.assignment_text(leg, leg_command("fw", leg, SHA), SHA)
                 self.assertIn("run it as: the command above already uses execution leg", text)

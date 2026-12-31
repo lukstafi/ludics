@@ -431,7 +431,7 @@ def assert_batch_wait(test: unittest.TestCase, brief: str) -> None:
     """THE BATCH WAIT (ludics#1766): a rendered brief's batch form and the assigned command's form it
     states both wait execution.BATCH_SLOT_WAIT, the wait ``execution assign`` renders (assign.BATCH_FORM)."""
     test.assertIn(f"--cpu --wait {execution.BATCH_SLOT_WAIT} --wait-window --own-checkout", brief)
-    test.assertIn(f"`fleet-worker.sh {assign.BATCH_FORM} -- <command>`", brief)
+    test.assertIn(f'`fleet-worker.sh {assign.BATCH_FORM} --own-checkout "', brief)
     # THE SHORT LANE (ludics#1749): the short form and its bound, config.SHORT_BOUND.
     test.assertIn(f"adds `--short` before\nthe `--`: the box's short-batch lane, which no full-suite leg takes, may then"
                   f" take it, and the\nbatch is ended at {SHORT_BOUND} s.", brief)
