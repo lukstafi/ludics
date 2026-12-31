@@ -73,13 +73,13 @@ to `@@MAIN@@`.
   unchanged. `body` refuses, with nothing sent, a file `scan` finds a closing keyword in: reword
   it, or add `--allow-close` only when every issue it lists is meant to close.
 - CI wait: for a PR's CI, use `pr-review.sh checks @@REPO@@#<pr> --wait --head <full pushed SHA>`
-  as a long run: it settles on the required checks and leaves the advisory jobs out. Never use
-  `gh run watch`, which waits for advisory jobs too; use `--check '<ERE>'` only to wait on
-  one named job (ludics#1026). Add `--settle` when you will fix every red before re-pushing: it keeps
-  waiting past the first red until every required check settles, then reports all reds at once
-  (ludics#1039). Never write a polling loop of your own around `gh run view` or `gh pr checks`
-  either: the script's waits share one request budget across the fleet, and a loop outside it
-  drains the fleet's quota (ludics#1111).
+  as a long run: it settles on the required checks. For a branch's dispatched or scheduled run, use
+  `pr-review.sh rerun tip @@REPO@@ <branch> wait <run-id> [seconds]`, also a long run. Never use
+  `gh run watch`, which waits for advisory jobs too; use `checks --check '<ERE>'` only to wait on
+  one named job (ludics#1026). Add `--settle` when you will fix every red before re-pushing: it
+  reports all reds at once, after every required check settles (ludics#1039). Never write a polling
+  loop around `gh run view` or `gh pr checks`: the script's waits share one budget, and a loop
+  outside it drains the fleet's quota (ludics#1111).
 - A red you judge a flake: `pr-review.sh rerun @@REPO@@#<pr>` lists the head's runs, and
   `pr-review.sh rerun @@REPO@@#<pr> <run id>...` re-runs the failed jobs of the ones you name,
   inside that budget. `rerun <pr> jobs <run-id>` lists job status and conclusion;
