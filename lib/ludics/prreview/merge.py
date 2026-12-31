@@ -1613,9 +1613,9 @@ class Merge:
                 "It may end during the build, which goes on; the last read before the merge call decides")
         warn(f"HELD: {self.repo}#{self.num} at {self.gate.check_sha[:8]}, before its merge build: {held}. {then}.")
 
-    def evidence_owed(self) -> dict[str, str]:
-        """What THE EVIDENCE LIST (mergebuild.py) owes the gated head, read at every attempt: the head is
-        pinned, but a retarget changes the PR's files under it."""
+    def evidence_owed(self) -> tuple[dict[str, str], str]:
+        """What THE EVIDENCE LIST (mergebuild.py) owes the gated head, and measurement.OwnRows' ``stored``. Read
+        at every attempt: the head is pinned, but a retarget changes the PR's files under it."""
         repo, pr = self.repo, self.num
         listed = self.build_config.evidence if self.build_config is not None else ()
         if not listed:
@@ -1623,18 +1623,19 @@ class Merge:
                 warn(f"EVIDENCE: {repo} lists no run that changed paths owe (`evidence` lines in {CONFIG_FILE}),"
                      " so only what the PR's comments declare is checked")
             self.no_list_noted = True
-            return {}
-        rows = measurement.own_rows(self.session, repo, pr, self.gate.check_sha)
-        if isinstance(rows, str):
+            return {}, ""
+        own = measurement.own_rows(self.session, repo, pr, self.gate.check_sha)
+        if isinstance(own, str):
             fail(3, f"NOT merging {repo}#{pr}: {CONFIG_FILE} lists evidence that changed paths owe, and the PR's",
-                 f"changed files could not be established: {rows}. Re-run merge.")
-        return owed_evidence(rows, listed)
+                 f"changed files could not be established: {own}. Re-run merge.")
+        return owed_evidence(own.rows, listed), own.stored
 
     def evidence_gate(self, comments: list[tuple[str, str]]) -> None:
         """THE HOLD of evidence.py (#1966) on the comments checkpoint_gate had, after it: evidence the PR
         owes with no result at the gated head, or a finding nobody answered, is refused, exit 1. No
         option goes over it: the answer on the PR is what releases it."""
-        repo, pr, head, owed = self.repo, self.num, self.gate.check_sha, self.evidence_owed()
+        repo, pr, head = self.repo, self.num, self.gate.check_sha
+        owed, stored = self.evidence_owed()
         events, malformed = evidence.read(comments)
         holds = evidence.holds_of(events, owed, head)
         if not holds and not malformed:
@@ -1651,6 +1652,11 @@ class Merge:
                          f" (`fleet-worker.sh wave review <wave.json> <task> {pr} {head} --kind confirm`, with --again when"
                          " this head has a confirm). A coordinator may answer with `pr-review.sh comment --coordinator`: "
                          + "; ".join(f"`{evidence.answered_line(e.name, e.run)}`" for h in holds for e in h.findings) + ".")
+        if stored and any(h.name in owed and not h.findings for h in holds):
+            steps.append(f"The project's list was matched against GitHub's stored file list of the PR ({stored}), which can"
+                         " name what the base changed, where the base was merged into the branch. Changing the PR's base"
+                         f" refreshes it at the same head: `gh pr edit {pr} --repo {repo} --base <another branch at the"
+                         " base's tip>`, then `--base` with the base again, then re-run merge.")
         said = [*(f"{m.url} has an unreadable line {shlex.quote(m.line[:200])}" for m in malformed),
                 *(evidence.said(h, owed, head) for h in holds)]
         fail(1, f"REFUSING to merge {repo}#{pr} at {head[:8]}: evidence it owes holds it — {'; '.join(said)}.", *steps)

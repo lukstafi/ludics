@@ -67,9 +67,9 @@ THE EVIDENCE LIST (#1966). Runs no box of the merge gate makes, such as a GPU ba
 code that ranks or admits its schedules, which the project names here so that a PR changing that code
 does not land with none. Each ``evidence`` line names one, once, by evidence.py's NAME, and says what
 to run; its ``evidence-input`` globs, matched as an ``input`` glob is, say which paths owe it. A PR
-that changes one, by any name the PR itself gives it (both of its own renames, not a rename the base
-made meanwhile), owes that name a posted result at its head: evidence.py's THE HOLD, refused by merge
-after the review checkpoint's. It is independent of the trigger, of ``--override`` and of whether a
+that changes one (measurement.py's THE PR'S OWN DIFFERENCE), by any name the PR itself gives it (both of
+its own renames, not a rename the base made meanwhile), owes that name a posted result at its head:
+evidence.py's THE HOLD, refused by merge after the review checkpoint's. It is independent of the trigger, of ``--override`` and of whether a
 build ran. The names are exact and their runs the project's to word: whether a posted run covered them
 is not read. A list needs the ``command`` line every config needs. A repository with no such line, or
 no config, is told so in one line a merge.

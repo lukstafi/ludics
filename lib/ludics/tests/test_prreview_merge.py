@@ -33,6 +33,7 @@ from ludics.prreview.core import Config, GhFailed, GhOk, GhRefusedOwn, GhSession
 from ludics.prreview.drift import Drift
 from ludics.prreview.gate import load_gate_config
 from ludics.prreview.merge import Merge, Options
+from ludics.prreview.measurement import OwnRows
 from ludics.prreview.mergebuild import BuildConfig, BuildVerdict, Listed
 from ludics.prreview.threads import THREADS_QUERY
 from ludics.tests.fake import When
@@ -249,7 +250,7 @@ class RetryGates(unittest.TestCase):
             mock.patch.object(merge_mod, "merge_threads_gate"), mock.patch.object(self.merge, "branch_tip_gate"),
             mock.patch.object(self.merge, "measurement_gate"), mock.patch.object(self.merge, "run_gate"),
             mock.patch.object(merge_mod.measurement, "read_records", return_value=[]),
-            mock.patch.object(merge_mod.measurement, "own_rows", return_value=[("sched/a.ml",)]) as rows,
+            mock.patch.object(merge_mod.measurement, "own_rows", return_value=OwnRows([("sched/a.ml",)])) as rows,
             mock.patch.object(merge_mod, "read_comments", side_effect=[[clean], [clean, finding]]) as read,
         ):
             self.assertEqual(self.merge.pre_merge_reads(None, None, resend=False), (True, None))

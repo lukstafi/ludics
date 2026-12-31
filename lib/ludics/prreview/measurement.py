@@ -70,6 +70,11 @@ Both readers use ``unmatched`` for the exact-head warning.
 THE COUNT (ludics#1923): before a window is taken, execution assign asks ``open_rows`` what this gate
 would read of the wave's open PRs, and matches it with ``hits``. One path construction serves both, so
 a PR counted is a PR held, and one the gate would call ``Unknown`` is said to be unestablished.
+
+THE PR'S OWN DIFFERENCE (ludics#2412) is ``own_rows``, for THE EVIDENCE LIST (mergebuild.py) alone. GitHub
+does not work ``pulls/<n>/files`` out again when the base is merged into the branch, so that list can give
+the PR what other PRs changed. The gate and THE COUNT above still read it, with the base SHA of the same
+age: a hold that comes of it is what ``--over-measurement`` goes over, and evidence has no such option.
 """
 
 import fnmatch
@@ -84,6 +89,7 @@ from ludics import cli, proc
 from ludics.fleetworker.config import (DEFAULT_BOXES, DEFAULT_HOSTNAME_MAP, Config, detect_local_box, load_config,
                                        pin_refusal, short_hostname)
 from ludics.fleetworker.transport import PAYLOAD_ON_FD, REGISTRY_PY, far_argv, prelude, registry_command
+from ludics.prreview.branchtip import FULL_SHA, REF_JQ
 from ludics.prreview.core import GhFailed, GhOk, GhSession, GhUnanswered, ListOk, ListUnparsed, api_list, json_stream
 from ludics.prreview.fleetpath import fleet_worker_path
 from ludics.prreview.shtext import encode_ref
@@ -129,6 +135,15 @@ class Held:
 class Unknown:
     why: str
     unread: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class OwnRows:
+    """The names the PR itself changes, a row a file. ``stored`` is empty when they are its difference from
+    the base's tip, else why they are GitHub's stored list, which can be as old as the base the PR was opened on."""
+
+    rows: list[tuple[str, ...]]
+    stored: str = ""
 
 
 type Outcome = NotRead | Clear | Held | Unknown
@@ -364,18 +379,24 @@ def read_pr(session: GhSession, repo: str, num: str) -> dict[str, Any] | str:
             return "the PR could not be read"
 
 
+def _names(items: list[Any]) -> list[tuple[str, ...]] | None:
+    """Each file's names, both of a rename, or None when a row names no file."""
+    rows: list[tuple[str, ...]] = []
+    for item in items:
+        name = cast(dict[str, Any], item).get("filename") if isinstance(item, dict) else None
+        if not isinstance(name, str) or not name:
+            return None
+        previous = cast(dict[str, Any], item).get("previous_filename")
+        rows.append((name, previous) if isinstance(previous, str) and previous else (name,))
+    return rows
+
+
 def _read_rows(session: GhSession, repo: str, num: str) -> list[tuple[str, ...]] | str:
     result = api_list(session, f"pulls/{num}/files?per_page=100", repo)
     match result:
         case ListOk(items=items):
-            rows: list[tuple[str, ...]] = []
-            for item in items:
-                name = item.get("filename") if isinstance(item, dict) else None
-                if not isinstance(name, str) or not name:
-                    return "a row of the PR's files names no file"
-                previous = cast(dict[str, Any], item).get("previous_filename")
-                rows.append((name, previous) if isinstance(previous, str) and previous else (name,))
-            return rows
+            rows = _names(items)
+            return "a row of the PR's files names no file" if rows is None else rows
         case ListUnparsed():
             return "the PR's files did not parse"
         case GhUnanswered() | GhFailed():
@@ -412,11 +433,16 @@ def _read_base_renames(session: GhSession, repo: str, head: str, base_sha: str) 
     return moved
 
 
+def _other_head(pr: dict[str, Any], head: str) -> str:
+    """Why the PR read ``pr`` is not at the gated ``head``, or ''."""
+    pr_head = cast(dict[str, Any], pr.get("head") or {}).get("sha")
+    return "" if pr_head == head else f"the PR's head is {text(pr_head)}, not the gated {head}"
+
+
 def _file_count(pr: dict[str, Any], head: str) -> int | str:
     """How many files the PR read ``pr`` says it changes at ``head``, or why its list cannot be whole."""
-    pr_head = cast(dict[str, Any], pr.get("head") or {}).get("sha")
-    if pr_head != head:
-        return f"the PR's head is {text(pr_head)}, not the gated {head}"
+    if why := _other_head(pr, head):
+        return why
     count = pr.get("changed_files")
     if not isinstance(count, int) or isinstance(count, bool) or count < 0:
         return "the PR's read gives no changed_files count"
@@ -425,19 +451,52 @@ def _file_count(pr: dict[str, Any], head: str) -> int | str:
     return count
 
 
-def own_rows(session: GhSession, repo: str, num: str, head: str) -> list[tuple[str, ...]] | str:
-    """The names the PR itself changes at ``head``, a row a file, or why they could not be established,
-    for THE EVIDENCE LIST (mergebuild.py). No compare with the base, whose own 300-file cap would refuse
-    a PR for what the base changed. A push or a retarget after this read is not ruled out: ``merge``
-    pins ``head``, and reads the list again at each attempt."""
+def _own_difference(session: GhSession, repo: str, pr: dict[str, Any], head: str) -> list[tuple[str, ...]] | str:
+    """The files that differ between ``head`` and its merge base with the live tip of the PR's base, or why
+    they are unknown. The tip is read from the branch: the PR's ``base.sha`` is as old as its stored list."""
+    base = cast(dict[str, Any], pr.get("base") or {}).get("ref")
+    if not isinstance(base, str) or not base:
+        return "the PR's read names no base branch"
+    read = session.retry("read", ["api", f"repos/{repo}/git/ref/heads/{encode_ref(base)}", "--jq", REF_JQ])
+    tip = read.stdout.strip() if isinstance(read, GhOk) else ""
+    if not FULL_SHA.fullmatch(tip):
+        return f"the tip of {shlex.quote(base)} could not be read"
+    result = session.retry("read", ["api", f"repos/{repo}/compare/{tip}...{head}?per_page=1", "--jq",
+                                    "[.files[] | {filename, previous_filename}]"])
+    if not isinstance(result, GhOk):
+        return f"the comparison with the tip of {shlex.quote(base)} could not be read"
+    try:
+        items: Any = json.loads(result.stdout)
+    except ValueError:
+        items = None
+    rows = _names(cast(list[Any], items)) if isinstance(items, list) else None
+    if rows is None:
+        return f"the comparison with the tip of {shlex.quote(base)} is not a file list"
+    if len(rows) >= COMPARE_CAP:
+        return f"the comparison with the tip of {shlex.quote(base)} lists {len(rows)} files, where GitHub may cut it"
+    return rows
+
+
+def own_rows(session: GhSession, repo: str, num: str, head: str) -> OwnRows | str:
+    """THE PR'S OWN DIFFERENCE at ``head``, or why it could not be established. The comparison runs from the
+    merge base to ``head``, so its 300-file cap counts the PR's files, never the base's. Where it is cut or
+    unread, the stored list stands, whole, since a cut one could hide a path that owes evidence. A push or a retarget after this read is not ruled out: ``merge`` pins ``head``, and reads
+    this again at each attempt."""
     pr = read_pr(session, repo, num)
     if isinstance(pr, str):
         return pr
+    if why := _other_head(pr, head):
+        return why
+    own = _own_difference(session, repo, pr, head)
+    if not isinstance(own, str):
+        return OwnRows(own)
     count = _file_count(pr, head)
     if isinstance(count, str):
         return count
     rows = _read_rows(session, repo, num)
-    return rows if isinstance(rows, str) else _unmoved(session, repo, num, pr, rows, count) or rows
+    if isinstance(rows, str):
+        return rows
+    return _unmoved(session, repo, num, pr, rows, count) or OwnRows(rows, own)
 
 
 def _unmoved(session: GhSession, repo: str, num: str, before: dict[str, Any], rows: list[tuple[str, ...]], count: int) -> str:
