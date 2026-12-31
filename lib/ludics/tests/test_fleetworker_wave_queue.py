@@ -13,7 +13,7 @@ from typing import Any
 from unittest import mock
 
 from ludics.fleetworker import (
-    assign, batchlog, boardstore, execution, placement, registry, runtimes, sshlog, wave, wavedrive, wavelaunch, waveprep, waveunprep,
+    assign, batchlog, boardstore, execution, placement, registry, revision, runtimes, sshlog, wave, wavedrive, wavelaunch, waveprep, waveunprep,
 )
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.transport import Done
@@ -168,7 +168,9 @@ class DrivePlacement(DriveCase):
         def reach(_cfg: Config, box: str) -> tuple[str, str]:
             return ("asleep", "no answer") if box in self.asleep else ("up", "")
 
+        head = subprocess.check_output(["git", "-C", os.path.join(self.dir, "repo"), "rev-parse", "HEAD"], text=True).strip()
         with (mock.patch.object(execution, "listing", return_value=Done(0, "[]")),
+              mock.patch.object(revision, "branch_head", return_value=head),
               mock.patch.object(assign, "record_placement", side_effect=place),
               mock.patch.object(assign, "probe", side_effect=reach),
               mock.patch.object(assign, "read_box", side_effect=self.read_box)):
