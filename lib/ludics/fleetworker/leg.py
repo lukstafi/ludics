@@ -348,7 +348,7 @@ that the run held it: that is the runner's own check (OCANNL's ``--expect-backen
 here is GPU evidence. A repository without the file, a ``--cpu`` leg, and a ``--reads-no-config``
 leg are not checked (the file is still parsed for each, so a line this version cannot read refuses
 them too). ``execution assign`` asks the same rule before it reserves (assign.py's THE CHECK BEFORE THE
-SLOT, by ``pin_judged``), so few legs it assigned are refused here.
+SLOT, by ``pin_judged``).
 
 ``--reads-no-config`` (ludics#864) is the caller's declaration that the runner reads none of the
 project's configuration -- a standalone C probe of the driver, which no backend variable reaches:

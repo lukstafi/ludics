@@ -471,8 +471,7 @@ other way, held, ALREADY or unknown leaves the whole call as it is without the f
 no place: its mark lapses (registry.py's PENDING_TTL) unless the worker's next request renews it.
 
 THE CHECK BEFORE THE SLOT (ludics#2257). A project may declare, for a need, a check that says whether a run
-could count for a merge (mergecheck.py); and its backend pin (leg.py's THE BACKEND PIN), which a leg reads
-only once it starts, refused runners that had been assigned (ludics#2410). Both are asked here. Each block of the call with that need that the registry does not
+could count for a merge (mergecheck.py). Each block of the call with that need that the registry does not
 already hold, and that does not say ``"merge_evidence": false``, is put to it at its requested revision (a
 ``head-of:`` branch's head now), after everything else that can hold the call and before any wake or
 reservation; again when a wake makes admission run again. The outcomes:
@@ -487,14 +486,16 @@ The boundary: a call without ``--wave`` has no project file to read, and says so
 whose file cannot be read is not checked; a runner string a shell could change (runtimes.py's
 ``literal_argv``) is not put to the check, with a note; and a branch that moves between the check and its
 reservation is not checked again. A project that declares no check for the need is asked, and told, nothing.
-  THE BACKEND PIN is asked in the same place, with the same outcomes, of each ``runner`` block, a measurement's
-too, whose ``leg_options`` give neither ``--cpu`` nor ``--reads-no-config``, whatever its ``needs`` and
-``merge_evidence``. The rule and its reader are the leg's (``leg.pin_judged``), on the file at the requested commit,
-which is fetched into the wave's checkout as the merge check's is and under the same bound. A runner without a pin is refused, with
-the forms that satisfy it; a block both rules refuse is told both. Where the leg could still say otherwise the
-block goes on, with a note, and the leg decides: a commit that cannot be had here, a file this checkout cannot
-read (a newer one on the worker's box may), a runner string a shell could change. Not asked, and not said: a ``command``, sent as
-written even when it is a leg, and a call without ``--wave``, which names no checkout to read.
+  The project's backend pin (leg.py's THE BACKEND PIN) is asked in the same place, with the same outcomes
+(ludics#2410): a leg reads it only once it starts, so a runner without one was assigned, refused on its box and
+sent back. Asked is each ``runner`` block, a measurement's too, whose ``leg_options`` give neither ``--cpu`` nor
+``--reads-no-config``, whatever its ``needs`` and ``merge_evidence``. The rule and its reader are the leg's
+(``leg.pin_judged``), on the file at the requested commit, which is fetched as the merge check's is and under the
+same bound. The refusal names the forms that satisfy the pin; a block both rules refuse is told both.
+  The boundary: where the leg could still say otherwise the block goes on, with a note, and the leg decides. That is
+a commit that cannot be had here, a file this checkout cannot read (a newer one on the worker's box may), and a
+runner string a shell could change. Not asked, and not said: a ``command``, sent as written even when it is a
+leg, and a call without ``--wave``, which names no checkout to read.
 
 THE BOARD / RECOVERY BOUNDARY. For a selected block with an explicit checkout, a successful
 run/window, or ASSIGN ALREADY from the registry, unions the pair (execution_host, checkout) into
