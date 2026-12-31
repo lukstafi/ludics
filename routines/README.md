@@ -23,7 +23,7 @@ land the change, then push the new body to the routine through the `schedule` sk
 action, diffing the live prompt against the previous version of this file first in case someone
 edited it in the web UI.
 
-Deployed baseline: the cloud copy holds this file's body as of `ac57c6dc`, pushed 2026-12-30;
+Deployed baseline: the cloud copy holds this file's body as of `fd2c1628`, pushed 2026-12-31;
 the next sync diffs the live prompt against `SKILL.md` at that commit.
 
 Its non-prompt configuration, for re-creating it:
