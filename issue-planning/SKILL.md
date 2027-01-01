@@ -17,6 +17,7 @@ The argument is a core name from this table, or one of the repositories beside i
 | `deep-schema` | lukstafi/deep-schema |
 | `lukstafi.github.io` | lukstafi/lukstafi.github.io, lukstafi/curious-ocaml |
 | `ppx_minidebug` | lukstafi/ppx_minidebug, and the user's open PRs to ocaml-community/notty-community (from the fork lukstafi/notty-community, whose issues are disabled): list each as a PR a worker would adopt, never as an issue, since a wave reads a wavefront number as an issue |
+| `navi-parens` | lukstafi/navi-parens |
 
 With no argument, one that matches no row, or more than one project, plan nothing and say which cores there are. Without a `~/self-improve` checkout on this box, or a `gh` that can read each of the row's repositories (`gh api repos/<repo> --jq .full_name`), plan nothing and say what is missing.
 
@@ -28,7 +29,7 @@ It prints your claim and `tree: <tree>`, a tree of your own made from the publis
 
     ~/.claude/skills/issue-planning/scripts/plan.sh release <tree>
 
-Exit 0 is done. On any other, here and below, its last message says what happened, what is left standing and what to do: do that, and put the message in your report. Two of them end the run whatever step you were in:
+Exit 0 is done. On any other, here and below, its last message says what happened, what is left standing and what to do: do that, and put the message in your report. Two of them end the run at any step:
 
 - **`HELD`** (3): another run is at work on this plan, and takes well under an hour. The caller reads that run's plan when it lands, after *The served copy* of section 3, and calls again only for something that run cannot have seen. A call that asks for a rebuild stops here too.
 - **`LOST`** (4): your run went two hours without publishing, and another took it for dead.
@@ -116,6 +117,6 @@ Arrange the material without unhelpful redundancy, the following are needs, not 
 - Keep `nitpick` issues off the wavefront. They are polish with no behaviour change, worked in batches when a wave has a worker nearby; list at most a one-line count of them per area.
 - Keep an issue group's standing context when you rebuild its items: a deadline the work is bound to, a build prerequisite, the box that holds its checkout. A deadline stated there (a date the work must be done by, not the date something happened) orders that issue group's wavefront item ahead of the undated ones it competes with.
 
-Updating the plan means removing issues that are closed and adding issues that are missing. An issue that waits on one outside the project names it as `owner/repo#N`, checked to be still open, and says no more about it. For OCANNL, also check the milestone of every issue filed since `<since>`, not only the ones missing one, by the rule in the issue-wave skill's *Close out* section (`~/.claude/skills/issue-wave/SKILL.md`, "Give each one a milestone"), and correct the filer's pick where it breaks that rule. Planning is the one step every issue passes, so filers need not get it right. Leave older issues where they are, and any issue whose milestone has changed since filing: that is a deliberate move.
+Updating the plan means removing closed issues and adding missing ones. An issue that waits on one outside the project names it as `owner/repo#N`, checked to be still open, and says no more about it. For OCANNL, also check the milestone of every issue filed since `<since>`, not only the ones missing one, by the rule in the issue-wave skill's *Close out* section (`~/.claude/skills/issue-wave/SKILL.md`, "Give each one a milestone"), and correct the filer's pick where it breaks that rule. Planning is the one step every issue passes, so filers need not get it right. Leave older issues where they are, and any issue whose milestone has changed since filing: that is a deliberate move.
 
 Keep the file's "Last updated" header to a few lines (that the `issue-planning` skill maintains it, the date, the run number, and one line on what changed), because the issue-wave skill reads the whole file live at every invocation. The narrative of the activity since `<since>` goes into the commit message and the report, not into the file: a `## Notes from this run` section holds only what a reader of the plan needs and no other section says.
