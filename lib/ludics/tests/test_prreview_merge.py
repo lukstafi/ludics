@@ -19,6 +19,7 @@ import os
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from collections.abc import Callable, Generator, Sequence
 from pathlib import Path
@@ -880,6 +881,71 @@ class Turns(unittest.TestCase):
         self.reads.clear()
         self.assertEqual(self.run_alone(self.merge("8", config="command make\ntrigger always\nlease fleet\n"), None), 0)
         self.assertEqual([r for r in self.reads if r.endswith("ship-pr-merge-turns")], [], "the config's own lease: no read")
+
+    def wait_for_the_configs_lease(self, *, wait: int, build: int, freed: int, moves: bool = False) -> tuple[int, list[str]]:
+        """#7, given ``--wait=<wait>`` (0: none), builds for ``build`` s and then finds the config's own
+        lease held by #8, which leaves it ``freed`` s after #7's start, having moved the base or not.
+        The exit status and the bases built, all on a fake clock."""
+        elapsed = 0.0
+        built: list[str] = []
+        record = Path(os.environ["FLEET_ANCHOR_STATE"], "merge-leases", "owner-o", "r.lease")
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(f"{'0' * 31}1\t8\t{int(time.time()) + 3600}\n", encoding="utf-8")
+
+        def advance(seconds: float) -> None:
+            nonlocal elapsed
+            elapsed += seconds * 2000  # 100 s a poll
+            if elapsed >= freed and record.exists():
+                record.unlink()
+                if moves:
+                    self.tip = "c1" * 20
+
+        def first(_s: object, _r: str, _pr: str, head: str, drift: Drift, config: BuildConfig, **_: object) -> BuildVerdict:
+            nonlocal elapsed
+            elapsed += build
+            assert drift.base_sha is not None
+            built.append(drift.base_sha)
+            return BuildVerdict(head, "main", drift.base_sha, config)
+
+        def refresh(_r: str, _pr: str, verdict: BuildVerdict, tip: str, **_: object) -> BuildVerdict:
+            built.append(tip)
+            return BuildVerdict(verdict.head_sha, "main", tip, verdict.config)
+
+        merge = self.merge("7", config="command make\ntrigger always\nlease fleet\n",
+                           clock=FuncClock(time=lambda: elapsed, sleep=advance))
+        merge.opts.wait_for = merge.gate.deadline = wait
+        with (
+            mock.patch.object(merge_mod, "merge_build", side_effect=first),
+            mock.patch.object(merge_mod, "refresh_build", side_effect=refresh),
+            mock.patch.object(merge_mod, "cancel_merged", return_value=0),
+            mock.patch.object(merge_mod, "clone_preflight"), mock.patch.object(merge, "conflict_preflight"),
+            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(self.err),
+        ):
+            try:
+                return merge.run(), built
+            except cli.Exit as exc:
+                self.err.write(exc.message)
+                return exc.rc, built
+
+    def test_the_wait_for_the_configs_lease_is_what_is_left_of_the_merge_wait(self) -> None:
+        """#2407: the build that passed before the wait is used, or refreshed where the base moved."""
+        for moves, bases in ((False, ["b0" * 20]), (True, ["b0" * 20, "c1" * 20])):
+            with self.subTest(moves=moves):
+                self.landed, self.tip, self.err = [], "b0" * 20, io.StringIO()
+                got = self.wait_for_the_configs_lease(wait=5400, build=800, freed=3800, moves=moves)
+                self.assertEqual(got, (0, bases), self.err.getvalue())
+                self.assertEqual(self.landed, ["7"])
+                self.assertIn("waiting up to 4600s for the merge lease held by o/r#8", self.err.getvalue())
+
+    def test_the_wait_for_the_configs_lease_is_never_under_its_floor(self) -> None:
+        for wait, freed, rc in ((0, 2500, 0), (0, 9000, 1), (2000, 9000, 1)):
+            with self.subTest(wait=wait, freed=freed):
+                self.landed, self.tip, self.err = [], "b0" * 20, io.StringIO()
+                got = self.wait_for_the_configs_lease(wait=wait, build=800, freed=freed)
+                self.assertEqual(got, (rc, ["b0" * 20]), self.err.getvalue())
+                self.assertEqual(self.landed, [] if rc else ["7"])
+                self.assertIn("waiting up to 1800s for the merge lease held by o/r#8", self.err.getvalue())
+                self.assertEqual("merge lease wait ran out after 1800s" in self.err.getvalue(), bool(rc))
 
     def test_an_unread_or_malformed_file_refuses(self) -> None:
         for turns in ("lease local\n", "# nothing\n"):

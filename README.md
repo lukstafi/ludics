@@ -1425,7 +1425,7 @@ as the line `checks` leaves above its trailer in a bg-run.sh log is (#2365; `lib
 The lease takeover case checks that `merge` logs acquisition and acknowledged release around
 the refreshed build. The two merge turn cases (#1921) check that the first build already holds the lease,
 taken over from a dead holder, and that a merge with no build takes and returns it. The `Turns` cases of
-`lib/ludics/tests/test_prreview_merge.py` race two merges against the real anchor script. `lib/ludics/tests/test_prreview_mergelease.py` also covers the read-only
+`lib/ludics/tests/test_prreview_merge.py` race two merges against the real anchor script, and wait on a fake clock for the config's own lease after a passed build (#2407). `lib/ludics/tests/test_prreview_mergelease.py` also covers the read-only
 lease preflight, including a box that rejects the directive, resolves another anchor directory,
 is unreachable, or has recognizable in-flight ship-pr merge processes.
 

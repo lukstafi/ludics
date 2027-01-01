@@ -103,10 +103,12 @@ case-normalized ``owner/name``. The initial build runs in parallel. The lease co
 waits included), and the merge call and its resends. An owner token and 120-second expiry on the
 anchor's clock live under ``FLEET_ANCHOR_STATE/merge-leases/``. Renewal while held keeps a live
 holder current. An unanswered renewal leaves the current proof usable until its deadline. A dead
-holder's token expires, and a waiter can take over. A wait past 1800 seconds or an expired or lost
-lease refuses a new merge write. Removing the config line restores unleased merges. Roll out the
-reader on every merging box, then drain in-flight merges before enabling it. Older readers reject
-the new config line and exit 2.
+holder's token expires, and a waiter can take over. The wait for the lease is what is left of
+``--wait``, at least 1800 seconds, and the line that starts it says how long (#2407). The build that
+passed before it is used if the base has not moved, and refreshed if it has. No later call takes it
+over. A wait that runs out or an expired or lost lease refuses a new merge write. Removing the config
+line restores unleased merges. Roll out the reader on every merging box, then drain in-flight merges
+before enabling it. Older readers reject the new config line and exit 2.
 
 TURNS (#1921). Where the default branch has ``.github/ship-pr-merge-turns`` (mergebuild.py's MERGE
 TURNS) and the build config has no ``lease fleet``, a merge takes the same lease BEFORE it reads the
@@ -194,9 +196,9 @@ from ludics.prreview.gate import Gate, GateConfig, RunKey, load_gate_config
 from ludics.prreview.mergebuild import (
     CONFIG_FILE, BuildConfig, BuildVerdict, Ceiling, SlotOverride, clone_of, clone_preflight, merge_build,
     owed_evidence, post_merge, read_config, read_turns, refresh_build,
-    retained_build_logs, select_steps, slot_override,
+    retained_build_logs, select_steps, slot_override, window_bound,
 )
-from ludics.prreview.mergelease import MergeLease
+from ludics.prreview.mergelease import WAIT as LEASE_WAIT, MergeLease
 from ludics.prreview import assignedrun, evidence, measurement
 from ludics.prreview.runners import (
     HeadRun,
@@ -2235,7 +2237,7 @@ class Merge:
             clock=self.clock, turn="" if turn is None else self.again(),
         )
         if turn is None and build is not None and build.config.fleet_lease:
-            lease = MergeLease(self.repo, self.num)
+            lease = MergeLease(self.repo, self.num, wait=window_bound(ceiling, LEASE_WAIT))
             with lease.held(self.clock):
                 self.merge_call(build, ceiling, lease)
         else:
@@ -2243,8 +2245,7 @@ class Merge:
 
     def in_turn(self, judged_head: str, ceiling: Ceiling | None) -> None:
         """``build_and_call`` under the merge lease (the module's MERGE LEASE, TURNS)."""
-        left = 0 if ceiling is None else ceiling.deadline - self.clock.now()
-        turn = MergeLease(self.repo, self.num, wait=max(_TURN_WAIT, left), turn=True)
+        turn = MergeLease(self.repo, self.num, wait=window_bound(ceiling, _TURN_WAIT), turn=True)
         with turn.held(self.clock):
             # The wait for the turn can be long, and the merges it waited for can change the config.
             self.build_config = self.read_build_config()

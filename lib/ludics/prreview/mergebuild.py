@@ -1546,12 +1546,13 @@ class Ceiling:
     deadline: int
 
 
-def window_bound(ceiling: Ceiling | None) -> int:
-    """THE WINDOW WAIT's bound: ``SLOT_WAIT`` without a ceiling (a merge with no --wait, a dry
-    run), else what is left of the ceiling, never less than ``SLOT_WAIT``."""
+def window_bound(ceiling: Ceiling | None, least: int = SLOT_WAIT) -> int:
+    """THE WINDOW WAIT's bound, and with its own ``least`` the merge lease's (merge.py's MERGE LEASE):
+    ``least`` without a ceiling (a merge with no --wait, a dry run), else what is left of the
+    ceiling, never less than ``least``."""
     if ceiling is None:
-        return SLOT_WAIT
-    return max(SLOT_WAIT, ceiling.deadline - ceiling.clock.now())
+        return least
+    return max(least, ceiling.deadline - ceiling.clock.now())
 
 
 @dataclass(frozen=True)
