@@ -50,6 +50,14 @@ from ludics.tests import fake
 from ludics.tests.test_fleetworker_leg import running_pid, stopped_caller_ends_its_reader
 
 
+def setUpModule() -> None:
+    """No case sees the caller's bg-run.sh run (ludics#2429). Inside one, ``cmd_slot`` would ask ``ps`` about it with
+    a timeout, for which Python may call the ``time.sleep`` a case replaces, and the slots that cases start in child
+    processes would add their batches to its record. A case about a run names its own."""
+    unittest.enterModuleContext(mock.patch.dict(os.environ))
+    os.environ.pop("BG_RUN_DIR", None)
+
+
 class PipelineWarning(unittest.TestCase):
     def test_plain_pipelines(self) -> None:
         for shell in ("sh", "bash"):
@@ -1795,6 +1803,18 @@ class WindowDeadline(unittest.TestCase):
                 released.assert_called_once()
                 self.assertEqual(released.call_args.args[1]["id"], read.call_args.kwargs["waiter"]["id"])
                 self.assertEqual(os.listdir(os.path.join(state, "testbox")), [])
+
+    def test_the_callers_bg_run_changes_no_case(self) -> None:
+        # The case above, where BG_RUN_DIR names a run and ps outlives its output, so that Python sleeps for its end.
+        with tempfile.TemporaryDirectory(prefix="ludics-callers-run.") as tmp:
+            with open(os.path.join(tmp, "ps"), "w", encoding="utf-8") as stub:
+                stub.write("#!/bin/sh\nexec >&-\nsleep 1\n")
+            os.chmod(stub.name, 0o755)
+            done = subprocess.run([os.path.join(CHECKOUT, "scripts", "py"), "-m", "unittest", "ludics.tests.test_fleetworker_slot."
+                                   "WindowDeadline.test_cmd_slot_passes_its_wait_and_leaves_no_waiter"],
+                                  env={**os.environ, "BG_RUN_DIR": tmp, "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"},
+                                  capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_bg_passes_a_bare_wait_window_on_bare(self) -> None:
         # The detached run works out its window's deadline itself, from its own first read.
