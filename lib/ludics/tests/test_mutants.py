@@ -360,11 +360,14 @@ class Attempt(Repo):
 
 
 class Report(Case):
-    def report(self, plan: list[Mutant], *runs: tuple[int, str], unmutated: str = "ok\n") -> tuple[list[str], int]:
+    def report(
+        self, plan: list[Mutant], *runs: tuple[int, str], unmutated: str = "ok\n", build: str = ""
+    ) -> tuple[list[str], int]:
         mutants.write_plan(plan, self.dir)
         for k, log in enumerate([unmutated, *(log for _, log in runs)]):
             (self.dir / f"mutant.{k}").write_text(log)
-        return mutants.report(self.dir, RED, {123, 124}, "At X", [status for status, _ in runs])
+            (self.dir / f"mutant.{k}.command").write_text(log)
+        return mutants.report(self.dir, RED, {123, 124}, "At X", [status for status, _ in runs], build=build)
 
     def test_a_kill_names_its_test(self) -> None:
         plan = [Mutant(name, ["test_a"], [Edit("f", "x", "y")]) for name in "abcdefg"]
@@ -418,6 +421,42 @@ class Report(Case):
         # With no limit armed it is the suite's own status.
         self.assertEqual(mutants.judge(named, 123, ["FAIL: t"], [], {124}).text, "killed, exit 123, 1 red")
 
+    def test_a_failed_build_is_named_and_changes_no_kind(self) -> None:
+        plan = [Mutant(name, ["t"], [Edit("f", "x", "y")]) for name in "abcdefgh"]
+        runs = [
+            (1, "Error: unused value\n"),
+            (1, "FAIL: other\n"),
+            (1, "Error: of a test that passes\n"),
+            (1, "FAIL: t\nError: unused value\n"),
+            (124, "Error: unused value\n"),
+            (0, "Error: unused value\n"),
+            (125, "Error: unused value\nrun-against-base: cannot\n"),
+            (1, "run-against-base: Error: the helper's own\n"),
+        ]
+        passing = "Error: of a test that passes\n"
+        lines, status = self.report(plan, *runs, unmutated=passing, build="^NOT BUILT\nError: ")
+        self.assertEqual(
+            [line.split(": ", 3)[3] for line in lines if re.match(r"run-against-base: batch: \[\d\] \w", line)],
+            [
+                "MISSED, exit 1 (the build failed), nothing red, no red line names t",
+                "MISSED, exit 1, 1 red, no red line names t",
+                "MISSED, exit 1, nothing red, no red line names t",
+                "killed, exit 1 (the build failed), 1 red",
+                "MISSED, exit 124 (timed out, the build failed), nothing red: a hang is no kill",
+                "SURVIVED, exit 0",
+                "refused, exit 125: cannot",
+                "MISSED, exit 1, nothing red, no red line names t",
+            ],
+        )
+        unnamed, same = self.report(plan, *runs, unmutated=passing)
+        self.assertEqual([line.replace(" (the build failed)", "").replace(", the build failed", "") for line in lines], unnamed)
+        self.assertEqual((status, "the build failed" in "".join(unnamed)), (same, False))
+        (first, *_), status = self.report([Mutant("f: s/x/y/")], (1, "Error: x\n"), unmutated="Error: x\n", build="^Error: ")
+        self.assertEqual(
+            (first, status),
+            ("run-against-base: batch: [1] f: s/x/y/: killed, exit 1 (the build failed), nothing red", 0),
+        )
+
     def test_a_note_of_import_errors_is_repeated_beside_the_verdict(self) -> None:
         note = "run-against-base: note: 1 of 1 red tests stopped at an import -- nothing was tested"
         log = f"ERROR: t (m.C.t)\nrun-against-base: exit 1 on b: FAILED\nrun-against-base: note: other\n{note}\n"
@@ -449,7 +488,7 @@ class Report(Case):
         mutants.write_plan([Mutant("f: s/x/y/")], self.dir)
         (self.dir / "mutant.1").write_bytes(b"FAIL: \xff\r\n")
         ran = subprocess.run(
-            [sys.executable, "-I", "-X", "utf8", mutants.__file__, "report", str(self.dir), RED, "0", "0", "", "At X", "1"],
+            [sys.executable, "-I", "-X", "utf8", mutants.__file__, "report", str(self.dir), RED, "", "0", "0", "", "At X", "1"],
             capture_output=True,
             check=False,
         )

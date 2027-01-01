@@ -80,6 +80,8 @@
 #   - every --red given counts, each checked alone, and RUN_AGAINST_BASE_RED counts when none is given; a
 #     --mutants or --check-mutants after the suite's own arguments exits 125 with the corrected command, or
 #     beside a stray `--` in words, and nothing runs (#2325);
+#   - a mutant whose build failed, by a line that --build-failed or RUN_AGAINST_BASE_BUILD_FAILED names, is
+#     reported so, in either form of batch, with the exit status it has without the option (#2411);
 #   - --mutants <file> runs one mutant per line (comments and blanks skipped) and reports each as
 #     killed with its red lines (at most 10 listed; this helper's own lines never count), killed
 #     with nothing red, timed out, SURVIVED or refused, with the closing count and exit 125 / 1 /
@@ -142,7 +144,7 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $
 # and attributes files Git reads under XDG_CONFIG_HOME whatever GIT_CONFIG_GLOBAL names.
 export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null
 # So do the helper's own settings, which its batch over this suite hands down: a case sets its own.
-unset RUN_AGAINST_BASE_DIR RUN_AGAINST_BASE_TIMEOUT RUN_AGAINST_BASE_TALLY RUN_AGAINST_BASE_RED \
+unset RUN_AGAINST_BASE_DIR RUN_AGAINST_BASE_TIMEOUT RUN_AGAINST_BASE_TALLY RUN_AGAINST_BASE_RED RUN_AGAINST_BASE_BUILD_FAILED \
   RUN_AGAINST_BASE_GRACE RUN_AGAINST_BASE_TEE_DRAIN RUN_AGAINST_BASE_CAP_FLOOR RUN_AGAINST_BASE_MEMORY
 # And a startup file: every bash below would run it first, and one that prints would stand in what a
 # case reads, the SIGINT probe's output first of all (#2183).
@@ -2490,7 +2492,7 @@ section "caller's environment" && {
 # Every word of the helper's text, its comments' too, that no program below reads for itself, the helper's settings included: a superset
 # of the names it assigns, which a name added later joins with no edit here.
 names=$(LC_ALL=C grep -oE '[A-Za-z_][A-Za-z0-9_]*' "$RAB" | sort -u \
-  | grep -vxE '_|BASH.*|SHELLOPTS|IFS|P?PID|E?UID|(OLD)?PWD|SHLVL|PATH|HOME|TMPDIR|CDPATH|ENV|LANG.*|LC_.*|GIT_.*|XDG_.*|PYTHON.*|RUN_AGAINST_BASE_(DIR|TIMEOUT|TALLY|RED|GRACE|TEE_DRAIN|CAP_FLOOR|MEMORY|SELF|MUTANT|PYTHON|WORDS)|SECONDS|RANDOM|POSIX.*' | tr '\n' ' ')
+  | grep -vxE '_|BASH.*|SHELLOPTS|IFS|P?PID|E?UID|(OLD)?PWD|SHLVL|PATH|HOME|TMPDIR|CDPATH|ENV|LANG.*|LC_.*|GIT_.*|XDG_.*|PYTHON.*|RUN_AGAINST_BASE_(DIR|TIMEOUT|TALLY|RED|BUILD_FAILED|GRACE|TEE_DRAIN|CAP_FLOOR|MEMORY|SELF|MUTANT|PYTHON|WORDS|OUTPUT)|SECONDS|RANDOM|POSIX.*' | tr '\n' ' ')
 missing=
 for name in RED TIMEOUT SELF TOP OPTS RUN WT SCRATCH BM_JOBS MUTANTS_FILE RUN_AGAINST_BASE_ENV base child i; do
   case " $names" in *" $name "*) ;; *) missing="$missing $name" ;; esac
@@ -2575,12 +2577,14 @@ for bad in '' '['; do
     ko "--tally $(printf '%q' "$bad"): rc=$rc -- $out"
   fi
 done
-run_rab --command --red '^FAIL' -- true
-if [ "$rc" -eq 125 ] && grep -qF -- 'it takes --mutants' <<<"$out"; then
-  ok "--red without --mutants is refused"
-else
-  ko "--red alone: rc=$rc -- $out"
-fi
+for option in --red --build-failed; do
+  run_rab --command "$option" '^FAIL' -- true
+  if [ "$rc" -eq 125 ] && grep -qF -- 'it takes --mutants' <<<"$out"; then
+    ok "$option without --mutants is refused"
+  else
+    ko "$option alone: rc=$rc -- $out"
+  fi
+done
 }
 
 # ---- --mutants: a batch of mutant runs, and which cases each turned red (#779) ----------------
@@ -2908,6 +2912,14 @@ if [ "$rc" -eq 1 ] && [ "$(red_verdicts)" = 'ONE MISSED TWO MISSED THREE killed 
 else
   ko "RUN_AGAINST_BASE_RED: rc=$rc, [$(red_verdicts)] -- $out"
 fi
+# So does every --build-failed (#2411), which the variable gives way to in the same manner.
+unbuilt() { sed -nE 's/^run-against-base: batch: \[[1-3]\] ([A-Z]+): MISSED, exit 1 \(the build failed\), .*/\1/p' <<<"$out" | tr '\n' ' '; }
+RUN_AGAINST_BASE_BUILD_FAILED='^THREE:' run_rab --command --mutants "$TMP/m.toml" --build-failed '^ONE:' --build-failed '^TWO:' -- sh -c "$red_cmd"
+if [ "$rc" -eq 1 ] && [ "$(unbuilt)" = 'ONE TWO ' ]; then
+  ok "of two --build-failed patterns either one names a failed build, and the variable's then does not"
+else
+  ko "two --build-failed patterns: rc=$rc, [$(unbuilt)] -- $out"
+fi
 # Joined, `(ONE` and `x)` would be one good expression.
 for bad in '[' '(ONE'; do
   run_rab --command --mutants "$TMP/m.toml" --red '^ONE:' --red "$bad" --red 'x)' -- sh -c "$red_cmd"
@@ -2919,7 +2931,78 @@ for bad in '[' '(ONE'; do
 done
 run_rab test-toy.sh --mutants "$TMP/m.toml" --red '^ONE:' --red '^TWO:' -- one
 spec_refusal "a stray -- after two --red patterns" "test-toy.sh --mutants $TMP/m.toml --red $(printf '%q' '^ONE:') --red $(printf '%q' '^TWO:') one"
+# A mutant that does not compile (#2411): a runner whose build and tests fail with one status, over a library
+# that the shell parses as its build.
+for kind in 'does not build|add() (' 'is noticed by another test|add() { echo 0; }; old()'; do
+  printf '%s\n' '[[mutant]]' "name = \"${kind%%|*}\"" 'red = "no such test"' 'file = "scripts/lib.sh"' 'old = "add()"' "new = \"${kind#*|}\""
+done >"$TMP/m.toml"
+build_cmd='sh -n scripts/lib.sh || { echo "BUILD: broken"; exit 1; }; . scripts/lib.sh; [ "$(add 2 3)" = 5 ] || { echo "FAIL: add"; exit 1; }'
+build_says() { # LABEL FIRST'S-CAUSE: the two verdicts, and the exit status of a batch with a miss
+  if [ "$rc" -eq 1 ] \
+    && grep -qxF "run-against-base: batch: [1] does not build: MISSED, exit 1$2, nothing red, no red line names no such test" <<<"$out" \
+    && grep -qxF 'run-against-base: batch: [2] is noticed by another test: MISSED, exit 1, 1 red, no red line names no such test' <<<"$out"; then
+    ok "$1"
+  else
+    ko "$1: rc=$rc -- $out"
+  fi
+}
+run_rab --command --mutants "$TMP/m.toml" --build-failed '^BUILD:' -- sh -c "$build_cmd"
+build_says "a mutant whose build failed is reported so, and one that a test noticed is not" ' (the build failed)'
+if grep -qE '^\| 1 \| does not build \|.*\| MISSED, exit 1 \(the build failed\), nothing red,' <<<"$out"; then ok "...in the table too"; else ko "the table: $out"; fi
+RUN_AGAINST_BASE_MEMORY=100 RUN_AGAINST_BASE_BUILD_FAILED='^BUILD:' run_rab --jobs 2 --command --mutants "$TMP/m.toml" -- sh -c "$build_cmd"
+build_says "...by RUN_AGAINST_BASE_BUILD_FAILED, and side by side" ' (the build failed)'
+run_rab --command --mutants "$TMP/m.toml" -- sh -c "$build_cmd"
+build_says "...and with no line named the report reads as it did" ''
+printf '%s\n' 'lib.sh s/add()/add() (/' >"$BM"
+run_rab --command --mutants "$BM" --build-failed '^BUILD:' -- sh -c "$build_cmd"
+if [ "$rc" -eq 0 ] && grep -qxF 'run-against-base: batch: [1] scripts/lib.sh: s/add()/add() (/: killed, exit 1 (the build failed), nothing red' <<<"$out"; then
+  ok "...and a sed line's mutant says it beside its kill"
+else
+  ko "a sed line that does not build: rc=$rc -- $out"
+fi
+# A command whose last line has no end: what the helper says next is no part of it.
+printf '%s\n' 'lib.sh s/+/-/' >"$BM"
+run_rab --command --mutants "$BM" --tally BUILD_FAILED --build-failed BUILD_FAILED -- sh -c 'printf "FAIL: add"; exit 1'
+if [ "$rc" -eq 0 ] && grep -qxF 'run-against-base: batch: [1] scripts/lib.sh: s/+/-/: killed, exit 1, 1 red' <<<"$out"; then
+  ok "after a last line with no end, the helper's own words are no failed build"
+else
+  ko "the helper's words after an unended line: rc=$rc -- $out"
+fi
+run_rab --command --mutants "$BM" --build-failed '^BUILD_FAILED$' -- sh -c 'printf BUILD_FAILED; exit 1'
+if [ "$rc" -eq 0 ] && grep -qxF 'run-against-base: batch: [1] scripts/lib.sh: s/+/-/: killed, exit 1 (the build failed), nothing red' <<<"$out"; then
+  ok "...such a last line is read whole"
+else
+  ko "an unended line that names a failed build: rc=$rc -- $out"
+fi
 printf '%s\n' '[[mutant]]' 'name = "minus"' 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "$1 + $2"' 'new = "$1 - $2"' >"$TMP/m.toml"
+# shellcheck disable=SC2016 # expanded by the inner sh
+run_rab --command --mutants "$TMP/m.toml" --build-failed BUILD_FAILED -- sh -c '. scripts/lib.sh; printf BUILD_FAILED; [ "$(add 2 3)" = 5 ]'
+if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: batch: [1] minus: MISSED, exit 1, nothing red, no red line names add 2 3' <<<"$out"; then
+  ok "...and does not count when the run with no mutant ended in it too"
+else
+  ko "an unended line of both runs: rc=$rc -- $out"
+fi
+# What is red is read as it always was, the helper's words after an unended line included, whether or not a
+# failed build is looked for: each batch has the exit status it had before there was the option.
+sed 's/^red = .*/red = "add"/' "$TMP/m.toml" >"$TMP/red.toml"
+red_stays() { # LABEL WANT_RC COMMAND OPTIONS...
+  local label=$1 want=$2 command=$3 with
+  shift 3
+  for with in '' '^BUILD:'; do
+    run_rab --command --mutants "$TMP/red.toml" ${with:+--build-failed "$with"} "$@" -- sh -c "$command"
+    if [ "$rc" -eq "$want" ]; then ok "...$label: exit $want${with:+, with --build-failed too}"; else ko "$label${with:+ (--build-failed)}: rc=$rc, not $want -- $out"; fi
+  done
+}
+# shellcheck disable=SC2016 # expanded by the inner sh
+{
+  red_stays "a --red anchored at the end of an unended line" 1 '. scripts/lib.sh; [ "$(add 2 3)" = 5 ] || { printf "FAIL: add"; exit 1; }' --red '^FAIL: add$'
+  red_stays "an unended red line of both runs" 0 '. scripts/lib.sh; printf "FAIL: add"; [ "$(add 2 3)" = 5 ]'
+  red_stays "a test named by the helper's words alone" 0 '. scripts/lib.sh; [ "$(add 2 3)" = 5 ] || { printf "FAIL: sub"; exit 1; }' --tally add
+}
+for bad in '' '['; do
+  run_rab --command --mutants "$TMP/m.toml" --build-failed '^BUILD:' --build-failed "$bad" -- sh -c "$build_cmd"
+  spec_refusal "--build-failed $(printf '%q' "$bad")" --build-failed
+done
 run_rab test-toy.sh --mutants "$TMP/m.toml"
 if [ "$rc" -eq 0 ] && cap_says 60; then ok "...at 60 s for a quick suite"; else ko "the cap's floor: rc=$rc -- $out"; fi
 run_rab test-toy.sh --mutants "$TMP/m.toml" --timeout 0
