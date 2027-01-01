@@ -2492,7 +2492,7 @@ section "caller's environment" && {
 # Every word of the helper's text, its comments' too, that no program below reads for itself, the helper's settings included: a superset
 # of the names it assigns, which a name added later joins with no edit here.
 names=$(LC_ALL=C grep -oE '[A-Za-z_][A-Za-z0-9_]*' "$RAB" | sort -u \
-  | grep -vxE '_|BASH.*|SHELLOPTS|IFS|P?PID|E?UID|(OLD)?PWD|SHLVL|PATH|HOME|TMPDIR|CDPATH|ENV|LANG.*|LC_.*|GIT_.*|XDG_.*|PYTHON.*|RUN_AGAINST_BASE_(DIR|TIMEOUT|TALLY|RED|BUILD_FAILED|GRACE|TEE_DRAIN|CAP_FLOOR|MEMORY|SELF|MUTANT|PYTHON|WORDS)|SECONDS|RANDOM|POSIX.*' | tr '\n' ' ')
+  | grep -vxE '_|BASH.*|SHELLOPTS|IFS|P?PID|E?UID|(OLD)?PWD|SHLVL|PATH|HOME|TMPDIR|CDPATH|ENV|LANG.*|LC_.*|GIT_.*|XDG_.*|PYTHON.*|RUN_AGAINST_BASE_(DIR|TIMEOUT|TALLY|RED|BUILD_FAILED|GRACE|TEE_DRAIN|CAP_FLOOR|MEMORY|SELF|MUTANT|PYTHON|WORDS|OUTPUT)|SECONDS|RANDOM|POSIX.*' | tr '\n' ' ')
 missing=
 for name in RED TIMEOUT SELF TOP OPTS RUN WT SCRATCH BM_JOBS MUTANTS_FILE RUN_AGAINST_BASE_ENV base child i; do
   case " $names" in *" $name "*) ;; *) missing="$missing $name" ;; esac
@@ -2963,9 +2963,8 @@ fi
 # A command whose last line has no end: what the helper says next is no part of it.
 printf '%s\n' 'lib.sh s/+/-/' >"$BM"
 run_rab --command --mutants "$BM" --tally BUILD_FAILED --build-failed BUILD_FAILED -- sh -c 'printf "FAIL: add"; exit 1'
-if [ "$rc" -eq 0 ] && grep -qxF 'run-against-base: batch: [1] scripts/lib.sh: s/+/-/: killed, exit 1, 1 red' <<<"$out" \
-  && grep -qxF 'run-against-base: batch: [1]   FAIL: add' <<<"$out"; then
-  ok "after a last line with no end, the helper's own words are neither a failed build nor part of a red line"
+if [ "$rc" -eq 0 ] && grep -qxF 'run-against-base: batch: [1] scripts/lib.sh: s/+/-/: killed, exit 1, 1 red' <<<"$out"; then
+  ok "after a last line with no end, the helper's own words are no failed build"
 else
   ko "the helper's words after an unended line: rc=$rc -- $out"
 fi
@@ -2983,6 +2982,23 @@ if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: batch: [1] minus: MISSED, exi
 else
   ko "an unended line of both runs: rc=$rc -- $out"
 fi
+# What is red is read as it always was, the helper's words after an unended line included, whether or not a
+# failed build is looked for: each batch has the exit status it had before there was the option.
+sed 's/^red = .*/red = "add"/' "$TMP/m.toml" >"$TMP/red.toml"
+red_stays() { # LABEL WANT_RC COMMAND OPTIONS...
+  local label=$1 want=$2 command=$3 with
+  shift 3
+  for with in '' '^BUILD:'; do
+    run_rab --command --mutants "$TMP/red.toml" ${with:+--build-failed "$with"} "$@" -- sh -c "$command"
+    if [ "$rc" -eq "$want" ]; then ok "...$label: exit $want${with:+, with --build-failed too}"; else ko "$label${with:+ (--build-failed)}: rc=$rc, not $want -- $out"; fi
+  done
+}
+# shellcheck disable=SC2016 # expanded by the inner sh
+{
+  red_stays "a --red anchored at the end of an unended line" 1 '. scripts/lib.sh; [ "$(add 2 3)" = 5 ] || { printf "FAIL: add"; exit 1; }' --red '^FAIL: add$'
+  red_stays "an unended red line of both runs" 0 '. scripts/lib.sh; printf "FAIL: add"; [ "$(add 2 3)" = 5 ]'
+  red_stays "a test named by the helper's words alone" 0 '. scripts/lib.sh; [ "$(add 2 3)" = 5 ] || { printf "FAIL: sub"; exit 1; }' --tally add
+}
 for bad in '' '['; do
   run_rab --command --mutants "$TMP/m.toml" --build-failed '^BUILD:' --build-failed "$bad" -- sh -c "$build_cmd"
   spec_refusal "--build-failed $(printf '%q' "$bad")" --build-failed

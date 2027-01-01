@@ -65,8 +65,8 @@ BOUNDARY:
   that ``--timeout``, the helper's own cap where none is given, or its memory limit stopped, whatever
   it printed first. Whether the red line came of the reason the author has in mind is the reader's to judge;
   what the helper noted of red tests that stopped at an import is repeated below the red lines.
-- The verdict of a run that failed says ``the build failed`` when it printed a line that ``--build-failed``
-  matches and that the run with no mutant did not print. That changes no kind of verdict. The closed rule is
+- The verdict of a run that failed says ``the build failed`` when its command printed a line that
+  ``--build-failed`` matches and that the run with no mutant did not print. That changes no kind of verdict. The closed rule is
   the helper's header, A FAILED BUILD (ludics#2411).
 - The table names each mutant, path and required test in full; only a quoted log line is clipped.
 - A line of the ``sed`` form names no test, so any failure kills its mutant, a run the helper stopped
@@ -505,26 +505,28 @@ def report(
 ) -> tuple[list[str], int]:
     """The batch's lines and its exit status: 125 on a refusal, else 1 on a survivor or a miss. ``against``:
     what each row says that its run was made against, when the batch asks for that column. ``build``: the
-    pattern of a line that says a build failed, if the caller named one."""
+    pattern of a line that says a build failed, if the caller named one. It is looked for in what each run's
+    command printed, which the run leaves beside its log, as ``<log>.command``."""
     mutants = read_plan(directory)
     spec = bool(mutants[0].red)
     alike = lists(mutants)
-    before: dict[tuple[int, str], set[str]] = {}
-    for n in set(alike) if spec else ():
-        log = (directory / ("mutant.0" if n == 1 else f"mutant.0.{n}")).read_bytes()
-        before.update({(n, ere): set(red_lines(log, ere)) for ere in (pattern, build) if ere})
 
-    def turned(log: bytes, n: int, ere: str) -> list[str]:
-        """The matching lines that the run with no mutant and the same arguments did not print."""
-        return [line for line in red_lines(log, ere) if line not in before.get((n, ere), ())]
+    def unbuilt(run: str) -> set[str]:
+        """The lines that say a build failed, of what the run's command printed; none where it left no copy."""
+        output = directory / f"{run}.command"
+        return set(red_lines(output.read_bytes(), build)) if build and output.exists() else set()
 
+    bare = {n: "mutant.0" if n == 1 else f"mutant.0.{n}" for n in (set(alike) if spec else ())}
+    unmutated = {n: set(red_lines((directory / run).read_bytes(), pattern)) for n, run in bare.items()}
+    built = {n: unbuilt(run) for n, run in bare.items()}
     lines: list[str] = []
     verdicts: list[Verdict] = []
     for k, (mutant, status) in enumerate(zip(mutants, statuses, strict=True), 1):
         log = (directory / f"mutant.{k}").read_bytes()
         own = [decoded(line[len(OWN) :]) for line in log.split(b"\n") if line.startswith(OWN)]
-        unbuilt = bool(build and turned(log, alike[k - 1], build))
-        verdict = judge(mutant, status, turned(log, alike[k - 1], pattern), own, armed, unbuilt=unbuilt)
+        red = [line for line in red_lines(log, pattern) if line not in unmutated.get(alike[k - 1], ())]
+        broken = unbuilt(f"mutant.{k}") - built.get(alike[k - 1], set())
+        verdict = judge(mutant, status, red, own, armed, unbuilt=bool(broken))
         verdicts.append(verdict)
         tag = f"run-against-base: batch: [{k}]"
         lines.append(f"{tag} {mutant.name}: {verdict.text}")

@@ -245,8 +245,9 @@
 # `exit 124 (timed out, the build failed)`. It says so when all of this holds, and else reads as it always did:
 #   - the caller named a line, with --build-failed or its variable;
 #   - the run failed: its status is neither 0 nor the 125 of a refusal;
-#   - a line of its output, this helper's own aside, matches, and the run with no mutant and the same
-#     arguments did not print that line too. A list of sed lines has no such run, so there any match counts.
+#   - a line that the suite or command printed matches, and the run with no mutant and the same arguments did
+#     not print that line too. A list of sed lines has no such run, so there any match counts. What this
+#     helper says is not read, not even where it continues a last line that the command left with no end.
 # BOUNDARY: the exit status alone never says it, since a runner may give one status to both; the project's
 # line is taken at its word, so a pattern that a test's own output matches calls that a failed build. Only the
 # words change: what is killed or missed, the counts and the exit status are what they are without it.
@@ -292,7 +293,7 @@
 #     the suite starts.
 # ENVIRONMENT (#2238): the suite, or the command, gets the caller's exported variables as the helper got
 # them, whatever names the helper uses itself, but for git's repository-local ones, which are cleared,
-# a mutant's TMPDIR (WHERE), and RUN_AGAINST_BASE_SELF, _MUTANT, _PYTHON and _WORDS, by which a batch speaks to its
+# a mutant's TMPDIR (WHERE), and RUN_AGAINST_BASE_SELF, _MUTANT, _PYTHON, _WORDS and _OUTPUT, by which a batch speaks to its
 # runs: no command sees those. BOUNDARY: variables only, so an exported function of a name the helper
 # defines is not kept; and what each bash sets as it starts or moves (PWD, OLDPWD, SHLVL, _) is its own.
 # Exit: the suite's (or command's) own exit status; 124 when the timeout expired; 123 when it held more
@@ -334,7 +335,7 @@ note_variables() { # <name>...
 }
 # shellcheck disable=SC2046 # one variable name per word
 note_variables $(compgen -e | LC_ALL=C grep -xE '[A-Za-z_][A-Za-z0-9_]*' \
-  | grep -vxE 'RUN_AGAINST_BASE_(ENV|SELF|MUTANT|PYTHON|WORDS)')
+  | grep -vxE 'RUN_AGAINST_BASE_(ENV|SELF|MUTANT|PYTHON|WORDS|OUTPUT)')
 # put_variables <name>=<value>...: the unset is for a name that is an array here, which an assignment would
 # leave one, and bash exports no array. A variable that bash keeps read-only refuses both, and is as it was.
 put_variables() {
@@ -375,8 +376,10 @@ MUTANTS_PY=${RUN_AGAINST_BASE_PYTHON:-}
 # never compared with one (#2238). Only the batch's copy of this helper has the batch's plan beside it: any
 # other run was given no count, and does not believe one that its caller exported.
 SUITE_WORDS=0
-[ ! -e "${0%/*}/plan.json" ] || SUITE_WORDS=${RUN_AGAINST_BASE_WORDS:-0}
-unset RUN_AGAINST_BASE_SELF RUN_AGAINST_BASE_MUTANT RUN_AGAINST_BASE_PYTHON RUN_AGAINST_BASE_WORDS
+# And where it leaves a copy of what the suite printed, apart from what this helper says, when the batch reads that.
+OUTPUT_COPY=
+[ ! -e "${0%/*}/plan.json" ] || { SUITE_WORDS=${RUN_AGAINST_BASE_WORDS:-0} OUTPUT_COPY=${RUN_AGAINST_BASE_OUTPUT:-}; }
+unset RUN_AGAINST_BASE_SELF RUN_AGAINST_BASE_MUTANT RUN_AGAINST_BASE_PYTHON RUN_AGAINST_BASE_WORDS RUN_AGAINST_BASE_OUTPUT
 # mutants <dir> <verb> [args...]: the batch's mutants.py on the plan in <dir> (its `main`).
 mutants() {
   local dir=$1 verb=$2
@@ -1518,12 +1521,12 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
   # A log is this function's own output, opened by the caller: a failure to open it in the background job
   # would be the status of a run that never started. A fifo is opened in that job: the open waits for
   # tee, which a signal to this group may have ended, and here it would hold the deferred signal too.
-  start_run() { # <k> <i> [<fifo>]: the run in the background, in inner_pids[i]; its caller defers signals
+  start_run() { # <k> <i> [<fifo>]: the run in the background, in inner_pids[i]; its caller defers signals, after head_of
     set -m
     {
       [ -z "${3:-}" ] || exec >"$3" || exit 125
       RUN_AGAINST_BASE_ENV+=("RUN_AGAINST_BASE_SELF=$SELF" "RUN_AGAINST_BASE_MUTANT=${BM_SPEC:+$1}" "RUN_AGAINST_BASE_PYTHON=$MUTANTS_PY" \
-        "RUN_AGAINST_BASE_WORDS=$BM_WORDS")
+        "RUN_AGAINST_BASE_WORDS=$BM_WORDS" "RUN_AGAINST_BASE_OUTPUT=${BUILD_FAILED:+$log.command}")
       as_caller "$BASH" "$SCRATCH/helper" "${run[@]}" 2>&1
     } </dev/null &
     inner_pids[$2]=$!
@@ -2027,10 +2030,8 @@ else
   wait "$teepid" 2>/dev/null
 fi
 teepid=
-# The suite's last line may have no end. This helper's next line would then continue it, and a batch, which
-# knows this helper's lines by how they start, would read the two as one line of the suite's (#2411).
-[ ! -s "$LOG" ] || [ "$(tail -c 1 "$LOG" | wc -l)" -eq 1 ] || echo
 [ "$tee_rc" = 0 ] || die "capturing the suite's output failed (tee: $tee_rc); its exit $rc is not a result"
+[ -z "$OUTPUT_COPY" ] || cp "$LOG" "$OUTPUT_COPY" || die "cannot keep the suite's output for the batch's report"
 
 # For a `lib/` unittest suite, Python 3.12+ exits 5 (`NO TESTS RAN`) when 0 tests ran (e.g. a
 # pytest-style `-k "a or b"` or unmatched `-k` filter). Refuse with 125 and the corrected command

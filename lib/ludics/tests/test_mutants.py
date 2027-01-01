@@ -366,6 +366,7 @@ class Report(Case):
         mutants.write_plan(plan, self.dir)
         for k, log in enumerate([unmutated, *(log for _, log in runs)]):
             (self.dir / f"mutant.{k}").write_text(log)
+            (self.dir / f"mutant.{k}.command").write_text(log)
         return mutants.report(self.dir, RED, {123, 124}, "At X", [status for status, _ in runs], build=build)
 
     def test_a_kill_names_its_test(self) -> None:
