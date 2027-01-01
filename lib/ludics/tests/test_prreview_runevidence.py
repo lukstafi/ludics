@@ -342,6 +342,7 @@ class SlotBatch(treestate.Fixture):
             self.assertTrue(line.startswith(f"`sh {path}`{self.named(path, text)}, of which the run directory keeps no copy;"
                                             f" a slot batch inside this run, {n} of the 2 "), line)
         self.assertTrue(got[1], got[0])
+        self.assertNotIn("SECRET", got[0] + Path(self.run_dir, "inner").read_text())
         # The slot is the run's own command here, but nothing shows that it was the whole run, so it is told as an inner batch.
         for command in (["env", *self.slot("sh", long)], ["bash", "-c", 'exec "$@"', "bash", *self.slot("sh", long)]):
             with self.subTest(command=command[0]):
