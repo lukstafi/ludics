@@ -106,8 +106,8 @@ script; they are what the coordinator tells its workers.
 
 - **The plan**: `~/self-improve/plans/<core>.md`, one per project group, named after the
   group's core project (`ocannl`, `ludics`, `invargent`, `deep-schema`, `lukstafi.github.io`,
-  `ppx_minidebug`; the `issue-planning` skill lists the repositories in each and updates the plan
-  when a session runs it, so an old date does not say that nothing moved). A wave is bound to one
+  `ppx_minidebug`, `navi-parens`; the `issue-planning` skill lists the repositories in each and
+  updates the plan when a session runs it, so an old date does not say that nothing moved). A wave is bound to one
   repository by its `wave.json`, so read the plan of the group holding that repository live at every
   invocation, never from a remembered copy. Asked for a wave with no project named, read them all
   to choose the repository, then scope from that one. It supplies difficulty classes (D1/D2/D3), a dependency graph,
