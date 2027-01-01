@@ -54,6 +54,8 @@ if TYPE_CHECKING:
 
 PROG = "pr-review.sh"
 
+COMPARE_CAP = 300  # GitHub's compare stops its file list here: a list this long may be cut
+
 # The forwarding shell's own bash, handed over by pr-review.sh under Git Bash only (py_forward).
 CALLER_SHELL = "LUDICS_CALLER_SHELL"
 

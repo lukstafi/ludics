@@ -355,10 +355,25 @@ class DryRun(Repo):
         git(self.work, "mv", "api.sh", "lib.sh")
         git(self.work, "commit", "-q", "-m", "rename")
         renamed = git(self.work, "rev-parse", "HEAD")
-        sides = mergedry_sides(self.work, git(self.work, "rev-parse", "HEAD~1"), renamed)
+        sides = mergebuild.local_sides(self.work, git(self.work, "rev-parse", "HEAD~1"), renamed)
         assert sides is not None
         self.assertEqual(sides[0], ["api.sh", "lib.sh"])
         self.assertEqual(sides[1], {"lib.sh": ["api.sh"], "api.sh": ["lib.sh"]})
+
+    def test_a_graft_in_the_clone_moves_neither_the_revisions_nor_their_merge_base(self) -> None:
+        head, tip = self.sides("keep", "seam() { :; }")
+        self.fetched()
+        fork = git(self.clone, "merge-base", tip, head)
+        cfg = self.config("command true\ninput *.sh\n")
+        topic = git(self.clone, "commit-tree", f"{head}^{{tree}}", "-p", head, "-m", "topic")
+        for grafted, named in ((head, head), (topic, f"{topic}~1")):
+            with self.subTest(named=named):
+                git(self.clone, "replace", "--graft", grafted, tip)
+                done = self.dry("--base", tip, "--head", named, "--config", cfg)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn(f"head {named} = {head}, merge base {fork[:8]}; the head changed 1 path(s), the base 1, both 1", done.stdout)
+                self.assertIn("PASSED", done.stdout)
+                git(self.clone, "replace", "-d", grafted)
 
     def test_refusals_before_anything_is_built(self) -> None:
         head, tip = self.sides("hook", "seam() { :; }")
@@ -622,9 +637,9 @@ exec {shlex.quote(real)} "$@"
         for pattern, asked in (
             ('rev-parse*" --is-shallow-repository"', "say whether the clone is shallow"),
             ('config*partialclone*', "say whether the clone is partial"),
-            (f'rev-parse*" {tip}^{{commit}}"', f"resolve --base {tip}"),
-            (f'rev-parse*" {head}^{{commit}}"', f"resolve --head {head}"),
-            ("merge-base*", f"find the merge base of {tip[:8]} and {head[:8]}"),
+            (f'--no-replace-objects" rev-parse "*" {tip}^{{commit}}"', f"resolve --base {tip}"),
+            (f'--no-replace-objects" rev-parse "*" {head}^{{commit}}"', f"resolve --head {head}"),
+            (f'--no-replace-objects" merge-base {tip} {head}"', f"find the merge base of {tip[:8]} and {head[:8]}"),
         ):
             for status in (124, 128):
                 with self.subTest(asked=asked, status=status):
@@ -753,10 +768,3 @@ exec {shlex.quote(real)} "$@"
         done = self.dry(*plan, base, repo="owner/repo")
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("unadmitted main)", done.stderr)
-
-
-
-def mergedry_sides(root: str, base: str, side: str) -> tuple[list[str], dict[str, list[str]]] | None:
-    from ludics.prreview import mergedry
-
-    return mergedry.local_sides(root, base, side)

@@ -36,8 +36,10 @@ import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, grammar, proc
 from ludics.prreview import budget, buildhistory, drift, fleetpath, mergebuild, mergeref, scratchspace
 from ludics.prreview.clock import FuncClock
-from ludics.prreview.core import GhSession, Json, load_config
+from ludics.prreview.core import COMPARE_CAP, GhSession, Json, load_config
 from ludics.fleetworker.config import SHORT_BOUND
+from ludics.prreview.gate import load_gate_config
+from ludics.prreview.merge import Merge, Options
 from ludics.prreview.mergebuild import AboveGrammar, BuildConfig, build_inputs, build_reason, parse_config
 from ludics.tests.mergebuild_harness import API, REMOTE_URLS, Repo, git
 from ludics.tests.fake import FakeTool, failing_git
@@ -718,6 +720,188 @@ class Log(unittest.TestCase):
         self.assertEqual(lines[-1], "end")
         self.assertTrue(all(len(line) < mergebuild.LINE_CHARS + 40 for line in lines))
         self.assertIn("its middle is left out", "\n".join(lines))
+
+
+class PastTheCap(Repo):
+    """drift.py's PAST GITHUB'S CAP (#2414), from ``Merge.drift`` on: a compare cut at 300 files is read
+    again in the merge's clone, and no failure of that read is an answer."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        Path(self.work, "zz-old.txt").write_text("".join(f"line {n}\n" for n in range(40)))
+        Path(self.work, "zz-doc.md").write_text("doc\n")
+        self.fork = self.commit("fork", "refs/heads/main")
+        for n in range(COMPARE_CAP):
+            Path(self.work, f"run-{n:03}").write_text(f"{n}\n")
+        self.write([*API, "keep"])
+        git(self.work, "mv", "zz-old.txt", "zz-new.txt")
+        Path(self.work, "zz-doc.md").write_text("the PR's\n")
+        with Path(self.work, "zz-new.txt").open("a") as f:
+            f.write("the PR's\n")
+        self.head = self.commit("pr", "refs/pull/7/head")
+        git(self.work, "checkout", "-q", "--detach", self.fork)
+        self.write(["seam() { :; }", *API[1:]])
+        with Path(self.work, "zz-old.txt").open("a") as f:
+            f.write("the base's\n")
+        self.tip = self.commit("base", "refs/heads/main")
+        self.failing = ""  # the compare that does not answer
+
+    def commit(self, message: str, ref: str) -> str:
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-q", "-m", message)
+        git(self.work, "push", "-q", self.remote, f"HEAD:{ref}")
+        return git(self.work, "rev-parse", "HEAD")
+
+    def compare(self, base: str, head: str) -> str:
+        """GitHub's compare: the first 300 files by name, no rename paired. api.sh alone has a patch, the
+        one whose hunks the cases judge."""
+        names = git(self.work, "diff", "--name-only", "--no-renames", self.fork, head).split("\n")[:COMPARE_CAP]
+        files: list[dict[str, object]] = []
+        for name in names:
+            entry: dict[str, object] = {"filename": name}
+            if name == "api.sh":
+                patch = git(self.work, "diff", self.fork, head, "--", name)
+                patch = patch[patch.index("@@"):]
+                signs = Counter(line[:1] for line in patch.split("\n"))
+                entry |= {"patch": patch, "additions": signs["+"], "deletions": signs["-"]}
+            files.append(entry)
+        return json.dumps({"behind_by": 1, "ahead_by": 1, "merge_base_commit": {"sha": self.fork}, "files": files})
+
+    def answer(self, _name: str, args: Sequence[str]) -> proc.Completed:
+        path = args[1]
+        if "/pulls/7" in path:
+            return proc.Completed(0, f"main\t{self.head}\tclean\n", "")
+        if "/commits/main" in path:
+            return proc.Completed(0, f"{self.tip}\n", "")
+        base, _, head = path.partition("/compare/")[2].partition("?")[0].partition("...")
+        if self.failing == head:
+            return proc.Completed(1, "", "gh: Bad Gateway (HTTP 502)\n")
+        return proc.Completed(0, self.compare(base, head), "")
+
+    def read(self, checkout: str | None = None, cwd: str = "") -> tuple[drift.Drift, str]:
+        """``Merge.drift`` and what it said, the clone's refs and work tree as they were."""
+        session = GhSession(load_config({"SHIP_PR_API_ATTEMPTS": "1"}), run=self.answer, sleep=lambda _: None)
+        merge = Merge(session, "owner/repo", "7", load_gate_config({}), FuncClock(), Options("7", checkout=checkout))
+        refs = self.refs()
+        os.chdir(cwd or self.dir)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            found = merge.drift()
+        self.assert_untouched(refs)
+        return found, out.getvalue()
+
+    def test_the_clone_names_the_overlap_past_the_cap(self) -> None:
+        absent = subprocess.run(["git", "-C", self.clone, "cat-file", "-e", self.head], capture_output=True, check=False)
+        self.assertNotEqual(absent.returncode, 0, "the fixture's clone lacks the head: the merge fetches it")
+        for checkout, cwd in ((self.clone, ""), (None, self.clone)):
+            with self.subTest(checkout=checkout):
+                found, out = self.read(checkout, cwd)
+                self.assertEqual(found.overlap, ["api.sh", "zz-old.txt"], out)
+                assert found.pr_paths is not None
+                self.assertEqual((len(found.pr_paths), found.base_paths), (304, ["api.sh", "zz-old.txt"]))
+                self.assertEqual(found.renamed, {"zz-old.txt": ["zz-new.txt"], "zz-new.txt": ["zz-old.txt"]})
+                self.assertEqual(found.rc, 1)
+                self.assertNotIn("UNKNOWN", out)
+                self.assertIn("base-drift file lists owner/repo#7: 304 path(s) changed by the PR and 2 by main, read with git", out)
+                self.assertIn("(hunks unread for 1 of them", out)
+                self.assertIn('counted as meeting: ["zz-old.txt"])', out, "GitHub's cut list has no hunks of it")
+                self.assertIn('1 more path(s) in disjoint hunks only: ["api.sh"]', out)
+
+    def test_an_unlisted_path_is_seen_by_the_build_trigger(self) -> None:
+        config = BuildConfig("make", ("zz-new.*",))
+        self.assertIn("1 build input(s) changed on both sides: zz-old.txt", build_reason(self.read(self.clone)[0], config)[0] or "")
+        self.assertIsNone(build_reason(self.read(self.clone)[0], BuildConfig("make", ("zz-doc.md",)))[0],
+                          "only the PR changed it: before, any PR this long was UNKNOWN and built")
+
+    def test_a_base_past_the_cap_is_read_too(self) -> None:
+        self.head, self.tip = self.tip, self.head
+        git(self.work, "push", "-q", "-f", self.remote, f"{self.head}:refs/pull/7/head", f"{self.tip}:refs/heads/main")
+        found, out = self.read(self.clone)
+        self.assertEqual(found.overlap, ["api.sh", "zz-old.txt"], out)
+
+    def test_the_clones_replacements_and_rename_limit_are_not_read(self) -> None:
+        git(self.clone, "fetch", "-q", "origin", "refs/pull/7/head")
+        git(self.clone, "replace", self.head, self.fork)
+        git(self.clone, "config", "diff.renameLimit", "1")
+        found, out = self.read(self.clone)
+        self.assertEqual(found.overlap, ["api.sh", "zz-old.txt"], out)
+        self.assertEqual(found.renamed, {"zz-old.txt": ["zz-new.txt"], "zz-new.txt": ["zz-old.txt"]})
+
+    def test_a_submodule_the_checkout_ignores_still_counts(self) -> None:
+        git(self.clone, "config", "diff.ignoreSubmodules", "all")
+        self.fork = self.tip
+        shas: list[str] = []
+        for pinned, ref in ((self.head, "refs/pull/7/head"), (self.tip, "refs/heads/main")):
+            git(self.work, "checkout", "-q", "--detach", self.fork)
+            if not shas:
+                for n in range(COMPARE_CAP):
+                    Path(self.work, f"run-{n:03}").write_text(f"{n}\n")
+                git(self.work, "add", "-A")
+            git(self.work, "update-index", "--add", "--cacheinfo", f"160000,{pinned},vendor")
+            git(self.work, "commit", "-q", "-m", ref)
+            git(self.work, "push", "-q", "-f", self.remote, f"HEAD:{ref}")
+            shas.append(git(self.work, "rev-parse", "HEAD"))
+        self.head, self.tip = shas
+        found, out = self.read(self.clone)
+        self.assertEqual(found.overlap, ["vendor"], out)
+
+    def test_no_answer_from_the_clone_stays_unknown(self) -> None:
+        shallow = os.path.join(self.dir, "shallow")
+        git(self.dir, "clone", "-q", "--depth", "1", f"file://{self.remote}", shallow)
+        no_diff = mock.patch.object(mergebuild, "read_local_drift", return_value=None)
+        no_git = mock.patch.object(mergebuild, "_history_gap", side_effect=OSError("no processes left"))
+        cut = f"UNKNOWN — a compare file list reached GitHub's {COMPARE_CAP}-file cap and may be truncated; "
+        for checkout, broken, why in (
+            (None, None, f"{self.dir} is in no clone of owner/repo to read them from (name one with -C <clone>)"),
+            (shallow, None, f" is not read in {shallow} ("),
+            (shallow, None, "), and nothing is fetched into a shallow clone"),
+            (self.clone, no_diff, f"git could not diff them in {self.clone}"),
+            (self.clone, no_git, f"git could not be run in {self.clone} (no processes left)"),
+        ):
+            with self.subTest(why=why), broken or contextlib.nullcontext():
+                found, out = self.read(checkout)
+                self.assert_unknown(found, out, why)
+                self.assertIn(cut, out)
+        self.failing = self.tip
+        self.assert_unknown(*self.read(self.clone), "UNKNOWN — the reverse compare call did not answer")
+        self.failing = ""
+        git(self.work, "push", "-q", self.remote, ":refs/pull/7/head")
+        fresh = os.path.join(self.dir, "fresh")
+        git(self.dir, "clone", "-q", f"file://{self.remote}", fresh)  # a path would bring every object along
+        self.assert_unknown(*self.read(fresh), f"{cut}fetching the PR's head and main from origin in {fresh} failed (")
+        git(self.work, "push", "-q", self.remote, f"{self.fork}:refs/pull/7/head")
+        self.assert_unknown(*self.read(fresh), f"{cut}{self.head[:8]} is not read in {fresh} (")
+
+    @unittest.skipIf(subprocess.run(["git", "--no-lazy-fetch", "version"], capture_output=True, check=False).returncode,
+                     "git before 2.45 has no --no-lazy-fetch: such a clone is UNKNOWN there")
+    def test_a_restricted_clone_answers_from_what_it_holds(self) -> None:
+        git(self.remote, "config", "uploadpack.allowFilter", "true")
+        git(self.work, "push", "-q", self.remote, f"{self.head}:refs/heads/topic")
+        shallow, partial = os.path.join(self.dir, "shallow"), os.path.join(self.dir, "partial")
+        url = f"file://{self.remote}"
+        git(self.dir, "clone", "-q", "--depth=2", "--no-single-branch", url, shallow)
+        self.assertEqual(git(shallow, "rev-parse", "--is-shallow-repository"), "true")
+        found, out = self.read(shallow)
+        self.assertEqual(found.overlap, ["api.sh", "zz-old.txt"], out)
+        git(self.dir, "clone", "-q", "--no-checkout", "--filter=blob:none", url, partial)
+
+        def lacking() -> int:
+            return git(partial, "rev-list", "--objects", "--missing=print", "--all").count("?")
+
+        before = lacking()
+        self.assertGreater(before, 0, "the clone lacks blobs that pairing the PR's rename reads")
+        self.assert_unknown(*self.read(partial), f"git could not diff them in {partial}")
+        self.assertEqual(lacking(), before, "nothing was fetched into it")
+        for side in (self.head, self.tip):
+            git(partial, "diff", "--name-status", "-M", "-l0", self.fork, side)
+        found, out = self.read(partial)
+        self.assertEqual(found.overlap, ["api.sh", "zz-old.txt"], out)
+
+    def assert_unknown(self, found: drift.Drift, out: str, why: str) -> None:
+        self.assertIn(why, out)
+        self.assertIn("BASE-DRIFT FILE OVERLAP UNKNOWN", out)
+        self.assertEqual((found.rc, found.overlap, found.pr_paths, found.base_paths, found.renamed), (3, None, None, None, {}))
+        self.assertIsNotNone(build_reason(found, BuildConfig("make", ("*.ml",)))[0], "an UNKNOWN side builds")
 
 
 class Build(Repo):

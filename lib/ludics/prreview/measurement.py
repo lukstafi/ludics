@@ -90,13 +90,13 @@ from ludics.fleetworker.config import (DEFAULT_BOXES, DEFAULT_HOSTNAME_MAP, Conf
                                        pin_refusal, short_hostname)
 from ludics.fleetworker.transport import PAYLOAD_ON_FD, REGISTRY_PY, far_argv, prelude, registry_command
 from ludics.prreview.branchtip import FULL_SHA, REF_JQ
-from ludics.prreview.core import GhFailed, GhOk, GhSession, GhUnanswered, ListOk, ListUnparsed, api_list, json_stream
+from ludics.prreview.core import (COMPARE_CAP, GhFailed, GhOk, GhSession, GhUnanswered, ListOk, ListUnparsed, api_list,
+                                  json_stream)
 from ludics.prreview.fleetpath import fleet_worker_path
 from ludics.prreview.shtext import encode_ref
 
 TIMEOUT = 20
 FILES_CAP = 3000  # GitHub lists at most this many of a PR's files
-COMPARE_CAP = 300  # a compare's file list stops here: a list this long may be cut
 _SHOWN = 5
 
 

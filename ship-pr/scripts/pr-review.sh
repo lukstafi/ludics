@@ -140,7 +140,8 @@
 # drift after the fact is the wave coordinator's integration loop (issue-wave skill), which runs
 # the full suites on merged master and stops the world on a regression. The overlap is exact or
 # UNKNOWN: compare responses cap their file list at 300, so a capped list is never reported as
-# "none". Both compare directions use the head SHA from one PR read and the base branch's tip
+# "none": merge reads the files with git in its clone instead (-C's, or the working directory's),
+# and says UNKNOWN where that has no answer. Both compare directions use the head SHA from one PR read and the base branch's tip
 # from one read of the branch — NOT the PR's `.base.sha`, which is the base as of the last time
 # GitHub could build the merge commit and so stands still on exactly the conflicted PR that is
 # furthest behind (#39 read "0 behind" off it, 7 commits and 4 overlapping files behind) — and

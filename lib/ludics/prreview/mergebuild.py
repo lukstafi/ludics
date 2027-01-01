@@ -140,7 +140,8 @@ empty, no build is possible under these two triggers. Otherwise the trigger deci
 catches a clash across paths only one side changed (the PR calls, in ``b.ml``, a name the base
 renamed in ``a.ml``). ``any-input`` builds more often -- replaying a month of OCANNL's merges, 17
 builds against 5 (ludics-lite#635) -- so it suits a cheap command. Sides that are UNKNOWN (a compare
-call that did not answer, GitHub's 300-file cap) are never "none" and build under either trigger.
+call that did not answer, or was cut at GitHub's 300 files with no clone to read them from) are never
+"none" and build under either trigger.
 "The base moved since the head's CI run" is read as "the base's tip is not in the head's history",
 the drift read's own anchor: a ``pull_request`` run that already built the merge with this very tip
 makes the build redundant, never wrong. Under ``same-input``, a semantic conflict across paths only
@@ -656,6 +657,9 @@ SLOT_WAIT = 1800
 SLOT_WAIT_FLAG = "--slot-wait"  # THE SLOT WAIT's override, merge's and merge-build's
 SLOT_WAIT_VAR = "SHIP_PR_MERGE_SLOT_WAIT"  # and its variable, which the flag wins over
 FETCH_TIMEOUT = 600
+# git's option for a read of the commits GitHub names: a clone's own ``refs/replace/*`` would answer for
+# them, and the build's repository, which borrows objects and no refs, does not see it.
+AS_WRITTEN = ["--no-replace-objects"]
 GIT_TIMEOUT = 300
 PROBE_TIMEOUT = 60
 OWN_STATUS = 5  # `execution slot --own-checkout`'s refusal, the command never run (fleetworker/slot.py)
@@ -1870,8 +1874,6 @@ def _build_in_scratch(
         previously_built = steps.command
         if refresh and config.guard is not None and not (steps.command and steps.guard):
             # A base advance can introduce a guard clash during a build or vice versa.
-            from ludics.prreview.mergedry import local_drift
-
             fork = _git([*quiet, "merge-base", "--all", tip, gated], tree)
             if fork.rc == 0 and _SHA.fullmatch(fork.stdout.strip()):
                 drift = local_drift(tree, tip, gated, fork.stdout.strip(), base_ref)
@@ -3182,6 +3184,119 @@ def fetch_objects(quiet: list[str], root: str, remote: str, *wanted: str) -> pro
         root,
         timeout=FETCH_TIMEOUT,
     )
+
+
+def local_sides(
+    root: str, merge_base: str, side: str, options: Sequence[str] = (),
+) -> tuple[list[str], dict[str, list[str]]] | None:
+    """The paths ``side`` changed since ``merge_base`` (old names of renames included) and its
+    renames, each name mapped to the other; None when git could not say. ``options`` go before git's verb."""
+    # Nothing of the checkout's own may change the answer: a replacement ref, which the build's repository
+    # does not see, a setting that hides a moved submodule, or a rename limit (-l0: none), past which git
+    # leaves pairs out and still succeeds.
+    done = run_git([*AS_WRITTEN, *options, "diff", "-z", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+                    "--name-status", "-M", "-l0", merge_base, side, "--"], root)
+    if done.rc != 0:
+        return None
+    fields = done.stdout.split("\0")
+    if fields and fields[-1] == "":
+        fields.pop()
+    paths: set[str] = set()
+    renamed: dict[str, list[str]] = {}
+    i = 0
+    while i < len(fields):
+        status = fields[i]
+        if status[:1] in ("R", "C"):
+            if i + 2 >= len(fields):
+                return None
+            old, new = fields[i + 1], fields[i + 2]
+            paths.update((old, new))
+            if status[:1] == "R":
+                renamed.setdefault(new, []).append(old)
+                renamed.setdefault(old, []).append(new)
+            i += 3
+        elif status and i + 1 < len(fields):
+            paths.add(fields[i + 1])
+            i += 2
+        else:
+            return None
+    return sorted(paths), renamed
+
+
+def local_drift(root: str, base: str, head: str, merge_base: str, base_ref: str) -> Drift:
+    """``read_local_drift``, or exit 3."""
+    drift = read_local_drift(root, base, head, merge_base, base_ref)
+    if drift is None:
+        fail(3, f"merge-build: git could not list the paths each side changed since {merge_base[:8]} in {root}.")
+    return drift
+
+
+def read_local_drift(
+    root: str, base: str, head: str, merge_base: str, base_ref: str, options: Sequence[str] = (),
+) -> Drift | None:
+    """The drift read's ``Drift`` for ``base`` and ``head`` from git alone (mergedry.py's THE TWO SIDES); None when git
+    could not say."""
+    mine = local_sides(root, merge_base, head, options)
+    theirs = local_sides(root, merge_base, base, options)
+    if mine is None or theirs is None:
+        return None
+    renamed: dict[str, list[str]] = {}
+    for side in (mine[1], theirs[1]):
+        for name, others in side.items():
+            renamed.setdefault(name, []).extend(others)
+    overlap = sorted(set(mine[0]) & set(theirs[0]))
+    return Drift(0, base_ref, head, base, overlap, renamed, mine[0], theirs[0])
+
+
+def read_local_sides(
+    repo: str, pr: str, where: str, base_ref: str, base_sha: str, head_sha: str, merge_base: str,
+) -> Drift | str:
+    """drift.py's PAST GITHUB'S CAP in the clone ``where`` is in: git's diffs from GitHub's own merge base
+    to the two commits, or why they were not read. Never a refusal: the caller's overlap is then UNKNOWN.
+
+    Both commits must be there. Where one is not, ``merge`` fetches the PR's head and the base branch from
+    the remote naming ``repo``, as objects only (``fetch_objects``: no ref of the clone moves). A shallow
+    or partial clone is read as it is, though the build refuses it: nothing is fetched into it, and
+    ``--no-lazy-fetch`` (git >= 2.45) makes an object it lacks a failed read."""
+    if os.name == "nt":  # as the build: INTERRUPTS needs SIGHUP
+        return "a checkout is read on POSIX hosts only"
+    quiet = [*AS_WRITTEN, "-c", f"core.hooksPath={os.devnull}"]
+    with _INTERRUPTS.installed("the read of both sides' files"):
+        try:
+            root, remote = clone_of(repo, where, os.devnull)
+            if root is None or remote is None:
+                return f"{shlex.quote(where)} is in no clone of {repo} to read them from (name one with -C <clone>)"
+            at = shlex.quote(root)
+            gap = _history_gap(quiet, root)
+            if gap is not None and gap.kind == "unread":
+                return f"git could not say whether the clone {at} is {gap.answer}"
+            options = [] if gap is None else ["--no-lazy-fetch"]
+            shas = (base_sha, head_sha, merge_base)
+            if odd := [sha for sha in shas if not FULL_SHA.fullmatch(sha)]:
+                return f"GitHub named {shlex.quote(odd[0])}, which is no full commit SHA"
+
+            def absent() -> str:
+                for sha in shas:
+                    found = _git([*quiet, *options, "cat-file", "-e", f"{sha}^{{commit}}"], root)
+                    if found.rc != 0:
+                        return f"{sha[:8]} is not read in {at} ({_first_line(found)})"
+                return ""
+
+            missing = absent()
+            if missing and gap is not None:
+                return f"{missing}, and nothing is fetched into a {gap.kind} clone"
+            if missing:
+                fetched = fetch_objects(quiet, root, remote, f"refs/pull/{pr}/head", f"refs/heads/{base_ref}")
+                if fetched.rc != 0:
+                    return f"fetching the PR's head and {base_ref} from {remote} in {at} failed ({_first_line(fetched)})"
+                if missing := absent():
+                    return f"{missing} after fetching the PR's head and {base_ref} from {remote}"
+            drift = read_local_drift(root, base_sha, head_sha, merge_base, base_ref, options)
+            return drift or f"git could not diff them in {at}"
+        except CloneUnread as unread:
+            return unread.message
+        except (OSError, ValueError) as exc:
+            return f"git could not be run in {shlex.quote(where)} ({exc})"
 
 
 def _fetch_gated(subject: _Subject, root: str, remote: str, quiet: list[str], gated: str, base_ref: str, why: str) -> None:

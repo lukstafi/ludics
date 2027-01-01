@@ -121,11 +121,11 @@ from typing import NoReturn
 
 from ludics import cli, proc
 from ludics.prreview.core import PROG, GhSession, die, fail, shell_quote
-from ludics.prreview.drift import Drift
 from ludics.prreview.evidence import result_line
 from ludics.prreview.gate import load_gate_config
 from ludics.prreview.knobs import SLOT_WAIT_MAX, merge_slot_wait, positive_seconds
 from ludics.prreview.mergebuild import (
+    AS_WRITTEN,
     CONFIG_FILE,
     AboveGrammar,
     BuildConfig,
@@ -135,6 +135,7 @@ from ludics.prreview.mergebuild import (
     dry_build,
     first_line,
     floor_refusal,
+    local_drift,
     owed_evidence,
     parse_config,
     read_config,
@@ -151,51 +152,6 @@ USAGE = "usage: merge-build [--plan-only | --recheck-only] --base <rev> --head <
 def unanswered(asked: str, root: str, done: proc.Completed) -> NoReturn:
     """Exit 3: ``done`` is no answer to what git was ``asked`` (AN UNANSWERED READ)."""
     fail(3, f"merge-build: git could not {asked} in {shlex.quote(root)} ({first_line(done)}).")
-
-
-def local_sides(root: str, merge_base: str, side: str) -> tuple[list[str], dict[str, list[str]]] | None:
-    """The paths ``side`` changed since ``merge_base`` (old names of renames included) and its
-    renames, each name mapped to the other; None when git could not say."""
-    done = run_git(["diff", "-z", "--no-ext-diff", "--no-textconv", "--name-status", "-M", merge_base, side, "--"], root)
-    if done.rc != 0:
-        return None
-    fields = done.stdout.split("\0")
-    if fields and fields[-1] == "":
-        fields.pop()
-    paths: set[str] = set()
-    renamed: dict[str, list[str]] = {}
-    i = 0
-    while i < len(fields):
-        status = fields[i]
-        if status[:1] in ("R", "C"):
-            if i + 2 >= len(fields):
-                return None
-            old, new = fields[i + 1], fields[i + 2]
-            paths.update((old, new))
-            if status[:1] == "R":
-                renamed.setdefault(new, []).append(old)
-                renamed.setdefault(old, []).append(new)
-            i += 3
-        elif status and i + 1 < len(fields):
-            paths.add(fields[i + 1])
-            i += 2
-        else:
-            return None
-    return sorted(paths), renamed
-
-
-def local_drift(root: str, base: str, head: str, merge_base: str, base_ref: str) -> Drift:
-    """The drift read's ``Drift`` for ``base`` and ``head`` from git alone (THE TWO SIDES)."""
-    mine = local_sides(root, merge_base, head)
-    theirs = local_sides(root, merge_base, base)
-    if mine is None or theirs is None:
-        fail(3, f"merge-build: git could not list the paths each side changed since {merge_base[:8]} in {root}.")
-    renamed: dict[str, list[str]] = {}
-    for side in (mine[1], theirs[1]):
-        for name, others in side.items():
-            renamed.setdefault(name, []).extend(others)
-    overlap = sorted(set(mine[0]) & set(theirs[0]))
-    return Drift(0, base_ref, head, base, overlap, renamed, mine[0], theirs[0])
 
 
 def target_name(root: str, repo: str, base_arg: str) -> tuple[str, bool]:
@@ -368,7 +324,7 @@ def _run(session: GhSession, args: list[str], checked: list[tuple[str, str, str,
                 f"merge-build: {flag} {shlex.quote(rev)} is ambiguous in {shlex.quote(root)}: {shlex.quote(name)} matches",
                 f"{' and '.join(map(shlex.quote, refs))}. Spell the one you mean whole.",
             )
-        done = run_git(["rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}"], root)
+        done = run_git([*AS_WRITTEN, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}"], root)
         if done.rc == 1:
             die(f"merge-build: {flag} {rev} is not a commit in {root}; fetch it first.")
         sha = done.stdout.strip()
@@ -378,7 +334,7 @@ def _run(session: GhSession, args: list[str], checked: list[tuple[str, str, str,
     base, head = shas
     if recheck_only or plan_only:
         checked.append(("--recheck-only" if recheck_only else "--plan-only", head, base, base_arg))
-    found = run_git(["merge-base", base, head], root)
+    found = run_git([*AS_WRITTEN, "merge-base", base, head], root)
     if found.rc == 1:
         die(f"merge-build: {base[:8]} and {head[:8]} have no merge base in {root}.")
     merge_base = found.stdout.strip()
