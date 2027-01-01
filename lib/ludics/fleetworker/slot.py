@@ -1456,10 +1456,14 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
             tree = treestate.TreeLines(f"{SLOT_PREFIX} {box}", own_checkout) if own_checkout else (
                 treestate.UnloggedTree() if around is not None else None)
             name = secrets.token_hex(8)
+            script: dict[str, object] = {}
+            if (around is not None or runfacts.own_run_dir(os.environ)) and (
+                    named := runfacts.named_script(command, treestate.tracked)) is not None:
+                script = {"file": named[0], **runfacts.script_named(os.environ if around is None else {}, named[1])}
 
             def inner(**end: int) -> None:
                 if around is not None and tree is not None:
-                    line = {"batch": name, "command": list(command), "box": box, **tree.facts, **end}
+                    line = {"batch": name, "command": list(command), "box": box, **script, **tree.facts, **end}
                     with contextlib.suppress(OSError):
                         batchlog.append(runfacts.INNER, line, around)
 
@@ -1469,7 +1473,7 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
 
             def facts(code: int) -> None:
                 read = tree.facts if tree is not None and own_checkout else {"untold": "the batch named no --own-checkout"}
-                runfacts.batch_ended(os.environ, words, "slot", {"command": list(command), "box": box, **read})
+                runfacts.batch_ended(os.environ, words, "slot", {"command": list(command), "box": box, **script, **read})
                 inner(exit=code)
 
             run_command(SLOT_PREFIX, box, command, inhibitor, f"{box} {held}: {' '.join(command)}", bound,

@@ -12,24 +12,34 @@ THE FILES of a run that is one slot or one leg, each complete before it is visib
 - ``batch`` (``BATCH``), by the slot or the leg that is the run's own command (``own_run_dir``), once what it ran
   has ended: a JSON object with ``words`` (the words it was called with), ``kind``, ``command`` and ``box``; of
   a slot ``commit`` and ``tree`` (``clean``, or ``not clean: ...``) as its command started, or ``untold``, why
-  not; of a leg, as its box reported them, ``exit`` (the runner's), ``commit`` and ``tree`` (``clean`` or
+  not, and A SLOT'S SCRIPT; of a leg, as its box reported them, ``exit`` (the runner's), ``commit`` and ``tree`` (``clean`` or
   ``UNREAD``), with ``control`` and ``file`` where it had them, and ``script``, the file's text up to
   ``SCRIPT_MAX`` bytes; of any other file ``file_bytes`` and ``file_sha256`` instead;
-- ``script`` (``SCRIPT``), by such a leg as it ships that other file: its bytes. ``kept_script`` takes it for the
-  file that ran by its SHA-256 alone.
+- ``script`` (``SCRIPT``), by such a leg as it ships that other file, or by such a slot before its command starts:
+  its bytes. ``kept_script`` takes it for the file that ran by its SHA-256 alone.
 
-WHY BOTH. ``batch`` alone does not show that it was the whole run: a shell may end by becoming its last command,
-which then has the pid ``cpid`` names, whatever the shell ran before. ``argv`` shows it: bg-run.sh execs those
-words, so where they are the slot's or the leg's, nothing ran before, and ``whole_run`` compares every one. Nothing
-else runs on that pid after either: a leg never becomes another command, and a slot does only inside an enclosing
-slot or hold, whose marker it then starts with. That is why ``argv`` leaves such a slot out: its command may do
-work and then become a slot of the same words. The launcher leaves it out, so this holds whatever the wrapper.
+A SLOT'S SCRIPT (ludics#2402). A command such as ``bash /scratch/batch.sh`` says nothing of what ran, so ``file`` is
+that word as given, with ``file_bytes`` and ``file_sha256`` read right before the command starts. Its text is never
+recorded, short or long: which file a command runs cannot be told for every interpreter and option, the evidence goes on
+a public PR, and a command may name a key or a configuration. So a wrong pick tells the size and the hash of a file that
+the command names anyway. After ``env``, ``NAME=value`` words and ``run-bash32.sh`` with its ``--``, the file is
+
+- the first word that is a file, of what follows a shell (``SHELLS``) or Python (``python``, ``python3``, ``python3.N``, ``scripts/py``);
+- or the program itself, spelled with a ``/``, when it begins with ``#!``.
+
+It is told when it has at most ``SCRIPT_READ`` bytes and git does not track it, in whichever checkout it lies: a tracked one
+is named by the commit, and an installed one by its own repository, whose commit is not told. Not told: a file of any
+other form of command, a second one, one that ``-c`` text or another script starts, and an edit made while it runs.
+
+``own_tree`` is true, of a slot's script and a leg's ``--file``, where its text names ``run-against-base.sh``, which runs a
+suite in a tree of its own (``OWN_TREE``; prreview/runevidence.py, ANOTHER TREE).
 
 AN INNER BATCH (ludics#2373): one of a run whose own command is neither, a script that takes a slot itself, say.
 Its slot appends to the run directory's ``inner`` (``INNER``) a line as its command starts and one once that has
 ended, each a JSON object: ``batch``, an id of its own; ``command``, ``box``, and ``commit`` and ``tree`` or
 ``untold`` as in ``batch``, the tree being the work tree the batch runs in where it named no ``--own-checkout``;
-and, on the second, ``exit``, its command's status. A line is only ever added, so no batch replaces another, and
+and A SLOT'S SCRIPT, of which no copy is kept, since several batches share the directory; and, on the second, ``exit``,
+its command's status. A line is only ever added, so no batch replaces another, and
 one with no second line has no known end. It is a file and a mark of its own, never ``batch``: nothing here says
 what else the run did, so ``inner_batches`` is never the whole run, also where a script ended by becoming that slot.
 
@@ -63,14 +73,20 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
 from ludics.fleetworker.cotenants import process_table
 
 ARGV, BATCH, INNER, SCRIPT = "argv", "batch", "inner", "script"
 SCRIPT_MAX = 4096
+SCRIPT_READ = 1 << 20  # bytes of a slot's script, which is read while the slot is held
+SHELLS = ("sh", "bash", "dash", "zsh", "ksh")
+_PYTHON = re.compile(r"python(?:3(?:\.[0-9]+)?)?|py")
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+OWN_TREE = re.compile(r"(?<![\w.-])run-against-base\.sh(?![\w.-])")
 ASK = 5  # seconds ps, and bg-run.sh, may take to say whether a slot is inside a live run
 _LIVE = 3  # `bg-run.sh wait`'s status for RUNNING
 
@@ -158,15 +174,44 @@ def batch_ended(env: Mapping[str, str], words: Sequence[str], kind: str, facts: 
             place_run_file(run_dir, BATCH, json.dumps({"words": list(words), "kind": kind, **facts}) + "\n")
 
 
+def named_script(command: Sequence[str], tracked: Callable[[str], bool]) -> tuple[str, bytes] | None:
+    """The file ``command`` names as its script, and its bytes (A SLOT'S SCRIPT)."""
+    words = list(command)
+    while words and (os.path.basename(words[0]) in ("env", "run-bash32.sh", "--") or _ASSIGNMENT.match(words[0])):
+        words.pop(0)
+    if not words:
+        return None
+    program = os.path.basename(words[0])
+    interpreted = program in SHELLS or _PYTHON.fullmatch(program) is not None
+    word = next(filter(os.path.isfile, words[1:]), "") if interpreted else words[0]
+    if "/" not in word and not interpreted or not os.path.isfile(word):
+        return None
+    try:
+        with open(word, "rb") as f:
+            data = f.read(SCRIPT_READ + 1)
+    except OSError:
+        return None
+    return None if len(data) > SCRIPT_READ or not (interpreted or data.startswith(b"#!")) or tracked(word) else (word, data)
+
+
 def script_shipped(env: Mapping[str, str], data: bytes) -> dict[str, object]:
-    """What ``batch`` says of a leg's ``--file``, a copy kept as ``SCRIPT`` where that is not its text."""
+    """What ``batch`` says of a leg's ``--file``: its text, or what ``script_named`` says."""
     if len(data) <= SCRIPT_MAX:
         with contextlib.suppress(ValueError):
-            return {"script": data.decode("utf-8")}
+            return {"script": data.decode("utf-8"), **own_tree(data)}
+    return script_named(env, data)
+
+
+def script_named(env: Mapping[str, str], data: bytes) -> dict[str, object]:
+    """The size and hash of a script, a copy kept as ``SCRIPT``."""
     if run_dir := own_run_dir(env):
         with contextlib.suppress(OSError):
             place_run_file(run_dir, SCRIPT, data)
-    return {"file_bytes": len(data), "file_sha256": hashlib.sha256(data).hexdigest()}
+    return {"file_bytes": len(data), "file_sha256": hashlib.sha256(data).hexdigest(), **own_tree(data)}
+
+
+def own_tree(data: bytes) -> dict[str, object]:
+    return {"own_tree": True} if OWN_TREE.search(data.decode("utf-8", "replace")) else {}
 
 
 def kept_script(directory: str, sha256: str) -> bool:

@@ -356,14 +356,16 @@
 #                                          # --recheck-only builds with the config's `recheck` command
 #                                          # before a long owed run (#1963) or a confirm, after its
 #                                          # `guard` where merge would run that (#2030): 0 also where
-#                                          # neither is there to run. Its last line states the check
-#                                          # for the PR (#2275).
+#                                          # neither is there to run. Its last line, as --plan-only's,
+#                                          # states the check for the PR (#2275, #2402).
 #   pr-review.sh run-evidence <run dir>...
 #                                          # the line a PR owes for each run: of an `execution slot`
 #                                          # batch or an `execution leg` under bg-run.sh, or an
 #                                          # `execution hold --record` directory, its command, exit,
-#                                          # commit, tree and box (#2291); of a merge-build
-#                                          # --recheck-only its own last line (#2275); of a `checks`
+#                                          # commit, tree and box (#2291), and of a script it names the
+#                                          # size and hash (#2402); of a merge-build --recheck-only
+#                                          # or --plan-only its own last line (#2275); of a test runner's
+#                                          # record the files cmd, head, dirty and exit (#2402); of a `checks`
 #                                          # the call, PR, head judged, verdict and box (#2365); of any other
 #                                          # bg-run.sh run the exit status. MISSING names what the
 #                                          # worker supplies (see prreview/runevidence.py).

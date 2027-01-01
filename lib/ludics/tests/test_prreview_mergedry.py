@@ -289,6 +289,16 @@ class DryRun(Repo):
                 Path(run, "rc").write_text(f"{rc}\n")
                 Path(run, "cpid").write_text("1\n")
                 self.assertEqual(runevidence.evidence(run), (f"{said[-1]}; {runevidence.ALONE}", True))
+        plan = f"merge-build --plan-only: head {head}, base {tip} (origin/main), exit "
+        for said, rc in (("admitted runtest", 0), ("unadmitted runtest", 1), ("unsupported", 3), ("", 0)):
+            with self.subTest(plan=said):
+                config = f"plan echo 'ship-pr-merge-plan: {said}'\n" if said else ""
+                args = ("--plan-only", *pair, "--config", self.config(f"command true\ninput *.sh\n{config}"))
+                with open(log, "w", encoding="utf-8") as out:
+                    done = self.dry(*args, extra_env={"BG_RUN_DIR": run}, out=out)
+                self.assertEqual(done.returncode, rc, self.read(log))
+                Path(run, "rc").write_text(f"{rc}\n")
+                self.assertEqual(runevidence.evidence(run), (f"{plan}{rc}, run directory {run}; {runevidence.ALONE}", True))
         # Two checks in one run, the first failed: the second's line is given as that check's alone. A batch after
         # them leaves nothing to give.
         with open(log, "w", encoding="utf-8") as out:
@@ -304,7 +314,7 @@ class DryRun(Repo):
         self.assertTrue(line.startswith("MISSING command, commit, tree at start and box: "), line)
         self.assertFalse(whole)
         done = self.dry(*pair, "--config", self.config("command true\ninput *.sh\n"))
-        self.assertNotIn("merge-build --recheck-only: head", done.stdout + done.stderr)
+        self.assertNotRegex(done.stdout + done.stderr, "(?m)^merge-build .*: head")
         done = self.dry("--recheck-only", "--base", "nosuch", "--head", head, "--config", self.config("command true\n"))
         self.assertEqual((done.returncode, done.stdout), (2, ""), "nothing was resolved, so nothing was checked")
 
@@ -638,7 +648,8 @@ exec {shlex.quote(real)} "$@"
                 with self.subTest(says=says, repo=repo, status=status):
                     self.unanswered(pattern, status)
                     done = self.dry("--plan-only", "--base", "origin/main", "--head", head, "--config", cfg, repo=repo)
-                    self.assertEqual((done.returncode, done.stdout), (3, ""), done.stderr)
+                    self.assertEqual(done.returncode, 3, done.stderr)
+                    self.assertRegex(done.stdout, rf"\A(?:merge-build --plan-only: head {head}, base [^\n]*, exit 3, [^\n]*\n)?\Z")
                     self.assertIn(says, done.stderr)
                     self.assertIn("(timed out)", done.stderr)
 
