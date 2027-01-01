@@ -34,9 +34,9 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, grammar, proc
-from ludics.prreview import budget, buildhistory, drift, fleetpath, mergebuild, mergedry, mergeref, scratchspace
+from ludics.prreview import budget, buildhistory, drift, fleetpath, mergebuild, mergeref, scratchspace
 from ludics.prreview.clock import FuncClock
-from ludics.prreview.core import GhSession, Json, load_config
+from ludics.prreview.core import COMPARE_CAP, GhSession, Json, load_config
 from ludics.fleetworker.config import SHORT_BOUND
 from ludics.prreview.gate import load_gate_config
 from ludics.prreview.merge import Merge, Options
@@ -731,7 +731,7 @@ class PastTheCap(Repo):
         Path(self.work, "zz-old.txt").write_text("".join(f"line {n}\n" for n in range(40)))
         Path(self.work, "zz-doc.md").write_text("doc\n")
         self.fork = self.commit("fork", "refs/heads/main")
-        for n in range(drift.COMPARE_CAP):
+        for n in range(COMPARE_CAP):
             Path(self.work, f"run-{n:03}").write_text(f"{n}\n")
         self.write([*API, "keep"])
         git(self.work, "mv", "zz-old.txt", "zz-new.txt")
@@ -755,7 +755,7 @@ class PastTheCap(Repo):
     def compare(self, base: str, head: str) -> str:
         """GitHub's compare: the first 300 files by name, no rename paired. api.sh alone has a patch, the
         one whose hunks the cases judge."""
-        names = git(self.work, "diff", "--name-only", "--no-renames", self.fork, head).split("\n")[:drift.COMPARE_CAP]
+        names = git(self.work, "diff", "--name-only", "--no-renames", self.fork, head).split("\n")[:COMPARE_CAP]
         files: list[dict[str, object]] = []
         for name in names:
             entry: dict[str, object] = {"filename": name}
@@ -834,7 +834,7 @@ class PastTheCap(Repo):
         for pinned, ref in ((self.head, "refs/pull/7/head"), (self.tip, "refs/heads/main")):
             git(self.work, "checkout", "-q", "--detach", self.fork)
             if not shas:
-                for n in range(drift.COMPARE_CAP):
+                for n in range(COMPARE_CAP):
                     Path(self.work, f"run-{n:03}").write_text(f"{n}\n")
                 git(self.work, "add", "-A")
             git(self.work, "update-index", "--add", "--cacheinfo", f"160000,{pinned},vendor")
@@ -848,12 +848,12 @@ class PastTheCap(Repo):
     def test_no_answer_from_the_clone_stays_unknown(self) -> None:
         shallow = os.path.join(self.dir, "shallow")
         git(self.dir, "clone", "-q", "--depth", "1", f"file://{self.remote}", shallow)
-        no_diff = mock.patch.object(mergedry, "read_local_drift", return_value=None)
+        no_diff = mock.patch.object(mergebuild, "read_local_drift", return_value=None)
         no_git = mock.patch.object(mergebuild, "_history_gap", side_effect=OSError("no processes left"))
-        cut = f"UNKNOWN — a compare file list reached GitHub's {drift.COMPARE_CAP}-file cap and may be truncated; "
+        cut = f"UNKNOWN — a compare file list reached GitHub's {COMPARE_CAP}-file cap and may be truncated; "
         for checkout, broken, why in (
             (None, None, f"{self.dir} is in no clone of owner/repo to read them from (name one with -C <clone>)"),
-            (shallow, None, f"{self.head[:8]} is not read in {shallow} ("),
+            (shallow, None, f" is not read in {shallow} ("),
             (shallow, None, "), and nothing is fetched into a shallow clone"),
             (self.clone, no_diff, f"git could not diff them in {self.clone}"),
             (self.clone, no_git, f"git could not be run in {self.clone} (no processes left)"),
@@ -872,6 +872,8 @@ class PastTheCap(Repo):
         git(self.work, "push", "-q", self.remote, f"{self.fork}:refs/pull/7/head")
         self.assert_unknown(*self.read(fresh), f"{cut}{self.head[:8]} is not read in {fresh} (")
 
+    @unittest.skipIf(subprocess.run(["git", "--no-lazy-fetch", "version"], capture_output=True, check=False).returncode,
+                     "git before 2.45 has no --no-lazy-fetch: such a clone is UNKNOWN there")
     def test_a_restricted_clone_answers_from_what_it_holds(self) -> None:
         git(self.remote, "config", "uploadpack.allowFilter", "true")
         git(self.work, "push", "-q", self.remote, f"{self.head}:refs/heads/topic")

@@ -355,7 +355,7 @@ class DryRun(Repo):
         git(self.work, "mv", "api.sh", "lib.sh")
         git(self.work, "commit", "-q", "-m", "rename")
         renamed = git(self.work, "rev-parse", "HEAD")
-        sides = mergedry_sides(self.work, git(self.work, "rev-parse", "HEAD~1"), renamed)
+        sides = mergebuild.local_sides(self.work, git(self.work, "rev-parse", "HEAD~1"), renamed)
         assert sides is not None
         self.assertEqual(sides[0], ["api.sh", "lib.sh"])
         self.assertEqual(sides[1], {"lib.sh": ["api.sh"], "api.sh": ["lib.sh"]})
@@ -768,10 +768,3 @@ exec {shlex.quote(real)} "$@"
         done = self.dry(*plan, base, repo="owner/repo")
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("unadmitted main)", done.stderr)
-
-
-
-def mergedry_sides(root: str, base: str, side: str) -> tuple[list[str], dict[str, list[str]]] | None:
-    from ludics.prreview import mergedry
-
-    return mergedry.local_sides(root, base, side)

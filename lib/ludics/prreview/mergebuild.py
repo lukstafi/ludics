@@ -1874,8 +1874,6 @@ def _build_in_scratch(
         previously_built = steps.command
         if refresh and config.guard is not None and not (steps.command and steps.guard):
             # A base advance can introduce a guard clash during a build or vice versa.
-            from ludics.prreview.mergedry import local_drift
-
             fork = _git([*quiet, "merge-base", "--all", tip, gated], tree)
             if fork.rc == 0 and _SHA.fullmatch(fork.stdout.strip()):
                 drift = local_drift(tree, tip, gated, fork.stdout.strip(), base_ref)
@@ -3188,6 +3186,68 @@ def fetch_objects(quiet: list[str], root: str, remote: str, *wanted: str) -> pro
     )
 
 
+def local_sides(
+    root: str, merge_base: str, side: str, options: Sequence[str] = (),
+) -> tuple[list[str], dict[str, list[str]]] | None:
+    """The paths ``side`` changed since ``merge_base`` (old names of renames included) and its
+    renames, each name mapped to the other; None when git could not say. ``options`` go before git's verb."""
+    # Nothing of the checkout's own may change the answer: a replacement ref, which the build's repository
+    # does not see, a setting that hides a moved submodule, or a rename limit (-l0: none), past which git
+    # leaves pairs out and still succeeds.
+    done = run_git([*AS_WRITTEN, *options, "diff", "-z", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+                    "--name-status", "-M", "-l0", merge_base, side, "--"], root)
+    if done.rc != 0:
+        return None
+    fields = done.stdout.split("\0")
+    if fields and fields[-1] == "":
+        fields.pop()
+    paths: set[str] = set()
+    renamed: dict[str, list[str]] = {}
+    i = 0
+    while i < len(fields):
+        status = fields[i]
+        if status[:1] in ("R", "C"):
+            if i + 2 >= len(fields):
+                return None
+            old, new = fields[i + 1], fields[i + 2]
+            paths.update((old, new))
+            if status[:1] == "R":
+                renamed.setdefault(new, []).append(old)
+                renamed.setdefault(old, []).append(new)
+            i += 3
+        elif status and i + 1 < len(fields):
+            paths.add(fields[i + 1])
+            i += 2
+        else:
+            return None
+    return sorted(paths), renamed
+
+
+def local_drift(root: str, base: str, head: str, merge_base: str, base_ref: str) -> Drift:
+    """``read_local_drift``, or exit 3."""
+    drift = read_local_drift(root, base, head, merge_base, base_ref)
+    if drift is None:
+        fail(3, f"merge-build: git could not list the paths each side changed since {merge_base[:8]} in {root}.")
+    return drift
+
+
+def read_local_drift(
+    root: str, base: str, head: str, merge_base: str, base_ref: str, options: Sequence[str] = (),
+) -> Drift | None:
+    """The drift read's ``Drift`` for ``base`` and ``head`` from git alone (mergedry.py's THE TWO SIDES); None when git
+    could not say."""
+    mine = local_sides(root, merge_base, head, options)
+    theirs = local_sides(root, merge_base, base, options)
+    if mine is None or theirs is None:
+        return None
+    renamed: dict[str, list[str]] = {}
+    for side in (mine[1], theirs[1]):
+        for name, others in side.items():
+            renamed.setdefault(name, []).extend(others)
+    overlap = sorted(set(mine[0]) & set(theirs[0]))
+    return Drift(0, base_ref, head, base, overlap, renamed, mine[0], theirs[0])
+
+
 def read_local_sides(
     repo: str, pr: str, where: str, base_ref: str, base_sha: str, head_sha: str, merge_base: str,
 ) -> Drift | str:
@@ -3198,8 +3258,6 @@ def read_local_sides(
     the remote naming ``repo``, as objects only (``fetch_objects``: no ref of the clone moves). A shallow
     or partial clone is read as it is, though the build refuses it: nothing is fetched into it, and
     ``--no-lazy-fetch`` (git >= 2.45) makes an object it lacks a failed read."""
-    from ludics.prreview.mergedry import read_local_drift
-
     if os.name == "nt":  # as the build: INTERRUPTS needs SIGHUP
         return "a checkout is read on POSIX hosts only"
     quiet = [*AS_WRITTEN, "-c", f"core.hooksPath={os.devnull}"]

@@ -31,11 +31,9 @@ from dataclasses import dataclass, field
 from typing import cast
 
 from ludics import cli
-from ludics.prreview.core import PROG, GhOk, GhSession, Json
+from ludics.prreview.core import COMPARE_CAP, PROG, GhOk, GhSession, Json
 from ludics.prreview.core import warn as core_warn
 from ludics.prreview.shtext import JqError, encode_ref, is_number, jq_compact, jq_get, tab_fields
-
-COMPARE_CAP = 300  # a compare's file list stops here: a list this long may be cut
 
 _HUNK = re.compile(r"^@@ -(?P<s>[0-9]+)(,(?P<n>[0-9]+))? \+[0-9]+(,(?P<m>[0-9]+))? @@")
 
