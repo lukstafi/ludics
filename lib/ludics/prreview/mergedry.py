@@ -116,6 +116,7 @@ merge (mergebuild.py's THE SLOT WAIT); a dry run has no ``--wait``, so its defau
 import os
 import re
 import shlex
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import NoReturn
 
@@ -126,6 +127,7 @@ from ludics.prreview.evidence import result_line
 from ludics.prreview.gate import load_gate_config
 from ludics.prreview.knobs import SLOT_WAIT_MAX, merge_slot_wait, positive_seconds
 from ludics.prreview.mergebuild import (
+    AS_WRITTEN,
     CONFIG_FILE,
     AboveGrammar,
     BuildConfig,
@@ -153,13 +155,15 @@ def unanswered(asked: str, root: str, done: proc.Completed) -> NoReturn:
     fail(3, f"merge-build: git could not {asked} in {shlex.quote(root)} ({first_line(done)}).")
 
 
-def local_sides(root: str, merge_base: str, side: str) -> tuple[list[str], dict[str, list[str]]] | None:
+def local_sides(
+    root: str, merge_base: str, side: str, options: Sequence[str] = (),
+) -> tuple[list[str], dict[str, list[str]]] | None:
     """The paths ``side`` changed since ``merge_base`` (old names of renames included) and its
-    renames, each name mapped to the other; None when git could not say."""
+    renames, each name mapped to the other; None when git could not say. ``options`` go before git's verb."""
     # Nothing of the checkout's own may change the answer: a replacement ref, which the build's repository
     # does not see, a setting that hides a moved submodule, or a rename limit (-l0: none), past which git
     # leaves pairs out and still succeeds.
-    done = run_git(["--no-replace-objects", "diff", "-z", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+    done = run_git([*AS_WRITTEN, *options, "diff", "-z", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
                     "--name-status", "-M", "-l0", merge_base, side, "--"], root)
     if done.rc != 0:
         return None
@@ -196,11 +200,13 @@ def local_drift(root: str, base: str, head: str, merge_base: str, base_ref: str)
     return drift
 
 
-def read_local_drift(root: str, base: str, head: str, merge_base: str, base_ref: str) -> Drift | None:
+def read_local_drift(
+    root: str, base: str, head: str, merge_base: str, base_ref: str, options: Sequence[str] = (),
+) -> Drift | None:
     """The drift read's ``Drift`` for ``base`` and ``head`` from git alone (THE TWO SIDES); None when git
     could not say."""
-    mine = local_sides(root, merge_base, head)
-    theirs = local_sides(root, merge_base, base)
+    mine = local_sides(root, merge_base, head, options)
+    theirs = local_sides(root, merge_base, base, options)
     if mine is None or theirs is None:
         return None
     renamed: dict[str, list[str]] = {}
@@ -381,7 +387,7 @@ def _run(session: GhSession, args: list[str], checked: list[tuple[str, str, str,
                 f"merge-build: {flag} {shlex.quote(rev)} is ambiguous in {shlex.quote(root)}: {shlex.quote(name)} matches",
                 f"{' and '.join(map(shlex.quote, refs))}. Spell the one you mean whole.",
             )
-        done = run_git(["rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}"], root)
+        done = run_git([*AS_WRITTEN, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}"], root)
         if done.rc == 1:
             die(f"merge-build: {flag} {rev} is not a commit in {root}; fetch it first.")
         sha = done.stdout.strip()
@@ -391,7 +397,7 @@ def _run(session: GhSession, args: list[str], checked: list[tuple[str, str, str,
     base, head = shas
     if recheck_only or plan_only:
         checked.append(("--recheck-only" if recheck_only else "--plan-only", head, base, base_arg))
-    found = run_git(["merge-base", base, head], root)
+    found = run_git([*AS_WRITTEN, "merge-base", base, head], root)
     if found.rc == 1:
         die(f"merge-build: {base[:8]} and {head[:8]} have no merge base in {root}.")
     merge_base = found.stdout.strip()

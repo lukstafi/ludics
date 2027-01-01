@@ -58,13 +58,11 @@ from ludics import proc
 from ludics.prreview import measurement
 from ludics.prreview.branchtip import FULL_SHA, REF_JQ
 from ludics.prreview.core import GhOk, GhSession
-from ludics.prreview.mergebuild import CloneUnread, clone_of, fetch_objects, first_line, run_git
+from ludics.prreview.mergebuild import AS_WRITTEN, CloneUnread, clone_of, fetch_objects, first_line, run_git
 from ludics.prreview.shtext import encode_ref
 
 ACTIVE = ("launching", "running", "uncertain")
 _SHOWN = 5
-# The clone's own ``refs/replace/*`` would answer for a commit the registry or GitHub named by its SHA.
-_AS_WRITTEN = ["--no-replace-objects"]
 _IDENTITY = ("-c", "user.name=ship-pr trial merge", "-c", "user.email=ship-pr@localhost")
 
 
@@ -120,14 +118,14 @@ def standing_at(records: list[dict[str, Any]], box: str, root: str) -> list[dict
 
 
 def _git(root: str, args: list[str]) -> proc.Completed:
-    return run_git([*_AS_WRITTEN, *args], root)
+    return run_git([*AS_WRITTEN, *args], root)
 
 
 def _fetched(root: str, remote: str, sha: str) -> bool:
     have = ["cat-file", "-e", f"{sha}^{{commit}}"]
     if _git(root, have).rc == 0:
         return True
-    fetch_objects(_AS_WRITTEN, root, remote, sha)
+    fetch_objects(AS_WRITTEN, root, remote, sha)
     return _git(root, have).rc == 0
 
 

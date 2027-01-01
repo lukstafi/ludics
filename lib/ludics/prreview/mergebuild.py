@@ -657,6 +657,9 @@ SLOT_WAIT = 1800
 SLOT_WAIT_FLAG = "--slot-wait"  # THE SLOT WAIT's override, merge's and merge-build's
 SLOT_WAIT_VAR = "SHIP_PR_MERGE_SLOT_WAIT"  # and its variable, which the flag wins over
 FETCH_TIMEOUT = 600
+# git's option for a read of the commits GitHub names: a clone's own ``refs/replace/*`` would answer for
+# them, and the build's repository, which borrows objects and no refs, does not see it.
+AS_WRITTEN = ["--no-replace-objects"]
 GIT_TIMEOUT = 300
 PROBE_TIMEOUT = 60
 OWN_STATUS = 5  # `execution slot --own-checkout`'s refusal, the command never run (fleetworker/slot.py)
@@ -3193,13 +3196,13 @@ def read_local_sides(
 
     Both commits must be there. Where one is not, ``merge`` fetches the PR's head and the base branch from
     the remote naming ``repo``, as objects only (``fetch_objects``: no ref of the clone moves). A shallow
-    or partial clone is not read, as for the build: it may lack the merge base, or fetch blobs one by one
-    to pair renames."""
+    or partial clone is read as it is, though the build refuses it: nothing is fetched into it, and
+    ``--no-lazy-fetch`` (git >= 2.45) makes an object it lacks a failed read."""
     from ludics.prreview.mergedry import read_local_drift
 
     if os.name == "nt":  # as the build: INTERRUPTS needs SIGHUP
         return "a checkout is read on POSIX hosts only"
-    quiet = ["--no-replace-objects", "-c", f"core.hooksPath={os.devnull}"]
+    quiet = [*AS_WRITTEN, "-c", f"core.hooksPath={os.devnull}"]
     with _INTERRUPTS.installed("the read of both sides' files"):
         try:
             root, remote = clone_of(repo, where, os.devnull)
@@ -3209,22 +3212,29 @@ def read_local_sides(
             gap = _history_gap(quiet, root)
             if gap is not None and gap.kind == "unread":
                 return f"git could not say whether the clone {at} is {gap.answer}"
-            if gap is not None:
-                return f"the clone {at} is {gap.kind}, and reading them needs a full one"
+            options = [] if gap is None else ["--no-lazy-fetch"]
             shas = (base_sha, head_sha, merge_base)
             if odd := [sha for sha in shas if not FULL_SHA.fullmatch(sha)]:
                 return f"GitHub named {shlex.quote(odd[0])}, which is no full commit SHA"
 
             def absent() -> str:
-                return next((s for s in shas if _git([*quiet, "cat-file", "-e", f"{s}^{{commit}}"], root).rc != 0), "")
+                for sha in shas:
+                    found = _git([*quiet, *options, "cat-file", "-e", f"{sha}^{{commit}}"], root)
+                    if found.rc != 0:
+                        return f"{sha[:8]} is not read in {at} ({_first_line(found)})"
+                return ""
 
-            if absent():
+            missing = absent()
+            if missing and gap is not None:
+                return f"{missing}, and nothing is fetched into a {gap.kind} clone"
+            if missing:
                 fetched = fetch_objects(quiet, root, remote, f"refs/pull/{pr}/head", f"refs/heads/{base_ref}")
                 if fetched.rc != 0:
                     return f"fetching the PR's head and {base_ref} from {remote} in {at} failed ({_first_line(fetched)})"
                 if missing := absent():
-                    return f"{missing[:8]} is not in {at} after fetching the PR's head and {base_ref} from {remote}"
-            return read_local_drift(root, base_sha, head_sha, merge_base, base_ref) or f"git could not diff them in {at}"
+                    return f"{missing} after fetching the PR's head and {base_ref} from {remote}"
+            drift = read_local_drift(root, base_sha, head_sha, merge_base, base_ref, options)
+            return drift or f"git could not diff them in {at}"
         except CloneUnread as unread:
             return unread.message
         except (OSError, ValueError) as exc:

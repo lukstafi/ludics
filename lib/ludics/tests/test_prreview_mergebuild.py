@@ -753,14 +753,18 @@ class PastTheCap(Repo):
         return git(self.work, "rev-parse", "HEAD")
 
     def compare(self, base: str, head: str) -> str:
-        """GitHub's compare: the first 300 files by name, each with its patch and no rename paired."""
+        """GitHub's compare: the first 300 files by name, no rename paired. api.sh alone has a patch, the
+        one whose hunks the cases judge."""
         names = git(self.work, "diff", "--name-only", "--no-renames", self.fork, head).split("\n")[:drift.COMPARE_CAP]
         files: list[dict[str, object]] = []
         for name in names:
-            patch = git(self.work, "diff", self.fork, head, "--", name)
-            patch = patch[patch.index("@@"):]
-            signs = Counter(line[:1] for line in patch.split("\n"))
-            files.append({"filename": name, "patch": patch, "additions": signs["+"], "deletions": signs["-"]})
+            entry: dict[str, object] = {"filename": name}
+            if name == "api.sh":
+                patch = git(self.work, "diff", self.fork, head, "--", name)
+                patch = patch[patch.index("@@"):]
+                signs = Counter(line[:1] for line in patch.split("\n"))
+                entry |= {"patch": patch, "additions": signs["+"], "deletions": signs["-"]}
+            files.append(entry)
         return json.dumps({"behind_by": 1, "ahead_by": 1, "merge_base_commit": {"sha": self.fork}, "files": files})
 
     def answer(self, _name: str, args: Sequence[str]) -> proc.Completed:
@@ -844,21 +848,20 @@ class PastTheCap(Repo):
     def test_no_answer_from_the_clone_stays_unknown(self) -> None:
         shallow = os.path.join(self.dir, "shallow")
         git(self.dir, "clone", "-q", "--depth", "1", f"file://{self.remote}", shallow)
-        partial = os.path.join(self.dir, "partial")
-        git(self.dir, "clone", "-q", self.remote, partial)
-        git(partial, "config", "remote.origin.promisor", "true")
         no_diff = mock.patch.object(mergedry, "read_local_drift", return_value=None)
         no_git = mock.patch.object(mergebuild, "_history_gap", side_effect=OSError("no processes left"))
         cut = f"UNKNOWN — a compare file list reached GitHub's {drift.COMPARE_CAP}-file cap and may be truncated; "
         for checkout, broken, why in (
             (None, None, f"{self.dir} is in no clone of owner/repo to read them from (name one with -C <clone>)"),
-            (shallow, None, f"the clone {shallow} is shallow, and reading them needs a full one"),
-            (partial, None, f"the clone {partial} is partial, and reading them needs a full one"),
+            (shallow, None, f"{self.head[:8]} is not read in {shallow} ("),
+            (shallow, None, "), and nothing is fetched into a shallow clone"),
             (self.clone, no_diff, f"git could not diff them in {self.clone}"),
             (self.clone, no_git, f"git could not be run in {self.clone} (no processes left)"),
         ):
             with self.subTest(why=why), broken or contextlib.nullcontext():
-                self.assert_unknown(*self.read(checkout), cut + why)
+                found, out = self.read(checkout)
+                self.assert_unknown(found, out, why)
+                self.assertIn(cut, out)
         self.failing = self.tip
         self.assert_unknown(*self.read(self.clone), "UNKNOWN — the reverse compare call did not answer")
         self.failing = ""
@@ -867,7 +870,30 @@ class PastTheCap(Repo):
         git(self.dir, "clone", "-q", f"file://{self.remote}", fresh)  # a path would bring every object along
         self.assert_unknown(*self.read(fresh), f"{cut}fetching the PR's head and main from origin in {fresh} failed (")
         git(self.work, "push", "-q", self.remote, f"{self.fork}:refs/pull/7/head")
-        self.assert_unknown(*self.read(fresh), f"{cut}{self.head[:8]} is not in {fresh} after fetching")
+        self.assert_unknown(*self.read(fresh), f"{cut}{self.head[:8]} is not read in {fresh} (")
+
+    def test_a_restricted_clone_answers_from_what_it_holds(self) -> None:
+        git(self.remote, "config", "uploadpack.allowFilter", "true")
+        git(self.work, "push", "-q", self.remote, f"{self.head}:refs/heads/topic")
+        shallow, partial = os.path.join(self.dir, "shallow"), os.path.join(self.dir, "partial")
+        url = f"file://{self.remote}"
+        git(self.dir, "clone", "-q", "--depth=2", "--no-single-branch", url, shallow)
+        self.assertEqual(git(shallow, "rev-parse", "--is-shallow-repository"), "true")
+        found, out = self.read(shallow)
+        self.assertEqual(found.overlap, ["api.sh", "zz-old.txt"], out)
+        git(self.dir, "clone", "-q", "--no-checkout", "--filter=blob:none", url, partial)
+
+        def lacking() -> int:
+            return git(partial, "rev-list", "--objects", "--missing=print", "--all").count("?")
+
+        before = lacking()
+        self.assertGreater(before, 0, "the clone lacks blobs that pairing the PR's rename reads")
+        self.assert_unknown(*self.read(partial), f"git could not diff them in {partial}")
+        self.assertEqual(lacking(), before, "nothing was fetched into it")
+        for side in (self.head, self.tip):
+            git(partial, "diff", "--name-status", "-M", "-l0", self.fork, side)
+        found, out = self.read(partial)
+        self.assertEqual(found.overlap, ["api.sh", "zz-old.txt"], out)
 
     def assert_unknown(self, found: drift.Drift, out: str, why: str) -> None:
         self.assertIn(why, out)
