@@ -83,10 +83,11 @@ brief:
   its own probe, has that probe's bound where it is shorter. Nothing else is asked again: an anchor that was
   looked up and does not answer, or answers with a failure, refuses at once. It is this read alone, made
   before the batch holds or queues for anything and ended by any signal that ends the batch, and never that of
-  a batch inside a measurement's hold, whose locks would be held meanwhile. (A leg holds its own worktree here,
-  as it does for as long as it queues: leg.py.) The other reads repeat by themselves (the window wait's, the
-  queue's) or run under a bound of seconds, with the slot in hand or the wait spent; ``--idle-leg`` is a query,
-  and a ``hold`` goes on without the registry, or refuses at once with ``--exclusive``.
+  a batch inside a measurement's hold, whose locks would be held meanwhile. The one exception is a leg's lock
+  on its own worktree, kept for those ``LOOKUP_WAIT`` seconds at most (leg.py, THE WINDOW AT THE BOX). The
+  other reads repeat by themselves (the window wait's, the queue's) or run under a bound of seconds, with the
+  slot in hand or the wait spent; ``--idle-leg`` is a query, and a ``hold`` goes on without the registry, or
+  refuses at once with ``--exclusive``.
 - THE LONG WAIT (ludics#1715): a bare ``--wait-window`` is refused at once, exit 1 (``LONG WINDOW``),
   when a measurement on the box still needs longer than the batch's ``--wait``: the batch would sit
   out hours another box could run it in. A 5 h window held four workers so. It is judged on every
@@ -1936,17 +1937,18 @@ def past_lookup(cfg: Config, box: str, read: Callable[[float | None], list[dict[
         if not isinstance(got, Unread) or (reads == 1 and not got.retry_for):
             return got
         spent = time.monotonic() - start
-        # A bound of a few seconds is asked within too; what is left of it once the next pause is over is that read's.
-        pause = min(LOOKUP_POLL, got.retry_for / 6)
-        if spent + pause >= got.retry_for:
-            tried = (f"{SLOT_PREFIX} {box}: tried for {int(spent)}s ({reads} read{'s' if reads > 1 else ''}), since no address"
-                     f" was found for the name of the anchor {shlex.quote(cfg.anchor)}")
-            return replace(got, lines=(*got.lines, tried))
-        if reads == 1:
-            errline(f"{SLOT_PREFIX} {box}: no address was found for the name of the anchor {shlex.quote(cfg.anchor)};"
-                    f" asking again for up to {int(got.retry_for)}s")
-        time.sleep(pause)
-        left = max(got.retry_for - (time.monotonic() - start), 0.1)
+        pause = min(LOOKUP_POLL, got.retry_for / 6)  # a bound of a few seconds is asked within too
+        if spent + pause < got.retry_for:
+            if reads == 1:
+                errline(f"{SLOT_PREFIX} {box}: no address was found for the name of the anchor {shlex.quote(cfg.anchor)};"
+                        f" asking again for up to {int(got.retry_for)}s")
+            time.sleep(pause)
+            spent = time.monotonic() - start  # read again: a sleep may end late, past the bound
+            if (left := got.retry_for - spent) > 0:
+                continue
+        tried = (f"{SLOT_PREFIX} {box}: tried for {int(spent)}s ({reads} read{'s' if reads > 1 else ''}), since no address"
+                 f" was found for the name of the anchor {shlex.quote(cfg.anchor)}")
+        return replace(got, lines=(*got.lines, tried))
 
 
 def describe_measurement(box: str, record: dict[str, Any], prefix: str = SLOT_PREFIX) -> str:

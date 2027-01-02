@@ -158,9 +158,9 @@ window poll, at queue passes). It runs synchronously in each outer slot wrapper,
 A held verdict ends that wrapper before its command, even on a leg with no retry. The final
 gate still decides after acquisition. Unread queue probes cannot grant a yield or start a run.
 An admission read whose lookup of the anchor's name failed is made again (slot.py's THE LOOKUP RETRY),
-for a minute at most. No slot is held meanwhile. The worktree is, as it is for the whole ``--wait`` of the
-queue that follows: another leg for it waits that much longer (THE WORKTREE WAIT), and the record is judged
-on the read that succeeds.
+for a minute at most. No slot is held meanwhile. The leg's own worktree is, the one exception (decided on
+ludics#2432), for that minute at most and as through the queue that follows: another leg for it waits that much
+longer (THE WORKTREE WAIT), or with ``--wait 0`` is refused. The record is judged on the read that succeeds.
 
 The read is a guarded command group. Only its stdout goes to a fresh anonymous regular file
 (TemporaryFile, no destination path accepted). The existing private gate file carries the verdict.
