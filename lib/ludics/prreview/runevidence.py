@@ -46,8 +46,9 @@ Any other path is named as not read. The run directory of the slot batch around 
 
 ANOTHER TREE (ludics#2402). ``scripts/run-against-base.sh`` runs a suite in a tree of its own, so the commit of a batch, a
 hold or a project's record that runs it is the worktree's alone, and the evidence says so. The commit that ran is told by the run
-directory's file ``against`` (``AGAINST``; ludics#2438), to which each run of the helper adds its closing line as it ends, whatever its
-status: one more line of evidence for each, after the others. The log has that line too, but a suite can print one like it, so it
+directory's files ``against.XXXXXX`` (``AGAINST``; ludics#2438), in one of which each run of the helper leaves its closing line as it
+ends, whatever its status: one more line of evidence for each, after the others, in the order they ended. Each is a regular file with
+that whole line and nothing else; a link of such a name is not read. The log has that line too, but a suite can print one like it, so it
 is never read there; a suite's output reaches no file but the log, and the helper gives the suite no ``BG_RUN_DIR``, so one
 that the suite runs itself adds nothing. Which of a run's several batches a line is of is not told. Where there is no such line, that commit
 is missing: a helper from before the file, one on the far side of a leg, in a hold's or a project's record, refused before it made its
@@ -116,10 +117,10 @@ _CLOSING = re.compile(
     rf"merge-build --(?:recheck|plan)-only: head {SHA}, base {SHA} \(.*\), exit (?P<exit>[0-9]+),"
     r" (?:run directory (?P<directory>.*)|no run directory .*)"
 )
-AGAINST = "against"
+AGAINST = re.compile(r"against\.[A-Za-z0-9]{6}")
 # run-against-base.sh's THE CLOSING LINE.
 _AGAINST = re.compile(rf"run-against-base: ran: (?P<command>.+); on (?P<commit>commit {SHA} \(.+\)); working tree at "
-                      rf"(?P<tree>HEAD (?:{SHA}|none)(?:, clean| with uncommitted changes|, its status unreadable)); (?P<exit>exit [0-9]+)")
+                      rf"(?P<tree>HEAD (?:{SHA}|none)(?:, clean| with uncommitted changes|, its status unreadable)); (?P<exit>exit [0-9]+)\n")
 CI_RUN = "checks: run="
 _CI_TRAILER = re.compile(r"checks: (verdict=[a-z]+(?: runners=(?:no-runner|never-started|no-runner,never-started))?"
                          r" branch=(?:current|behind|unread))")
@@ -312,14 +313,15 @@ def another_tree(words: Sequence[str], own_tree: object = None, told: bool = Fal
 
 def against_lines(directory: str, where: str) -> list[tuple[str, bool]]:
     """A line for each run of run-against-base.sh that ``AGAINST`` states, and one for what of it cannot be read."""
-    # The helper writes through no link, so one there leads to another run's lines, or to the log.
-    lines = ("" if os.path.islink(os.path.join(directory, AGAINST)) else text_of(directory, AGAINST) or "").split("\n")
-    read = [found for line in lines if (found := _AGAINST.fullmatch(line))]
+    paths = [os.path.join(directory, name) for name in os.listdir(directory) if AGAINST.fullmatch(name)]
+    # The helper makes no link, so one there leads to another run's line, or to the log.
+    files = sorted((os.stat(path).st_mtime_ns, path) for path in paths if os.path.isfile(path) and not os.path.islink(path))
+    read = [found for _, path in files if (found := _AGAINST.fullmatch(text_of(directory, os.path.basename(path)) or ""))]
     told = [joined([span(found["command"]), found["exit"], plain(found["commit"]),
                     missing("the working tree its suite came from", found["tree"]) if re.search("HEAD none|unreadable$", found["tree"]) else
                     f"working tree at {found['tree']}", "as run-against-base.sh recorded its own run", where]) for found in read]
-    if unread := len([line for line in lines if line]) - len(read):
-        told.append(joined([missing("a run of run-against-base.sh", f"{unread} line(s) of the run directory's `{AGAINST}` cannot be read"), where]))
+    if unread := len(files) - len(read):
+        told.append(joined([missing("a run of run-against-base.sh", f"{unread} of the run directory's files `against.*` cannot be read"), where]))
     return told
 
 

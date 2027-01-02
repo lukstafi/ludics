@@ -138,7 +138,7 @@ class Selections(unittest.TestCase):
             ("scripts/wake-lab-wsl.sh", [f"{BASH} scripts/test-wake-lab{name}.sh" for name in ("", "-linux")]),
             ("scripts/wake-lab-idle.sh", [f"{BASH} scripts/test-wake-lab-idle.sh"]),
             ("scripts/run-python-tests.py", [f"{BASH} python3 scripts/test-python-shards.py"]),
-            ("scripts/run-against-base.sh", [f"{BASH} scripts/test-run-against-base.sh"]),
+            ("scripts/run-against-base.sh", [f"{BASH} scripts/test-run-against-base.sh", *units("prreview_runevidence")]),
             *((f"scripts/check-{guard}.sh", [f"{BASH} scripts/test-check-{guard}.sh"]) for guard in (
                 "bidi-controls", "jq-shapes", "mkdir-claims", "parse-guards", "ps-pipes", "scratch-dirs")),
             ("scripts/check-prompts.sh", units("checkprompts_cli", "checkprompts_cli_checks")),

@@ -310,16 +310,17 @@
 #     unchanged, where scripts/py's `-P` would drop the one and its PYTHONPATH reach every program
 #     the suite starts.
 # THE CLOSING LINE (#2438). A run of this helper that made its tree ends with one line of its own, whatever the
-# status, a refusal and a signal included; a batch is one run, which has it once its runs begin, and they have none:
+# status, a refusal and a signal included; a batch is one run, which has it once a run of its own made a tree, and
+# they have none:
 #   run-against-base: ran: <command>; on commit <full sha> (<which>); working tree at HEAD <full sha><state>; exit <rc>
 # where <which> is `base <ref>`, or for a run with no --base that mutates or reverts `HEAD, with no uncommitted
 # tracked edits` or `a snapshot of HEAD with its uncommitted tracked edits`, and <state> is what the heading of a
 # batch's table says of the tree as the run started. The suite and the --also files come from that working tree.
-# A suite can print such a line too, so the log proves nothing. The helper therefore appends it to the file
-# `against` of the bg-run.sh run directory it is part of, whose own command it descends from, and there
+# A suite can print such a line too, so the log proves nothing. The helper therefore leaves it in a file of its own,
+# `against.XXXXXX`, in the bg-run.sh run directory it is part of, whose own command it descends from, and there
 # `pr-review.sh run-evidence` reads it, wherever the helper's output goes. The suite is not given BG_RUN_DIR, so a
-# helper that it runs itself writes nothing there. BOUNDARY: written when `against` is absent or a regular file, and
-# left out without a word when it is anything else (a symlink, a FIFO, a directory, a device) or cannot be written.
+# helper that it runs itself writes nothing there. BOUNDARY: mktemp makes the file, so nothing that is there is
+# written to, and helpers side by side share none. One that cannot be made is left out without a word.
 # No line: a KILL, --check-mutants, a refusal before the tree. No file: outside bg-run.sh, and on the far side
 # of a leg, which has no run directory. A suite that finds the directory in another way and writes there is trusted.
 # A run is live when it has no `rc`: of one that was KILLed, a pid given out again to an ancestor of this helper is
@@ -432,14 +433,10 @@ in_run() {
   done
   return 1
 }
-# closing <status>: THE CLOSING LINE, once RAN_ON says what the run is of.
-RAN_ON=
+# closing <status>: prints THE CLOSING LINE, and leaves it in the run directory.
 closing() {
-  [ -n "$RAN_ON" ] || return 0
-  local line="ran: $CALL; on commit $RAN_ON; exit $1" to="$RUN_DIR/against"
-  if in_run && [ ! -L "$to" ] && { [ -f "$to" ] || [ ! -e "$to" ]; }; then
-    { say "$line" >>"$to"; } 2>/dev/null
-  fi
+  local line="ran: $CALL; on commit $ran_on; working tree at $tree; exit $1" to
+  if in_run && to=$(mktemp "$RUN_DIR/against.XXXXXX" 2>/dev/null); then { say "$line" >"$to"; } 2>/dev/null; fi
   say "$line"
 }
 # mutants <dir> <verb> [args...]: the batch's mutants.py on the plan in <dir> (its `main`).
@@ -1464,9 +1461,11 @@ cleanup() {
   [ -z "$leaked$INNER_LEAK" ]
 }
 finish() {
-  local status=$?
+  local status=$? made=
+  # Left by this run, or by one of its batch's, once it had a tree.
+  [ -z "$SCRATCH" ] || [ ! -e "$SCRATCH/made" ] || made=1
   cleanup || status=125
-  closing "$status"
+  [ -z "$made" ] || closing "$status"
   exit "$status"
 }
 trap finish EXIT
@@ -1579,7 +1578,6 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
   DIE_CTX=
   [ ! -e "$SCRATCH/args.1" ] || [ -z "$CMD_MODE" ] || what="the command $(printf '%q' "$cmd_word")"
   say "batch: $nm mutant(s) of $what against $base ($short), one run each; the report follows the last"
-  RAN_ON="$ran_on; working tree at $tree"
   [ -z "$SNAP_NOTE" ] || say "batch: $SNAP_NOTE"
   # The whole suite for each mutant is seldom what was meant (#2238). What a command runs is not known here.
   if [ -z "$CMD_MODE" ]; then
@@ -1775,11 +1773,11 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
     side_by_side "$@"
   fi
   # The report's heading says what the table is evidence for: the tree, and the run that shows it.
-  tree="$tree as the batch started"
-  [ -n "$SNAPSHOT" ] || tree="$base ($sha), with the files carried in from $tree"
+  at="$tree as the batch started"
+  [ -n "$SNAPSHOT" ] || at="$base ($sha), with the files carried in from $at"
   # Whether there is a cap, not which: every list has one, or none has.
   mutants "$SCRATCH" report "$RED" "$BUILD_FAILED" "${BM_CAP[1]:-$TIMEOUT}" "$MEMORY" "$BM_AGAINST" \
-    "Mutants of \`$what\` at $tree${RUN_DIR:+, run \`$RUN_DIR\`}" "${BM_RC[@]}"
+    "Mutants of \`$what\` at $at${RUN_DIR:+, run \`$RUN_DIR\`}" "${BM_RC[@]}"
   exit "$?"
 fi
 
@@ -1809,7 +1807,7 @@ until wt_err=$(LANGUAGE=C git -C "$TOP" worktree add --quiet --detach "$WT" "$sh
   fi
   sleep 0.5
 done
-[ -n "$BATCH_RUN$CHECK_ONLY" ] || RAN_ON="$ran_on; working tree at $tree"
+if [ -n "$BATCH_RUN" ]; then : >"${0%/*}/made"; elif [ -z "$CHECK_ONLY" ]; then : >"$SCRATCH/made"; fi
 ADMIN=$(git -C "$WT" rev-parse --absolute-git-dir 2>/dev/null) || ADMIN=
 case "$ADMIN" in "$(git -C "$TOP" rev-parse --path-format=absolute --git-common-dir)"/worktrees/?*) ;; *) ADMIN= ;; esac
 # A sparse checkout is copied into the new worktree, and files outside its patterns would be

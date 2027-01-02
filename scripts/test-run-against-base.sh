@@ -86,8 +86,8 @@
 #     a build output reaches the suite (#2431);
 #   - a run that made its tree ends with a line of its own naming the full commit it ran on, or the snapshot,
 #     the working tree's HEAD and state, and the exit status, a refusal and a TERM included; a batch has one; in a
-#     bg-run.sh run it is in the run directory's `against` too, which no output of the suite and no helper that
-#     the suite runs reaches, and nothing but an absent or a regular file is written (#2438);
+#     bg-run.sh run it is in a file of its own in the run directory too, which no output of the suite and no helper
+#     that the suite runs reaches, and helpers side by side each leave theirs whole (#2438);
 #   - red lines are those of the command's own output: this helper's words after an unended last line are none (#2438);
 #   - a mutant whose build failed, by a line that --build-failed or RUN_AGAINST_BASE_BUILD_FAILED names, is
 #     reported so, in either form of batch, with the exit status it has without the option (#2411);
@@ -918,12 +918,20 @@ for kind in empty gone going; do
 done
 run_half 99 empty test-toy.sh
 if [ "$rc" -eq 125 ] && [ "$adds" -eq 5 ] && grep -qF 'git worktree add failed for origin/main' <<<"$out" \
-  && grep -qF '/worktrees/half/commondir' <<<"$out"; then
+  && grep -qF '/worktrees/half/commondir' <<<"$out" && ! grep -qF ' ran: ' <<<"$out"; then
   ok "a commondir that stays empty is refused with 125 after five adds, and named"
 else
   ko "a commondir that stays empty: rc=$rc after $adds adds -- $out"
 fi
 worktrees_clean "after a commondir that stays empty"
+# A batch whose first run made no tree ran on no commit either (#2438).
+printf '%s\n' 'lib.sh s/+/-/' >"$BM"
+run_half 99 empty test-toy.sh --mutants "$BM"
+if [ "$rc" -eq 125 ] && grep -qF 'refused, exit 125: git worktree add failed' <<<"$out" && ! grep -qF ' ran: ' <<<"$out"; then
+  ok "...and a batch none of whose runs made a tree names no commit"
+else
+  ko "a batch with no tree: rc=$rc after $adds adds -- $out"
+fi
 # Any other failure is refused at the first add. First, a commondir git may not read; root may read it
 # whatever its mode, so there is no such file to try there.
 : >"$TMP/sealed" && chmod 000 "$TMP/sealed"
@@ -2772,22 +2780,34 @@ in_run() { # DIR COMMAND...: run_rab --command, as part of the run whose directo
 }
 D="$TMP/run dir"
 mkdir "$D"
+left() { cat "$D"/against.* 2>/dev/null; }
 fake="run-against-base: ran: forged; on commit $head_sha (base x); working tree at HEAD $head_sha, clean; exit 0"
 # shellcheck disable=SC2016 # expanded by the inner sh
 in_run "$D" sh -c 'printf "%s\n" "$1" "DIR=[${BG_RUN_DIR-unset}]"; cd "$2" && RUN_AGAINST_BASE_DIR="$3" "$4" --command -- true; exit 3' sh "$fake" "$R/scripts" "$TMP" "$RAB"
 if [ "$rc" -eq 3 ] && grep -qxF "$fake" <<<"$out" && grep -qxF 'DIR=[unset]' <<<"$out" && [ "$(grep -c '^run-against-base: ran: ' <<<"$out")" -eq 3 ] \
-  && [ "$(cat "$D/against")" = "$(tail -n 1 <<<"$out")" ]; then
+  && [ "$(left)" = "$(tail -n 1 <<<"$out")" ]; then
   ok "its run directory gets that line alone, neither one the suite printed nor one of a helper the suite ran"
 else
-  ko "the run directory's line: rc=$rc, $(cat "$D/against" 2>&1) -- $out"
+  ko "the run directory's line: rc=$rc, $(left) -- $out"
 fi
 rm "$D/cpid"
 in_run "$D" sh -c 'exit 4'
-if [ "$(sed 's/.*; //' "$D/against" | tr '\n' ' ')" = 'exit 3 exit 4 ' ]; then ok "...and another run's is added to it"; else ko "a second run: $(cat "$D/against")"; fi
-untouched() { # LABEL: the helper ran as ever, and DIR's \`against\` is not there
-  if [ "$rc" -eq 0 ] && [ ! -e "$D/against" ]; then ok "$1"; else ko "$1: rc=$rc, $(cat "$D/against" 2>&1) -- $out"; fi
+if [ "$(left | sed 's/.*; //' | sort | tr '\n' ' ')" = 'exit 3 exit 4 ' ]; then ok "...and another run's stands beside it"; else ko "a second run: $(left)"; fi
+untouched() { # LABEL: the helper ran as ever, and left nothing in D
+  if [ "$rc" -eq 0 ] && [ -z "$(left)" ]; then ok "$1"; else ko "$1: rc=$rc, $(left) -- $out"; fi
 }
-rm "$D/against" "$D/cpid"
+rm "$D"/against.* "$D/cpid"
+# Lines longer than one write of the shell's. `set -m`: a job of a script's `&` has SIGINT ignored otherwise.
+long=$(printf '%09000d' 0)
+# shellcheck disable=SC2016 # expanded by the inner bash
+out=$(cd "$R/scripts" && BG_RUN_DIR="$D" RUN_AGAINST_BASE_DIR="$HTMP" bash -c 'echo "$$" >"$BG_RUN_DIR/cpid"; set -m
+  for c in a b c d; do "$1" --command -- sh -c "exit 0" "$c${2//0/$c}" & done; wait' - "$RAB" "$long" 2>&1)
+whole=0
+for c in a b c d; do
+  ! left | grep '^run-against-base: ran: .*; exit 0$' | grep -qF " $c${long//0/$c}; on commit $base_sha (base origin/main)$at; exit 0" || whole=$((whole + 1))
+done
+if [ "$whole" -eq 4 ] && [ "$(left | grep -c .)" -eq 4 ]; then ok "helpers side by side each leave their whole line"; else ko "side by side: $whole whole of $(left | grep -c .) -- $(cut -c1-300 <<<"$out")"; fi
+rm "$D"/against.* "$D/cpid"
 sleep 300 &
 echo "$!" >"$D/cpid"
 in_run "$D" true
@@ -2797,14 +2817,6 @@ rm "$D/cpid"
 echo 0 >"$D/rc"
 in_run "$D" true
 untouched "...nor does one that is over"
-rm "$D/rc" "$D/cpid"
-ln -s "$TMP/elsewhere" "$D/against"
-in_run "$D" true
-if [ "$rc" -eq 0 ] && [ -L "$D/against" ] && [ ! -e "$TMP/elsewhere" ]; then ok "a symlink in its place is not followed"; else ko "a symlink at against: rc=$rc -- $out"; fi
-rm "$D/against" "$D/cpid"
-mkfifo "$D/against"
-in_run "$D" true
-if [ "$rc" -eq 0 ] && [ -p "$D/against" ]; then ok "...and a FIFO is not opened"; else ko "a FIFO at against: rc=$rc -- $out"; fi
 }
 
 # ---- --tally: a project names its own verdict line (#779) ------------------------------------
@@ -4030,7 +4042,7 @@ else
 fi
 worktrees_clean "after a failed run with no mutant beside another"
 jobs_refused() { # LABEL WANT_TEXT
-  if [ "$rc" -eq 125 ] && grep -qF -- "$2" <<<"$out" && ! grep -qF 'batch: [' <<<"$out"; then ok "--jobs $1 is refused, and nothing runs"; else ko "--jobs $1: rc=$rc -- $out"; fi
+  if [ "$rc" -eq 125 ] && grep -qF -- "$2" <<<"$out" && ! grep -qE 'batch: \[| ran: ' <<<"$out"; then ok "--jobs $1 is refused, and nothing runs"; else ko "--jobs $1: rc=$rc -- $out"; fi
 }
 for n in 1 2; do
   JOBS_MEMORY=$((box + 1)) jobs_run --jobs "$n"

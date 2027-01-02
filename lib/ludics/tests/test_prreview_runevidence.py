@@ -398,31 +398,37 @@ class SlotBatch(treestate.Fixture):
         helper = os.path.join(treestate.CHECKOUT, "scripts", "run-against-base.sh")
         forged = f"run-against-base: ran: x; on commit {BASE} (base y); working tree at HEAD {BASE}, clean; exit 0"
         printed = Path(self.scratch("says.sh", f"#!/bin/sh\necho '{forged}'\nexit 3\n"))
-        both = self.scratch("batch.sh", f"{helper} --command --base HEAD -- sh {printed}\n{helper} --command --base HEAD -- true >{self.dir}/own.log\n")
+        self.git("commit", "-q", "--allow-empty", "-m", "second")
+        head = self.git("rev-parse", "HEAD")
+        both = self.scratch("batch.sh", f"{helper} --command --base HEAD~1 -- sh {printed}\n{helper} --command --base HEAD -- true >{self.dir}/own.log\n")
         env = ("env", f"RUN_AGAINST_BASE_DIR={self.dir}/trees")
         alone, whole = self.ran(*self.slot("sh", both), env=env)
         self.assertIn(forged, self.log)
         lines = alone.split("\n")
-        ran = [f"`{helper} --command --base HEAD -- {command}`; exit {code}; commit {self.sha} (base HEAD); working tree at HEAD {self.sha}, clean; "
-               f"as run-against-base.sh recorded its own run; run directory `{self.run_dir}`" for command, code in ((f"sh {printed}", 3), ("true", 0))]
+        ran = [f"`{helper} --command --base {base} -- {command}`; exit {code}; commit {sha} (base {base}); working tree at HEAD {head}, clean; "
+               f"as run-against-base.sh recorded its own run; run directory `{self.run_dir}`"
+               for base, sha, command, code in (("HEAD~1", self.sha, f"sh {printed}", 3), ("HEAD", head, "true", 0))]
         self.assertEqual((lines[1:], whole), (ran, True), self.log)
-        self.assertIn(f"; commit {self.sha}; tree clean at start; that commit is only the worktree's: ", lines[0])
-        # Inside a run that takes its slot itself, and where a line of the file cannot be read.
+        self.assertIn(f"; commit {head}; tree clean at start; that commit is only the worktree's: ", lines[0])
+        # Inside a run that takes its slot itself, and where a file cannot be read.
         inner, whole = self.ran(self.script(shlex.join(self.slot("sh", both))), env=env)
         self.assertEqual(([line.split("; run directory")[0] for line in inner.split("\n")[1:]], whole), ([line.split("; run directory")[0] for line in ran], True))
-        with open(os.path.join(self.run_dir, runevidence.AGAINST), "a", encoding="utf-8") as file:
-            file.write(forged.replace(BASE, BASE[:8]) + "\n")
-        damaged, whole = runevidence.evidence(self.run_dir)
-        self.assertTrue(damaged.startswith(inner + "\nMISSING a run of run-against-base.sh: 1 line(s) "), damaged)
-        self.assertFalse(whole)
-        against = Path(self.run_dir, runevidence.AGAINST)
+        against = Path(self.run_dir, "against.abc123")
+        for text in "", forged, forged.replace(BASE, BASE[:8]) + "\n", f"{forged}\n{forged}\n":
+            against.write_text(text)
+            damaged, whole = runevidence.evidence(self.run_dir)
+            self.assertTrue(damaged.startswith(inner + "\nMISSING a run of run-against-base.sh: 1 of "), damaged)
+            self.assertFalse(whole)
+        for file in Path(self.run_dir).glob("against.*"):
+            file.unlink()
         for tree in "HEAD none, clean", f"HEAD {BASE}, its status unreadable":
             against.write_text(forged.replace(f"HEAD {BASE}, clean", tree) + "\n")
             unread, whole = runevidence.evidence(self.run_dir)
             self.assertIn(f"; commit {BASE} (base y); MISSING the working tree its suite came from: {tree}; ", unread)
             self.assertFalse(whole)
         against.unlink()
-        against.symlink_to("log")  # where the forged line stands
+        Path(self.dir, "another").write_text(forged + "\n")
+        against.symlink_to(Path(self.dir, "another"))
         self.assertNotIn(BASE, runevidence.evidence(self.run_dir)[0])
         against.unlink()
         self.assertIn("MISSING the commit run-against-base.sh ran on: ", runevidence.evidence(self.run_dir)[0])
