@@ -223,7 +223,7 @@ class OwnCheckout(unittest.TestCase):
         stub = "checkout_lock() { echo \"wait $1\"; exit 0; }\n"
         preflight_words = words(farside.PREFLIGHT_ARGS, codex="0", probe="1", probe_timeout="11", fetch_timeout="13", cross="a b",
                                 cross_timeout="20", gh_timeout="30")
-        for script, argv, want in ((farside.REFRESH, refresh, 364), (farside.PREFLIGHT, preflight_words, 364),
+        for script, argv, want in ((farside.REFRESH, refresh, 409), (farside.PREFLIGHT, preflight_words, 409),
                                    (farside.REFRESH, words(farside.REFRESH_ARGS, fetch_timeout="13"), 13)):
             done = subprocess.run(["bash", "-s", "--", *argv], input="BOX=box\n" + NAMED_ARGS + farside.FRESHNESS + stub + script,
                                   capture_output=True, text=True)
@@ -1456,6 +1456,20 @@ class Readings(unittest.TestCase):
         self.assertEqual(preflight_note("no skills field here"), "no skills field here")
         self.assertEqual(preflight_note("PREFLIGHT OK rog skills=abc"), "PREFLIGHT OK rog skills=abc")
 
+    def test_an_ended_codex_login_is_a_line_of_its_own_and_the_launch_goes_on(self) -> None:
+        """ludics#2446: only ENDED gets the line; codex missing, silent or limited is a note, as a sleeping sibling is."""
+        spec = cast(workers.Spec, SimpleNamespace(box="box", host="box", kind="claude", extra=[], no_cross=True))
+        cfg = load_config("/x", {"FLEET_BOXES": "box"}, host="box")
+        ended = f"{farside.CODEX_ENDED} on box: renew it with `codex login`"
+        missing = "(local review: no codex on PATH on box)"
+        for notes, want in (("", ""), (f"({ended})", f"{ended}\n"), (missing, f"preflight note for box/w: {missing}\n"),
+                            (f"(no polkit grant) ({ended}) (x)", f"{ended}\n")):
+            said = io.StringIO()
+            with (self.subTest(notes=notes), contextlib.redirect_stderr(said),
+                  patch.object(workers, "run_preflight", return_value=Done(0, f"PREFLIGHT OK box skills=abc {notes}".strip()))):
+                self.assertIsNone(workers.launch_preflight(cfg, spec, "box/w"))
+            self.assertEqual(said.getvalue(), want)
+
     def test_usage_is_the_header_block_from_usage_through_exit(self) -> None:
         with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as f:
             f.write("#!/usr/bin/env bash\n# intro\n# Usage:\n#   x.sh a\n#bare\n# Exit: 0 ok\n# after\nbody\n")
@@ -2496,6 +2510,55 @@ stop_owned iw-w "$owner"
         rc, err, calls = self.start(["none"] * 9)
         self.assertEqual((rc, err, len(calls)), (1, "server exited unexpectedly\n", 5))
         self.assertEqual((self.runs(), self.sessions(), self.fences()), (0, 0, []))
+
+
+@unittest.skipIf(os.name == "nt", "process groups")
+class CodexAsk(unittest.TestCase):
+    """farside.CODEX_ASK against a codex that answers as 0.180.0 did (preflight.py's CODEX FOR THE LOCAL REVIEW)."""
+
+    DEAD = '{"id":1,"error":{"code":-32603,"message":"failed to fetch codex rate limits: GET usage failed: 401 Unauthorized"}}'
+
+    def ask(self, app: str, turn: str = "", *, bound: str = "20") -> tuple[str, list[str]]:
+        """The word, and which codex commands ran. ``app`` and ``turn`` are shell text."""
+        with tempfile.TemporaryDirectory() as d:
+            fake = Path(d, "codex")
+            fake.write_text(f"#!/bin/sh\necho \"$1\" >> '{d}/ran'\ncase $1 in\n"
+                            f"app-server) while read -r ask; do case $ask in *rateLimits/read*) {app or ':'} ;; esac; done ;;\n"
+                            f"exec) cat > /dev/null; {turn or ':'} ;;\nesac\n")
+            fake.chmod(0o755)
+            done = subprocess.run([sys.executable, "-c", farside.CODEX_ASK, bound], capture_output=True, text=True, timeout=60,
+                                  env={**os.environ, "PATH": f"{d}{os.pathsep}{os.environ['PATH']}"})
+            self.assertEqual((done.returncode, done.stderr), (0, ""))
+            return done.stdout.strip(), Path(d, "ran").read_text().split()
+
+    def test_only_codexs_own_word_makes_a_login_ended_and_only_a_401_costs_a_turn(self) -> None:
+        def says(line: str) -> str:
+            return f"echo '{line}'"
+
+        def failed(why: str) -> str:
+            return says('{"type":"turn.failed","error":{"message":"' + why + '"}}')
+
+        one, both = ["app-server"], ["app-server", "exec"]
+        for name, app, turn, want in (
+                ("works", says('{"id":1,"result":{"ordinaryUsageAllowed":true}}'), "", ("ok", one)),
+                ("an older codex's answer", says('{"id":1,"result":{"rateLimits":{}}}'), "", ("ok", one)),
+                ("over its limit", says('{"id":1,"result":{"ordinaryUsageAllowed":false}}'), "", ("limited", one)),
+                ("no login", says('{"id":1,"error":{"message":"codex account authentication required to read rate limits"}}'), "", ("none", one)),
+                ("offline", says('{"id":1,"error":{"message":"failed to fetch codex rate limits: error sending request"}}'), "", ("unknown", one)),
+                ("no such method", says('{"id":1,"error":{"message":"unknown variant"}}'), "", ("unknown", one)),
+                ("ended", says(self.DEAD), failed("Your access token could not be refreshed. Please log out and sign in again."), ("ended", both)),
+                ("a 401 a turn renews", says(self.DEAD), says('{"type":"turn.completed"}'), ("ok", both)),
+                ("a 401, then another failure", says(self.DEAD), failed("You have hit your usage limit."), ("unknown", both)),
+                ("a 401, then no end of a turn", says(self.DEAD), says('{"type":"error","message":"sign in again"}'), ("unknown", both)),
+                ("noise, then an answer", f"echo noise; echo '[1]'; {says(self.DEAD)}", failed("x"), ("unknown", both)),
+                ("gone without an answer", "exit 3", "", ("unknown", one))):
+            with self.subTest(name):
+                self.assertEqual(self.ask(app, turn), want)
+
+    def test_a_codex_that_does_not_answer_is_unknown_within_the_bound(self) -> None:
+        began = time.monotonic()
+        self.assertEqual(self.ask("sleep 50", bound="1"), ("unknown", ["app-server"]))
+        self.assertLess(time.monotonic() - began, 20)
 
 
 @unittest.skipIf(shutil.which("bash") is None, "no bash")

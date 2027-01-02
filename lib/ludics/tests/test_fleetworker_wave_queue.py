@@ -1341,6 +1341,32 @@ class Queue(DriveCase):
             self.clock += wavedrive.RETRY
             self.assertTrue(told("t50", "2 local changes"), "...as after one that started a worker and left a NOTE")
 
+    def test_an_ended_codex_login_is_attention_once_for_its_box_and_stops_no_launch(self) -> None:
+        """ludics#2446, each tick a driver of its own: what was told is read from the ledger."""
+        def ended(box: str) -> str:
+            return f"preflight note\n{wavedrive.CODEX_ENDED} on {box}: renew it with `codex login`\n"
+
+        def launch(task: str, box: str, said: str, rc: int = 0) -> list[str]:
+            """The attention one launch of ``task`` on ``box`` raised about a login."""
+            self.queue({"task": task, "profile": "sol", "host": box}, capacity={"far": 5, "mac": 5})
+            self.rows, before = [], len(self.attention())
+            self.rc = {"wave launch": rc}
+            self.out = {"wave launch": f"WAVE LAUNCH {task}: launched\n" if rc == 0 else f"LAUNCH REFUSED {box}/w1: a halt\n",
+                        "wave launch stderr": said}
+            self.once()
+            self.assertEqual(self.ledger()[-1], (-1, "launch", "answered" if rc == 0 else "retry"))
+            return [line for line in self.attention()[before:] if wavedrive.CODEX_ENDED in line]
+
+        with self.world():
+            [line] = launch("t50", "far", ended("far"))
+            self.assertIn("CODEX LOGIN ENDED on far: renew it with `codex login`", line)
+            self.assertEqual(launch("t51", "far", ended("far")), [], "once for the box, not at every launch")
+            self.assertEqual(len(launch("t52", "mac", ended("mac"))), 1, "another box is told")
+            self.assertEqual(launch("t53", "far", "", rc=1), [])
+            self.assertEqual(launch("t54", "far", ended("far")), [], "a refused launch without the line says nothing of the login")
+            self.assertEqual(launch("t55", "far", ""), [])
+            self.assertEqual(len(launch("t56", "far", ended("far"), rc=1)), 1, "a login that ends again is told again, by a refused launch too")
+
     def test_an_own_checkout_refusal_names_the_whole_checkout_whatever_the_workers_name(self) -> None:
         self.queue({"task": "t50", "profile": "sol"})
         checkout = "/srv/" + "deep/" * 80 + "ludics"

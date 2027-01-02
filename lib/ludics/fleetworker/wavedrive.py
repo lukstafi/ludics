@@ -775,6 +775,10 @@ by hand past the capacities put 8 workers on a box of 4.
               coordinator's own checkout (preflight.py's THE COORDINATOR'S CHECKOUT, ludics#2179): it
               says nothing of the box, which was not asked. It shuts none and is told once for all
               tasks, until its reason changes or a launch ends otherwise (in memory).
+THE CODEX LOGIN (ludics#2446). A launch whose preflight found the box's Codex login ended says so on a stderr
+line of its own (``farside.CODEX_ENDED``) and goes on. That is attention, non-final, once per box: the ledger line of
+the launch carries ``codex_login`` (``{"box", "ended"}``), and a box is told again only after a launch that
+succeeded there without the line. A driver that stops between the two tells it again.
 A WAKE FOR A LAUNCH (ludics#1862). Only after every awake place fails, try one box with
 room whose probe exited 4 for want of an answer, in THE CHOICE's order.
 Use THE WAKE's endpoint, roster, lease,
@@ -957,6 +961,7 @@ from ludics.fleetworker.assign import (ACTION_REQUIRED_LINE, CLOSE as REQUEST_CL
                                        lease_held, roster_split, wake_argv, wake_plan)
 from ludics.fleetworker.boardstore import LAUNCH_ID
 from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_cpu_on_tokens, box_gpu_tokens
+from ludics.fleetworker.farside import CODEX_ENDED
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS
 from ludics.fleetworker.preflight import OWN_CHECKOUT
@@ -1161,6 +1166,7 @@ def read_text(path: str) -> str:
         return ""
 
 
+CODEX_ENDED_LINE = re.compile(rf"^{CODEX_ENDED} .*$", re.M)  # THE CODEX LOGIN (the header), on a launch's stderr
 LANDED = ("merged", "done")  # the row states of an ``after`` task that let its dependents start
 # A launch its own gates refused before anything started, which may clear (THE QUEUE): the launch
 # verb's refusal, or the base gate's, which is on stderr.
@@ -3608,6 +3614,16 @@ class Driver:
         self.tell_drift(slot, queued, drift)
         return True
 
+    def codex_login(self, slot: Worker, host: str, done: Answer) -> dict[str, Any]:
+        """THE CODEX LOGIN (the header): told when it is news, and the field this launch's ledger line keeps."""
+        known = next((e["codex_login"]["ended"] for e in reversed(self.ledger) if e.get("codex_login", {}).get("box") == host), False)
+        line = CODEX_ENDED_LINE.search(done.err)
+        if line and not known:
+            self.tell(slot, LAUNCH, f"{line.group(0)} (said once for the box; launches there go on)")
+        if line or (known and done.rc == 0):
+            return {"codex_login": {"box": host, "ended": line is not None}}
+        return {}
+
     def tell_drift(self, slot: Worker, queued: Queued, drift: str) -> None:
         """THE DRIVER'S CONFIG's one non-final line, said once per difference: a wave-level key's edit, the same for
         every queued task, or a profile's, the same for every task under it, is one line, not one a task."""
@@ -3849,6 +3865,7 @@ class Driver:
                 raise
             status = read_wave_launch_status(status_file, done.rc, self.wave.wave, queued.task, host, launch_id)
         said = (substitution(done.out).splitlines() or [f"wave launch exit {done.rc}"])[-1]
+        login = self.codex_login(slot, host, done)
         own_told, self.own_told = self.own_told, ""  # kept by the same refusal alone: after any other end it is told again
         if done.rc == 0:
             # PAIRED PLANNING (the header): the planner reads the tree the worker launched from. A driver
@@ -3856,7 +3873,7 @@ class Driver:
             # A task prepared before this tick launches the brief its row records, whatever the entry says.
             mode = row.get("planning", "") if row is not None else queued.mode
             planner = self.start_planner(slot, queued, mode, record.base if record is not None else sha.strip()) if mode in PAIRED else ""
-            return self.note(slot, LAUNCH, "launch", "answered", said + planner, launch_id=launch_id)
+            return self.note(slot, LAUNCH, "launch", "answered", said + planner, launch_id=launch_id, **login)
         # A launch refused past its reservation opens as one refused before it does, on either stream, and a retry
         # would find the reservation spent: the status decides. With none, only stdout's last line is a refusal's.
         outcome = status["outcome"] if status is not None else ""
@@ -3872,7 +3889,7 @@ class Driver:
                                             f" (each task is tried again every {RETRY} s): {why}")
                 self.own_told = why
                 # No try of the task's own: its first refusal past this one is still told.
-                return self.note(slot, LAUNCH, "launch", "retry", said, tries=0, next=until, launch_id=launch_id)
+                return self.note(slot, LAUNCH, "launch", "retry", said, tries=0, next=until, launch_id=launch_id, **login)
             tries = int(last.get("tries", 0)) + 1 if last is not None and last.get("status") == "retry" else 1
             if tries == 1:
                 self.tell(slot, LAUNCH, f"the queued launch was refused and is tried again every {RETRY} s: {said}")
@@ -3880,13 +3897,13 @@ class Driver:
                 self.shut[host] = until
                 self.asleep.discard(host)
             return self.note(slot, LAUNCH, "launch", "retry", said, tries=tries, next=until, launch_id=launch_id,
-                             **({"shut": host} if refusal else {}))
+                             **({"shut": host} if refusal else {}), **login)
         # A SLOT HELD (the header): only wave launch's own refusal is known to have started nothing.
         started_nothing = done.rc == 1 and said.startswith("WAVE LAUNCH REFUSED ")
         # Exit 3 is a worker started: stdout says so, and each NOTE why the rest is not confirmed.
         told = " ".join(filter(None, (refused(done.err), flat(done.out)))) if done.rc == 3 else refusal_of(done, said)
         self.attention(slot, LAUNCH, "launch", f"wave launch exit {done.rc}: {told}; the task is yours from here",
-                       launch_id=launch_id, **({} if started_nothing else {"holds": host}))
+                       launch_id=launch_id, **({} if started_nothing else {"holds": host}), **login)
 
     # --- the loop -----------------------------------------------------------------------------------
 

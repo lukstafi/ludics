@@ -793,11 +793,12 @@ tmux_restart_advice() {
 FRESHNESS = WHOLE_STATUS + FETCH_ORIGIN + r"""# preflight_lock_wait <fetch> <probe> <gh> <cross-box> <siblings>: the seconds to wait for the lock where
 # its holder may be a preflight. It covers everything one may legitimately spend: the fetch, the live probe, one
 # cross-box timeout per sibling, since the reach probes run serially under this lock, and every
-# bounded gh call: gh's stored token, the probe (3) and the tmux server's probe (3).
+# bounded gh call: gh's stored token, the probe (3) and the tmux server's probe (3). The constant holds
+# the 45 s of codex_login_note.
 preflight_lock_wait() {
   local n=0 _s
   for _s in $5; do n=$((n + 1)); done
-  echo $(($1 + $2 + 7 * $3 + 90 + $4 * n))
+  echo $(($1 + $2 + 7 * $3 + 135 + $4 * n))
 }
 checkout_lock() {
   local gitdir
@@ -1204,12 +1205,126 @@ ssh_denied() {
 )
 
 
+# Whether the box's Codex login still works (preflight.py's CODEX FOR THE LOCAL REVIEW has the evidence and
+# the boundary). Argument: the seconds it may take. Prints one word: ok, limited (the account may not run
+# now), none (no ChatGPT login to ask about), ended, or unknown. Nothing codex said is printed.
+CODEX_ASK = r"""import json, os, signal, subprocess, sys, threading, time
+
+end = time.monotonic() + float(sys.argv[1])
+
+
+def talk(args, send, close, seconds, read):
+    # The first word `read` makes of a JSON line `codex <args>` prints, "" at its end or the bound.
+    p = subprocess.Popen(["codex", *args], cwd="/", stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, text=True, errors="replace", start_new_session=True)
+
+    def stop(how):
+        try:
+            os.killpg(p.pid, how)
+        except OSError:
+            pass
+
+    # TERM first: a codex killed while it stores a renewed token would lose the login this asks about.
+    timers = [threading.Timer(max(0.1, seconds), stop, [signal.SIGTERM]),
+              threading.Timer(max(0.1, seconds) + 3, stop, [signal.SIGKILL])]
+    for timer in timers:
+        timer.daemon = True
+        timer.start()
+    try:
+        p.stdin.write(send)
+        p.stdin.flush()
+        if close:
+            p.stdin.close()
+        for line in p.stdout:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            word = read(message) if isinstance(message, dict) else ""
+            if word:
+                return word
+        return ""
+    except OSError:
+        return ""
+    finally:
+        try:
+            p.stdin.close()  # the app server's own signal to end
+        except OSError:
+            pass
+        try:
+            p.wait(3)
+        except subprocess.TimeoutExpired:
+            stop(signal.SIGTERM)
+            try:
+                p.wait(3)
+            except subprocess.TimeoutExpired:
+                pass
+        stop(signal.SIGKILL)
+        for timer in timers:
+            timer.cancel()
+
+
+def limits(message):
+    if message.get("id") != 1:
+        return ""
+    result, error = message.get("result"), message.get("error")
+    if isinstance(result, dict):
+        return "limited" if result.get("ordinaryUsageAllowed") is False else "ok"
+    said = str(error.get("message")) if isinstance(error, dict) else ""
+    if "401 Unauthorized" in said:
+        return "refused"
+    return "none" if "authentication required" in said else "unknown"
+
+
+def turn(message):
+    if message.get("type") == "turn.completed":
+        return "ok"
+    if message.get("type") != "turn.failed":
+        return ""
+    error = message.get("error")
+    said = str(error.get("message")) if isinstance(error, dict) else ""
+    return "ended" if "access token could not be refreshed" in said or "sign in again" in said else "unknown"
+
+
+asks = [{"id": 0, "method": "initialize", "params": {"clientInfo": {"name": "fleet-preflight", "version": "0"}}},
+        {"method": "initialized"}, {"id": 1, "method": "account/rateLimits/read", "params": None}]
+try:
+    word = talk(["app-server"], "".join(json.dumps(ask) + "\n" for ask in asks), False, (end - time.monotonic()) / 2, limits)
+    if word == "refused":
+        word = talk(["exec", "--json", "--ephemeral", "--skip-git-repo-check", "-C", "/", "-c", "model_reasoning_effort=low", "-"],
+                    "Reply with the single word ok.", True, end - time.monotonic(), turn)
+except OSError:
+    word = ""
+print(word or "unknown")
+"""
+
+# The note preflight's OK line carries for a worker that is no Codex one: "" when Codex answers for the login.
+# CODEX_ENDED opens the one note that reaches the coordinator as a line of its own (workers.py, wavedrive.py).
+# 45 s bounds the 30 s of CODEX_ASK with its two stops; preflight_lock_wait counts it.
+CODEX_ENDED = "CODEX LOGIN ENDED"
+CODEX_LOGIN = (
+    "codex_ask=" + shlex.quote(CODEX_ASK) + r"""
+codex_login_note() {
+  tmux_run command -v codex >/dev/null 2>&1 || { printf '%s' "local review: no codex on PATH on $BOX"; return; }
+  case "$(tmux_run bounded 45 "$1" -c "$codex_ask" 30 | tail -n1)" in
+    ok) ;;
+    ended) printf '%s' """
+    + f'"{CODEX_ENDED} on $BOX: '
+    + r"""the local review of every worker there fails until someone renews the login on that box with \`codex login\`, or over ssh with \`codex login --device-auth\`" ;;
+    limited) printf '%s' "local review: codex on $BOX is over its usage limit" ;;
+    none) printf '%s' "local review: codex on $BOX has no ChatGPT login to ask about" ;;
+    *) printf '%s' "local review: codex on $BOX did not say whether its login works" ;;
+  esac
+}
+"""
+)
+
 # Far-side skill-freshness preflight (ludics-lite#3), after FRESHNESS, ghprobe and FLEET_PYTHON.
 # Args: PREFLIGHT_ARGS, then the CLI args. Exit 0 with a
 # PREFLIGHT OK line, 1 with the refusal. `launch` runs it on the box before every worker, so the
 # per-launch refusal the skill promises is enforced here rather than remembered.
 PREFLIGHT_ARGS = NamedArgs("preflight", "codex probe probe_timeout fetch_timeout cross cross_timeout gh_timeout", rest=True)
-PREFLIGHT = SSH_REFUSED + PREFLIGHT_ARGS.take + r"""# "$@" is now the CLI args the worker will run with (launch's `-- <args>`; ludics#539).
+PREFLIGHT = SSH_REFUSED + CODEX_LOGIN + PREFLIGHT_ARGS.take + r"""# "$@" is now the CLI args the worker will run with (launch's `-- <args>`; ludics#539).
 refuse=""
 note() { refuse="$refuse; $*"; }
 # One preflight per box at a time: a parallel group launched together would otherwise race
@@ -1563,7 +1678,9 @@ if [ -n "$refuse" ]; then
   printf '%s\n' "PREFLIGHT REFUSED $BOX: ${refuse#; }${other:+ (changes outside the served tree, ignored: $other)}"
   exit 1
 fi
-printf '%s\n' "PREFLIGHT OK $BOX skills=$(echo "$head" | cut -c1-9)${other:+ (changes outside the served tree, ignored: $other)}${cross_down:+ (cross-box unreachable, asleep or off the network:$cross_down)}${cross_unnamed:+ (cross-box unresolved, check the name, its ssh config entry and the name resolution on $BOX:$cross_unnamed)}${gh_down:+ (GitHub unreachable from $BOX: $gh_down)}${sleep_guard:+ ($sleep_guard)}${codex_seen:+ ($codex_seen)}"
+codex_login=""
+if [ "$probe" = 1 ]; then case "$codex" in 0|gemini) codex_login=$(codex_login_note "$py") ;; esac; fi
+printf '%s\n' "PREFLIGHT OK $BOX skills=$(echo "$head" | cut -c1-9)${other:+ (changes outside the served tree, ignored: $other)}${cross_down:+ (cross-box unreachable, asleep or off the network:$cross_down)}${cross_unnamed:+ (cross-box unresolved, check the name, its ssh config entry and the name resolution on $BOX:$cross_unnamed)}${gh_down:+ (GitHub unreachable from $BOX: $gh_down)}${sleep_guard:+ ($sleep_guard)}${codex_seen:+ ($codex_seen)}${codex_login:+ ($codex_login)}"
 """
 
 

@@ -1087,7 +1087,16 @@ cat > "$TMP/bin/codex" <<'EOF'
 #!/usr/bin/env bash
 [ "$1" = login ] && { [ -z "${SHIM_CODEX_LOGIN_DOWN:-}" ]; exit $?; }
 [ "$1" = --version ] && { echo "codex-cli 0.0.0-shim"; exit 0; }
+# The preflight's question about the login (ludics#2446): SHIM_CODEX_DOWN and SHIM_CODEX_ENDED answer it 401.
+if [ "$1" = app-server ]; then
+  while IFS= read -r ask; do case "$ask" in *account/rateLimits/read*)
+    if [ -n "${SHIM_CODEX_DOWN:-}${SHIM_CODEX_ENDED:-}" ]; then echo '{"id":1,"error":{"code":-32603,"message":"GET usage failed: 401 Unauthorized"}}'
+    else echo '{"id":1,"result":{"ordinaryUsageAllowed":true}}'; fi ;;
+  esac; done
+  exit 0
+fi
 [ "$1" = exec ] && shift
+if [ -n "${SHIM_CODEX_ENDED:-}" ]; then echo '{"type":"turn.failed","error":{"message":"Your access token could not be refreshed. Please log out and sign in again."}}'; exit 1; fi
 case " $* " in *" -C / "*) case " $* " in *" --skip-git-repo-check "*) ;; *) echo "Not inside a trusted directory and --skip-git-repo-check was not specified." >&2; exit 1 ;; esac ;; esac
 if [ -n "${SHIM_CODEX_DOWN:-}" ]; then printf '{"type":"thread.started","thread_id":"x"}\n{"type":"turn.failed","error":{"message":"401 Unauthorized"}}\n'; exit 1; fi
 tid=""; out=""
@@ -2257,6 +2266,14 @@ expect "clean main passes for codex (live probe via shim)" 0 "PREFLIGHT OK" -- "
 expect "...naming the codex a tmux session resolved, and its version" 0 "PREFLIGHT OK.*(codex in a tmux session: .*/bin/codex (codex-cli 0.0.0-shim))" -- "$FW" preflight testbox --codex --no-cross
 expect "a model the box's codex cannot serve refuses the codex preflight given those args" 1 "codex cannot run headless in a tmux session with -m gpt-unservable: \"message\":\"The gpt-unservable model is not supported\"" -- \
   "$FW" preflight testbox --codex --no-cross -- -m gpt-unservable
+# ludics#2446: a worker that is no Codex one needs the box's codex too, for its local review. Never a refusal.
+expect "a Claude worker's preflight says nothing of a codex login that works" 0 "PREFLIGHT OK testbox skills=[0-9a-f]*$" -- "$FW" preflight testbox --no-cross
+expect "an ended codex login is noted with the box and the repair, and refuses nothing" 0 "PREFLIGHT OK.*(CODEX LOGIN ENDED on testbox: .*\`codex login\`" -- \
+  env SHIM_CODEX_ENDED=1 "$FW" preflight testbox --no-cross
+expect "...nor the preflight of a Gemini worker" 0 "PREFLIGHT OK.*(CODEX LOGIN ENDED on testbox: " -- env SHIM_CODEX_ENDED=1 "$FW" preflight testbox --gemini --no-cross
+expect "a codex whose turn fails otherwise is no ended login" 0 "PREFLIGHT OK.*(local review: codex on testbox did not say whether its login works)" -- \
+  env SHIM_CODEX_DOWN=1 "$FW" preflight testbox --no-cross
+expect "--no-probe asks codex nothing" 0 "PREFLIGHT OK testbox skills=[0-9a-f]*$" -- env SHIM_CODEX_ENDED=1 "$FW" preflight testbox --no-probe --no-cross
 expect "codex args go with --codex only" 2 "goes with --codex" -- "$FW" preflight testbox --no-cross -- -m gpt-6.1-sol
 # ludics#1490: zsh's unsplit `$a` made one box word of "<box> --codex"; ssh refused it as a host name and
 # the 255 read as UNREACHABLE. A box word outside the fleet is refused by name, before any ssh.
@@ -3075,6 +3092,11 @@ settle w-cross
 expect "...and which sibling's name ssh refused" 0 "preflight note for testbox/w-unnamed: (cross-box unresolved, check the name, .*: otherbox(ssh: Could not resolve hostname otherbox: " -- \
   env FLEET_BOXES="testbox otherbox" SHIM_SSH_UNRESOLVED=otherbox SHIM_SSH_UNRESOLVED_FOR=exit "$FW" launch testbox w-unnamed --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
 settle w-unnamed
+# ludics#2446: on a stderr line of its own, which `wave drive` reads, beside a launch that goes on.
+expect "launch says that the box's codex login has ended, and still launches" 0 "LAUNCHED testbox/w-codexless " -- \
+  env SHIM_CODEX_ENDED=1 "$FW" launch testbox w-codexless --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" --no-cross
+grep -q "^CODEX LOGIN ENDED on testbox: " <<<"$out" && ok "...on a line of its own" || ko "the launch said: $out"
+settle w-codexless
 echo x >> "$repo/ship-pr/SKILL.md"
 expect "launch runs the preflight on the box and refuses a dirty served tree" 1 "LAUNCH REFUSED testbox/w1: PREFLIGHT REFUSED testbox: 1 local change(s) in the served tree" -- \
   "$FW" launch testbox w1 --target-repo example/project --kind claude --brief "$brief" --repo "$proj" --branch claude/w1

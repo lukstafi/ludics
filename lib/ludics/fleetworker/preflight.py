@@ -30,6 +30,26 @@ A GITHUB TOKEN IN THE ENVIRONMENT (ludics#588) refuses, in the session or in the
 worker would start in. ``farside.PREFLIGHT``'s THE TOKEN IN THE ENVIRONMENT states the boundary, a
 token set for one call and a CI runner's included.
 
+CODEX FOR THE LOCAL REVIEW (ludics#2446). Every kind of worker is asked for a local Codex review before
+its PR opens, so the preflight of a Claude or Gemini CLI worker asks the box's codex whether its login
+still works. It never refuses: the worker can go on, and its PR has its other reviews.
+  - THE ASK (``farside.CODEX_ASK``) is ``account/rateLimits/read`` of ``codex app-server``: an authenticated
+    read, under a second, that costs no model turn. ``codex login status`` cannot stand in for it, nor can
+    ``codex doctor``: with an invalid token in a throwaway CODEX_HOME both exit 0, the first saying "Logged
+    in using ChatGPT" (codex-cli 0.180.0), where this read answers 401.
+  - A 401 alone is not taken for an ended login, since a turn may still renew the token. It is followed by
+    one short ``codex exec`` turn, and only codex's own "could not be refreshed" or "sign in again" there is
+    ENDED. So a model turn is spent only where a 401 was the token's alone.
+  - ENDED is a ``farside.CODEX_ENDED`` note with the box and the repair, which ``launch`` repeats as a stderr
+    line of its own and ``wave drive`` as attention. Every other answer that is not "works" (codex missing, no
+    ChatGPT login, over its limit, no answer in 30 s) is a ``local review:`` note.
+  - Every launch asks afresh and no answer is kept, so none can be old.
+  - NOT ASKED: a Codex worker's box (its live turn refuses already), the ``--native-*`` modes and
+    ``--no-probe``. An API-key login cannot be asked this way and reads as no ChatGPT login.
+  - It is asked where the live Claude probe runs (``tmux_run``), not in a tmux session. A CODEX_HOME that only
+    the tmux server or a shell's startup file sets names another login, which this does not see.
+  - Codex's own words are never printed.
+
 COORDINATOR CHECK. ``preflight <box> --planner <wave.json> [--mode none|paired|paired+critique]
 [--model <m>] [--effort <e>] [--critic-model <m>] [--critic-effort <e>]`` runs in the coordinator's own session on the wave's agent host.
 It probes the wave's reviewers and, for paired modes, requires a planner for each worker kind.

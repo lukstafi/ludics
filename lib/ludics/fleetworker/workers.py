@@ -193,6 +193,9 @@ def _unreachable(done: Done, verb: str, what: str, tail: str = "") -> int:
     return 4
 
 
+CODEX_ENDED_NOTE = re.compile(rf"\(({farside.CODEX_ENDED} [^()]*)\)")
+
+
 def preflight_note(pf: str) -> str:
     """``${pf#*skills=* }``: the OK line past its ``skills=<sha> `` field (the notes it carries)."""
     start = pf.find("skills=")
@@ -469,8 +472,11 @@ def launch_preflight(cfg: Config, spec: Spec, label: str) -> int | None:
     # cross-box leg: a sibling that did not answer, or whose name ssh refused. Said on stderr, so
     # the LAUNCHED line stays the
     # one thing on stdout.
-    if "cross-box unreachable" in pf or "cross-box unresolved" in pf or "GitHub unreachable" in pf:
+    if any(note in pf for note in ("cross-box unreachable", "cross-box unresolved", "GitHub unreachable", "(local review: ")):
         err(f"preflight note for {label}: {preflight_note(pf)}")
+    ended = CODEX_ENDED_NOTE.search(pf)
+    if ended:
+        err(ended[1])  # a line of its own, which wavedrive.py reads (its THE CODEX LOGIN)
     return None
 
 
