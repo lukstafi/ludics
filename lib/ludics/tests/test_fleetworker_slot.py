@@ -2425,7 +2425,8 @@ class RegistryUnread(unittest.TestCase):
                 now[0] += seconds
 
             out, err = io.StringIO(), io.StringIO()
-            with mock.patch.object(slot, "listing", listing), mock.patch.object(slot, "registry_source"), \
+            outside = {k: v for k, v in os.environ.items() if k not in ("FLEET_SLOT_HELD", "FLEET_MEASUREMENT_HELD")}
+            with mock.patch.dict(os.environ, outside, clear=True), mock.patch.object(slot, "listing", listing), mock.patch.object(slot, "registry_source"), \
                     mock.patch.object(slot, "release_waiter"), \
                     mock.patch.object(slot, "take_slot", side_effect=cli.Exit(0)), \
                     mock.patch.object(slot.time, "sleep", sleep), mock.patch.object(slot.time, "monotonic", lambda: now[0]), \
