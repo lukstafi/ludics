@@ -45,10 +45,17 @@ told. A runner that used a directory for a second run would have to remove ``exi
 Any other path is named as not read. The run directory of the slot batch around a test runner has the facts.
 
 ANOTHER TREE (ludics#2402). ``scripts/run-against-base.sh`` runs a suite in a tree of its own, so the commit of a batch, a
-hold or a project's record that runs it is the worktree's alone: the evidence says so, and that the commit that ran is missing. Its lines in the log name that
-one, in short. It is looked for by its name, as a whole file name, in the command's words, and a slot's or a leg's record says
+hold or a project's record that runs it is the worktree's alone, and the evidence says so. The commit that ran is told by the run
+directory's files ``against.XXXXXX`` (``AGAINST``; ludics#2438), in one of which each run of the helper leaves its closing line as it
+ends, whatever its status: one more line of evidence for each, after the others, in the order they ended. Each is a regular file with
+that whole line and nothing else; a link of such a name is not read. The log has that line too, but a suite can print one like it, so it
+is never read there; a suite's output reaches no file but the log, and the helper gives the suite no ``BG_RUN_DIR``, so one
+that the suite runs itself adds nothing. Which of a run's several batches a line is of is not told. Where there is no such line, that commit
+is missing: a helper from before the file, one on the far side of a leg, in a hold's or a project's record, refused before it made its
+tree, or killed. Beside another's line, such a run is not noticed. A command that runs the helper is told by
+its name, as a whole file name, in the command's words, and a slot's or a leg's record says
 whether the text of its script has it (runfacts.py's ``own_tree``): a command that only reads that file is told of too. One started
-from any other file is not seen, nor one in a script whose record is an older launcher's.
+from any other file is not seen, nor one in a script whose record is an older launcher's; its lines are read all the same.
 
 THE LOG IS NO SOURCE of a slot's or a leg's facts: it has them beside the command's own text and output, which may
 quote any line of the wrapper's, and nothing marks which is which.
@@ -110,6 +117,10 @@ _CLOSING = re.compile(
     rf"merge-build --(?:recheck|plan)-only: head {SHA}, base {SHA} \(.*\), exit (?P<exit>[0-9]+),"
     r" (?:run directory (?P<directory>.*)|no run directory .*)"
 )
+AGAINST = re.compile(r"against\.[A-Za-z0-9]{6}")
+# run-against-base.sh's THE CLOSING LINE.
+_AGAINST = re.compile(rf"run-against-base: ran: (?P<command>.+); on (?P<commit>commit {SHA} \(.+\)); working tree at "
+                      rf"(?P<tree>HEAD (?:{SHA}|none)(?:, clean| with uncommitted changes|, its status unreadable)); (?P<exit>exit [0-9]+)\n")
 CI_RUN = "checks: run="
 _CI_TRAILER = re.compile(r"checks: (verdict=[a-z]+(?: runners=(?:no-runner|never-started|no-runner,never-started))?"
                          r" branch=(?:current|behind|unread))")
@@ -289,45 +300,66 @@ def script_facts(batch: Mapping[str, Any], directory: str) -> list[str]:
     return [which, missing(f"the contents of {it}", f"the run directory's `{runfacts.SCRIPT}` is not that file, or there is none")]
 
 
-def another_tree(words: Sequence[str], own_tree: object = None) -> list[str]:
-    """That the commit told is not the one that ran, of a command that runs a suite elsewhere (ANOTHER TREE)."""
+def another_tree(words: Sequence[str], own_tree: object = None, told: bool = False) -> list[str]:
+    """That the commit told is not the one that ran, of a command that runs a suite elsewhere (ANOTHER TREE).
+    ``told``: lines of ``AGAINST`` follow."""
     if own_tree is not True and not any(map(runfacts.OWN_TREE.search, words)):
         return []
+    if told:
+        return ["that commit is only the worktree's: each run-against-base.sh that made its tree and was not killed has a line below"]
     return [missing("the commit run-against-base.sh ran on", "it runs a suite in a tree of its own, whose base its lines"
                                                              " in the log name; the commit of this line is only the worktree's")]
 
 
-def commit_facts(batch: Mapping[str, Any], why: str) -> list[str]:
-    return [*tree_facts(batch.get("commit"), batch.get("tree"), why), *another_tree(batch["command"], batch.get("own_tree"))]
+def against_lines(directory: str, where: str) -> tuple[list[tuple[str, bool]], int]:
+    """A line for each run of run-against-base.sh that ``AGAINST`` states and one for what of it cannot be read, and how
+    many files of that name there are."""
+    try:
+        paths = [os.path.join(directory, name) for name in os.listdir(directory) if AGAINST.fullmatch(name)]
+        # The helper makes no link, so one there leads to another run's line, or to the log.
+        files = sorted((os.stat(path).st_mtime_ns, path) for path in paths if os.path.isfile(path) and not os.path.islink(path))
+    except OSError as exc:
+        return [joined([missing("whether run-against-base.sh ran", f"the run directory's files cannot be listed ({exc.strerror})"), where])], 0
+    read = [found for _, path in files if (found := _AGAINST.fullmatch(text_of(directory, os.path.basename(path)) or ""))]
+    told = [joined([span(found["command"]), found["exit"], plain(found["commit"]),
+                    missing("the working tree its suite came from", found["tree"]) if re.search("HEAD none|unreadable$", found["tree"]) else
+                    f"working tree at {found['tree']}", "as run-against-base.sh recorded its own run", where]) for found in read]
+    if unread := len(files) - len(read):
+        told.append(joined([missing("a run of run-against-base.sh", f"{unread} of the run directory's files `against.*` cannot be read"), where]))
+    return told, len(files)
 
 
-def inner_line(batch: Mapping[str, Any], which: str, status: str, where: str) -> tuple[str, bool]:
+def commit_facts(batch: Mapping[str, Any], why: str, told: bool) -> list[str]:
+    return [*tree_facts(batch.get("commit"), batch.get("tree"), why), *another_tree(batch["command"], batch.get("own_tree"), told)]
+
+
+def inner_line(batch: Mapping[str, Any], which: str, status: str, where: str, told: bool) -> tuple[str, bool]:
     """One batch inside a run (runfacts.py, AN INNER BATCH)."""
     code = batch.get("exit")
     ran = f"exit {code}" if type(code) is int and 0 <= code <= 255 else missing(
         "the batch's exit status", "its slot recorded no end, so it still ran or was killed")
     facts = [span(shell_line(batch["command"])), *script_facts(batch, ""), f"a slot batch inside this run, {which}, {INNER_ALONE}", ran,
-             *commit_facts(batch, str(batch.get("untold"))), box_fact(batch.get("box"))]
+             *commit_facts(batch, str(batch.get("untold")), told), box_fact(batch.get("box"))]
     if status != ran:
         facts.append(f"the run's own {status}" if status.startswith("exit ") else status)
     return joined([*facts, where])
 
 
-def inner_lines(directory: str, status: str, where: str) -> tuple[list[tuple[str, bool]], int]:
+def inner_lines(directory: str, status: str, where: str, told: bool) -> tuple[list[tuple[str, bool]], int]:
     """The lines of a run's inner batches and of what of them cannot be read, and how many batches they tell."""
     batches, unread = runfacts.inner_batches(directory)
-    lines = [inner_line(batch, f"{n} of the {len(batches)} it recorded", status, where) for n, batch in enumerate(batches, 1)]
+    lines = [inner_line(batch, f"{n} of the {len(batches)} it recorded", status, where, told) for n, batch in enumerate(batches, 1)]
     if unread:
         lines.append(joined([missing(f"{'another' if batches else 'a'} slot batch's facts", f"{unread} line(s) of the run directory's `{runfacts.INNER}`"
                                      " cannot be read"), where]))
     return lines, len(batches)
 
 
-def batch_facts(batch: Mapping[str, Any], status: str, directory: str) -> list[str]:
+def batch_facts(batch: Mapping[str, Any], status: str, directory: str, told: bool) -> list[str]:
     """What the slot batch or the leg that was the whole run left (runfacts.py)."""
     facts = [span(shell_line(batch["command"])), *script_facts(batch, directory)]
     if batch["kind"] == "slot":
-        return [*facts, status, *commit_facts(batch, str(batch.get("untold"))), box_fact(batch.get("box"))]
+        return [*facts, status, *commit_facts(batch, str(batch.get("untold")), told), box_fact(batch.get("box"))]
     code = batch.get("exit")
     ran = f"exit {code}" if type(code) is int and 0 <= code <= 255 else missing("the runner's exit status", "not in the leg's report")
     facts.append(ran)
@@ -335,7 +367,7 @@ def batch_facts(batch: Mapping[str, Any], status: str, directory: str) -> list[s
         facts.append(f"the leg's own {status}" if status.startswith("exit ") else status)
     if control := batch.get("control"):
         facts.append(f"--control {span(shell_line([str(control)]))} asked for: the log says whether it ran, and its verdict")
-    return [*facts, *commit_facts(batch, "not in the leg's report"), box_fact(batch.get("box"))]
+    return [*facts, *commit_facts(batch, "not in the leg's report", told), box_fact(batch.get("box"))]
 
 
 def text_of(directory: str, name: str) -> str | None:
@@ -391,7 +423,7 @@ def last_lines(path: str) -> list[str]:
 
 
 def evidence(directory: str) -> tuple[str, bool]:
-    """The directory's line, or one for each batch inside its run, and whether they hold every fact."""
+    """The directory's line, or one for each batch inside its run, those of ``AGAINST``, and whether they hold every fact."""
     # As given: collapsing a `..` that follows a symlink would name another run's directory.
     directory = os.path.join(os.getcwd(), directory)
     log = os.path.join(directory, "log")
@@ -414,18 +446,19 @@ def evidence(directory: str) -> tuple[str, bool]:
     batch = runfacts.whole_run(directory)
     closing, wait = _CLOSING.fullmatch(ending[-1]), ci_wait(ending, directory)
     facts = merged_facts(closing, status, directory) if closing else ci_facts(*wait, status) if wait else []
+    against, told = against_lines(directory, where)
     inner, batches = list[tuple[str, bool]](), 0
     if batch is not None:
-        facts += [*batch_facts(batch, status, directory), where]
+        facts += [*batch_facts(batch, status, directory, told > 0), where]
     else:
-        inner, batches = inner_lines(directory, status, where)
+        inner, batches = inner_lines(directory, status, where, told > 0)
         if wait:
             facts.append(where)
     if not facts and not batches:
         facts = [missing(FACTS, "no files of the run directory show that one slot batch or one leg was the whole run,"
                                 " and the log cannot show which of its lines are the wrapper's; a command run as `fleet-worker.sh"
                                 " execution slot --own-checkout <dir> -- <command>` leaves them"), status, where]
-    lines = [joined(facts), *inner] if facts else inner
+    lines = [*([joined(facts)] if facts else []), *inner, *against]
     return "\n".join(line for line, _ in lines), all(whole for _, whole in lines)
 
 

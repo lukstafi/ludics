@@ -603,6 +603,7 @@ scripts/run-python-tests.py
     lib/ludics/tests/test_suitetrace.py
 
 scripts/run-against-base.sh
+    lib/ludics/tests/test_prreview_runevidence.py
     scripts/test-run-against-base.sh
     scripts/test-check-ps-pipes.sh
 

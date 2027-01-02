@@ -84,6 +84,11 @@
 #     `=`, through a symlink or in another case too, exits 125 with the spelling from the root and runs
 #     nothing, in a plain run, --mutate, a batch (a mutant's `args` included) and the command form; one to
 #     a build output reaches the suite (#2431);
+#   - a run that made its tree ends with a line of its own naming the full commit it ran on, or the snapshot,
+#     the working tree's HEAD and state, and the exit status, a refusal and a TERM included; a batch has one; in a
+#     bg-run.sh run it is in a file of its own in the run directory too, which no output of the suite and no helper
+#     that the suite runs reaches, and helpers side by side each leave theirs whole (#2438);
+#   - red lines are those of the command's own output: this helper's words after an unended last line are none (#2438);
 #   - a mutant whose build failed, by a line that --build-failed or RUN_AGAINST_BASE_BUILD_FAILED names, is
 #     reported so, in either form of batch, with the exit status it has without the option (#2411);
 #   - --mutants <file> runs one mutant per line (comments and blanks skipped) and reports each as
@@ -150,6 +155,8 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG
 # So do the helper's own settings, which its batch over this suite hands down: a case sets its own.
 unset RUN_AGAINST_BASE_DIR RUN_AGAINST_BASE_TIMEOUT RUN_AGAINST_BASE_TALLY RUN_AGAINST_BASE_RED RUN_AGAINST_BASE_BUILD_FAILED \
   RUN_AGAINST_BASE_GRACE RUN_AGAINST_BASE_TEE_DRAIN RUN_AGAINST_BASE_CAP_FLOOR RUN_AGAINST_BASE_MEMORY
+# And the run directory of this suite's own batch: each helper below would leave its closing line there (#2438).
+unset BG_RUN_DIR
 # And a startup file: every bash below would run it first, and one that prints would stand in what a
 # case reads, the SIGINT probe's output first of all (#2183).
 unset BASH_ENV
@@ -172,6 +179,7 @@ SECTIONS=(
   "python suites"
   "command form"
   "caller's environment"
+  "closing line"
   "tally"
   "mutants (sed lines)"
   "mutants (signals)"
@@ -910,12 +918,20 @@ for kind in empty gone going; do
 done
 run_half 99 empty test-toy.sh
 if [ "$rc" -eq 125 ] && [ "$adds" -eq 5 ] && grep -qF 'git worktree add failed for origin/main' <<<"$out" \
-  && grep -qF '/worktrees/half/commondir' <<<"$out"; then
+  && grep -qF '/worktrees/half/commondir' <<<"$out" && ! grep -qF ' ran: ' <<<"$out"; then
   ok "a commondir that stays empty is refused with 125 after five adds, and named"
 else
   ko "a commondir that stays empty: rc=$rc after $adds adds -- $out"
 fi
 worktrees_clean "after a commondir that stays empty"
+# A batch whose first run made no tree ran on no commit either (#2438).
+printf '%s\n' 'lib.sh s/+/-/' >"$BM"
+run_half 99 empty test-toy.sh --mutants "$BM"
+if [ "$rc" -eq 125 ] && grep -qF 'refused, exit 125: git worktree add failed' <<<"$out" && ! grep -qF ' ran: ' <<<"$out"; then
+  ok "...and a batch none of whose runs made a tree names no commit"
+else
+  ko "a batch with no tree: rc=$rc after $adds adds -- $out"
+fi
 # Any other failure is refused at the first add. First, a commondir git may not read; root may read it
 # whatever its mode, so there is no such file to try there.
 : >"$TMP/sealed" && chmod 000 "$TMP/sealed"
@@ -1960,7 +1976,7 @@ run_py lib/toy/tests/test_calc.py --base fixed -v -k no_such_test
 if [ "$rc" -eq 125 ] \
   && grep -qF -- 'run the module without -k:' <<<"$out" \
   && grep -qF -- 'lib/toy/tests/test_calc.py --base fixed -v' <<<"$out" \
-  && ! grep -qF -- '-k no_such_test' <<<"$out" \
+  && ! grep -vF 'run-against-base: ran: ' <<<"$out" | grep -qF -- '-k no_such_test' \
   && ! grep -qF 'run-against-base: exit 5 on' <<<"$out"; then
   ok "lib/ unittest exit 5 from an unmatched -k exits 125 suggesting the module without -k"
 else
@@ -2088,7 +2104,7 @@ run_py lib/toy/tests/test_imports.py -k test_module -k test_name
 if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: exit 1 on origin/main: FAILED (errors=2)' <<<"$out" \
   && grep -qxF "run-against-base: note: ERROR test_module (toy.tests.test_imports.T.test_module) stopped at an import and tested nothing: its traceback is in unittest's report above" <<<"$out" \
   && grep -qF 'note: ERROR test_name (toy.tests.test_imports.T.test_name) stopped at an import' <<<"$out" \
-  && tail -n 1 <<<"$out" | grep -qF 'note: 2 of 2 red tests stopped at an import -- nothing was tested, so this run is NO control: if the change adds or changes that module, --also <its file> carries it'; then
+  && tail -n 2 <<<"$out" | grep -qF 'note: 2 of 2 red tests stopped at an import -- nothing was tested, so this run is NO control: if the change adds or changes that module, --also <its file> carries it'; then
   ok "a base run red only on import errors names each, says it is no control and how to carry the module"
 else
   ko "a run red only on import errors: rc=$rc -- $out"
@@ -2670,7 +2686,7 @@ section "caller's environment" && {
 # Every word of the helper's text, its comments' too, that no program below reads for itself, the helper's settings included: a superset
 # of the names it assigns, which a name added later joins with no edit here.
 names=$(LC_ALL=C grep -oE '[A-Za-z_][A-Za-z0-9_]*' "$RAB" | sort -u \
-  | grep -vxE '_|BASH.*|SHELLOPTS|IFS|P?PID|E?UID|(OLD)?PWD|SHLVL|PATH|HOME|TMPDIR|CDPATH|ENV|LANG.*|LC_.*|GIT_.*|XDG_.*|PYTHON.*|RUN_AGAINST_BASE_(DIR|TIMEOUT|TALLY|RED|BUILD_FAILED|GRACE|TEE_DRAIN|CAP_FLOOR|MEMORY|SELF|MUTANT|PYTHON|WORDS|OUTPUT)|SECONDS|RANDOM|POSIX.*' | tr '\n' ' ')
+  | grep -vxE '_|BASH.*|SHELLOPTS|IFS|P?PID|E?UID|(OLD)?PWD|SHLVL|PATH|HOME|TMPDIR|CDPATH|ENV|LANG.*|LC_.*|GIT_.*|XDG_.*|PYTHON.*|BG_RUN_DIR|RUN_AGAINST_BASE_(DIR|TIMEOUT|TALLY|RED|BUILD_FAILED|GRACE|TEE_DRAIN|CAP_FLOOR|MEMORY|SELF|MUTANT|PYTHON|WORDS|OUTPUT)|SECONDS|RANDOM|POSIX.*' | tr '\n' ' ')
 missing=
 for name in RED TIMEOUT SELF TOP OPTS RUN WT SCRATCH BM_JOBS MUTANTS_FILE RUN_AGAINST_BASE_ENV base child i; do
   case " $names" in *" $name "*) ;; *) missing="$missing $name" ;; esac
@@ -2714,6 +2730,100 @@ if env BASHOPTS=nocasematch bash -c '[[ a == A ]]'; then
   out=$(cd "$R/scripts" && env BASHOPTS=nocasematch RUN_AGAINST_BASE_DIR="$HTMP" "$RAB" --command -- bash -c '[[ a == A ]] && echo MATCHED' 2>&1)
   if grep -qxF MATCHED <<<"$out"; then ok "a run gives the command the shell options that the caller exported"; else ko "exported shell options -- $out"; fi
 fi
+}
+
+# ---- the closing line names the commit (#2438) ---------------------------------------------------
+section "closing line" && {
+base_sha=$(git -C "$R" rev-parse 'origin/main^{commit}')
+head_sha=$(git -C "$R" rev-parse HEAD)
+closes() { # LABEL WANT_RC CLOSING: one closing line, the output's last, which is an extended regular expression
+  if [ "$rc" -eq "$2" ] && [ "$(grep -c '^run-against-base: ran: ' <<<"$out")" -eq 1 ] && tail -n 1 <<<"$out" | grep -qxE -- "run-against-base: ran: $3"; then
+    ok "$1"
+  else
+    ko "$1: rc=$rc -- $out"
+  fi
+}
+at="; working tree at HEAD $head_sha with uncommitted changes"
+run_rab --command -- sh -c 'exit 7'
+closes "a run ends with the full commit it ran on and its exit status" 7 ".*/run-against-base.sh --command -- sh -c exit\\\\ 7; on commit $base_sha \(base origin/main\)$at; exit 7"
+run_rab --command --mutate lib.sh 's/+/-/' -- sh -c 'echo "TREE $(git rev-parse HEAD)"'
+closes "a mutant's names the snapshot" 0 ".*; on commit $(sed -n 's/^TREE //p' <<<"$out") \(a snapshot of HEAD with its uncommitted tracked edits\)$at; exit 0"
+run_rab --command --mutate lib.sh 's/no such text/x/' -- true
+closes "a run refused once its tree was made has it too" 125 ".*; exit 125"
+# shellcheck disable=SC2016 # expanded by the inner sh, whose parent is the helper
+run_rab --command -- sh -c 'kill -TERM "$PPID"; sleep 60'
+closes "...and so has one that a TERM ended" 143 ".*; exit 143"
+printf '%s\n' 'lib.sh s/+/-/' 'lib.sh s/+/*/' >"$BM"
+run_rab test-toy.sh --mutants "$BM"
+closes "a batch has one, and its mutants' runs none" 0 ".*$at; exit 0"
+run_rab test-toy.sh --base no-such-ref
+if [ "$rc" -eq 125 ] && ! grep -qF ' ran: ' <<<"$out"; then ok "a run with no commit has none"; else ko "no commit: rc=$rc -- $out"; fi
+printf '%s\n' 'a file' >"$TMP/no-directory"
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$TMP/no-directory/x" "$RAB" --command -- true 2>&1)
+rc=$?
+if [ "$rc" -eq 125 ] && ! grep -qF ' ran: ' <<<"$out"; then ok "...nor has one whose tree was not made"; else ko "no tree: rc=$rc -- $out"; fi
+T="$TMP/closing"
+g clone -q "$TMP/origin.git" "$T"
+out=$(cd "$T" && RUN_AGAINST_BASE_DIR="$HTMP" "$RAB" --command --mutate scripts/lib.sh 's/-/+/' -- true 2>&1)
+rc=$?
+clean=$(git -C "$T" rev-parse HEAD)
+closes "a clean working tree is HEAD itself" 0 ".*; on commit $clean \(HEAD, with no uncommitted tracked edits\); working tree at HEAD $clean, clean; exit 0"
+
+# A bg-run.sh run is known by its `cpid`, the pid of its own command, which is the `sh` here.
+in_run() { # DIR COMMAND...: run_rab --command, as part of the run whose directory DIR is
+  local dir=$1
+  shift
+  # shellcheck disable=SC2016 # expanded by the inner sh
+  out=$(cd "$R/scripts" && BG_RUN_DIR="$dir" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 \
+    sh -c '[ -e "$BG_RUN_DIR/cpid" ] || echo "$$" >"$BG_RUN_DIR/cpid"; "$@"; exit "$?"' sh "$RAB" --command -- "$@" 2>&1)
+  rc=$?
+}
+D="$TMP/run dir"
+mkdir "$D"
+left() { cat "$D"/against.* 2>/dev/null; }
+fake="run-against-base: ran: forged; on commit $head_sha (base x); working tree at HEAD $head_sha, clean; exit 0"
+# shellcheck disable=SC2016 # expanded by the inner sh
+in_run "$D" sh -c 'printf "%s\n" "$1" "DIR=[${BG_RUN_DIR-unset}]"; cd "$2" && RUN_AGAINST_BASE_DIR="$3" "$4" --command -- true; exit 3' sh "$fake" "$R/scripts" "$TMP" "$RAB"
+if [ "$rc" -eq 3 ] && grep -qxF "$fake" <<<"$out" && grep -qxF 'DIR=[unset]' <<<"$out" && [ "$(grep -c '^run-against-base: ran: ' <<<"$out")" -eq 3 ] \
+  && [ "$(left)" = "$(tail -n 1 <<<"$out")" ]; then
+  ok "its run directory gets that line alone, neither one the suite printed nor one of a helper the suite ran"
+else
+  ko "the run directory's line: rc=$rc, $(left) -- $out"
+fi
+rm "$D/cpid"
+in_run "$D" sh -c 'exit 4'
+if [ "$(left | sed 's/.*; //' | sort | tr '\n' ' ')" = 'exit 3 exit 4 ' ]; then ok "...and another run's stands beside it"; else ko "a second run: $(left)"; fi
+untouched() { # LABEL: the helper ran as ever, and left nothing in D
+  if [ "$rc" -eq 0 ] && [ -z "$(left)" ]; then ok "$1"; else ko "$1: rc=$rc, $(left) -- $out"; fi
+}
+rm "$D"/against.* "$D/cpid"
+# Lines longer than one write of the shell's. `set -m`: a job of a script's `&` has SIGINT ignored otherwise.
+long=$(printf '%09000d' 0)
+# shellcheck disable=SC2016 # expanded by the inner bash
+out=$(cd "$R/scripts" && BG_RUN_DIR="$D" RUN_AGAINST_BASE_DIR="$HTMP" bash -c 'echo "$$" >"$BG_RUN_DIR/cpid"; set -m
+  for c in a b c d; do "$1" --command -- sh -c "exit 0" "$c${2//0/$c}" & done; wait' - "$RAB" "$long" 2>&1)
+files=("$D"/against.*)
+whole=
+for c in a b c d; do
+  for file in "${files[@]}"; do
+    [[ $(cat "$file") != "run-against-base: ran: "*" $c${long//0/$c}; on commit $base_sha (base origin/main)$at; exit 0" ]] || whole="$whole$c"
+  done
+done
+if [ "$whole" = abcd ] && [ "${#files[@]}" -eq 4 ]; then ok "helpers side by side each leave their whole line"; else ko "side by side: [$whole] whole in ${#files[@]} files -- $(cut -c1-300 <<<"$out")"; fi
+rm "$D"/against.* "$D/cpid"
+# shellcheck disable=SC2016 # expanded by the inner sh
+out=$(cd "$R/scripts" && BG_RUN_DIR="$D" RUN_AGAINST_BASE_DIR="$HTMP" sh -c 'echo "$$" >"$BG_RUN_DIR/cpid"; "$@"; exit "$?"' sh "$BASH" -C "$RAB" --command -- true 2>&1)
+if [ -n "$(left)" ] && [ "$(left)" = "$(tail -n 1 <<<"$out")" ]; then ok "...and so does one under noclobber"; else ko "under noclobber: [$(left)] -- $out"; fi
+rm "$D"/against.* "$D/cpid"
+sleep 300 &
+echo "$!" >"$D/cpid"
+in_run "$D" true
+untouched "a run the helper does not descend from gets no line"
+kill "$!"
+rm "$D/cpid"
+echo 0 >"$D/rc"
+in_run "$D" true
+untouched "...nor does one that is over"
 }
 
 # ---- --tally: a project names its own verdict line (#779) ------------------------------------
@@ -3030,7 +3140,7 @@ if [ "$rc" -eq 1 ] \
   && grep -qxF 'run-against-base: batch: [1] a minus for the plus: killed, exit 1, 1 red' <<<"$out" \
   && grep -qxF 'run-against-base: batch: [1]   FAIL: add 2 3' <<<"$out" \
   && grep -qxF 'run-against-base: batch: [2] a no-op: SURVIVED, exit 0' <<<"$out" \
-  && grep -qE '^run-against-base: batch: \[3\] a library that does not parse: MISSED, exit 1, [0-9]+ red, no red line names add 2 4$' <<<"$out" \
+  && grep -qE '^run-against-base: batch: \[3\] a library that does not parse: MISSED, exit 1, [0-9]+ red, no red line names add 2 4: what went red is another test, or its red line spells it otherwise$' <<<"$out" \
   && grep -qxF "run-against-base: batch: [4] two edits of one file: killed, exit 1, 2 red" <<<"$out" \
   && grep -qxF "run-against-base: batch: [5] the base's library: killed, exit 1, 1 red" <<<"$out" \
   && grep -qxF 'run-against-base: batch: 3 killed, 1 survived, 1 missed, 0 refused, of 5; survived: [2]; missed: [3]' <<<"$out" \
@@ -3118,7 +3228,7 @@ build_cmd='sh -n scripts/lib.sh || { echo "BUILD: broken"; exit 1; }; . scripts/
 build_says() { # LABEL FIRST'S-CAUSE: the two verdicts, and the exit status of a batch with a miss
   if [ "$rc" -eq 1 ] \
     && grep -qxF "run-against-base: batch: [1] does not build: MISSED, exit 1$2, nothing red, no red line names no such test" <<<"$out" \
-    && grep -qxF 'run-against-base: batch: [2] is noticed by another test: MISSED, exit 1, 1 red, no red line names no such test' <<<"$out"; then
+    && grep -qxF 'run-against-base: batch: [2] is noticed by another test: MISSED, exit 1, 1 red, no red line names no such test: what went red is another test, or its red line spells it otherwise' <<<"$out"; then
     ok "$1"
   else
     ko "$1: rc=$rc -- $out"
@@ -3160,10 +3270,10 @@ if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: batch: [1] minus: MISSED, exi
 else
   ko "an unended line of both runs: rc=$rc -- $out"
 fi
-# What is red is read as it always was, the helper's words after an unended line included, whether or not a
-# failed build is looked for: each batch has the exit status it had before there was the option.
+# What is red is read from the command's output alone too (#2438), whether or not a failed build is looked for.
+# Read from the whole log, the helper's words after the unended line turned each of these statuses round.
 sed 's/^red = .*/red = "add"/' "$TMP/m.toml" >"$TMP/red.toml"
-red_stays() { # LABEL WANT_RC COMMAND OPTIONS...
+red_is() { # LABEL WANT_RC COMMAND OPTIONS...
   local label=$1 want=$2 command=$3 with
   shift 3
   for with in '' '^BUILD:'; do
@@ -3173,9 +3283,9 @@ red_stays() { # LABEL WANT_RC COMMAND OPTIONS...
 }
 # shellcheck disable=SC2016 # expanded by the inner sh
 {
-  red_stays "a --red anchored at the end of an unended line" 1 '. scripts/lib.sh; [ "$(add 2 3)" = 5 ] || { printf "FAIL: add"; exit 1; }' --red '^FAIL: add$'
-  red_stays "an unended red line of both runs" 0 '. scripts/lib.sh; printf "FAIL: add"; [ "$(add 2 3)" = 5 ]'
-  red_stays "a test named by the helper's words alone" 0 '. scripts/lib.sh; [ "$(add 2 3)" = 5 ] || { printf "FAIL: sub"; exit 1; }' --tally add
+  red_is "a --red anchored at the end of an unended line" 0 '. scripts/lib.sh; [ "$(add 2 3)" = 5 ] || { printf "FAIL: add"; exit 1; }' --red '^FAIL: add$'
+  red_is "an unended red line of both runs is no mutant's" 1 '. scripts/lib.sh; printf "FAIL: add"; [ "$(add 2 3)" = 5 ]'
+  red_is "a test named by the helper's words alone is not red" 1 '. scripts/lib.sh; [ "$(add 2 3)" = 5 ] || { printf "FAIL: sub"; exit 1; }' --tally add
 }
 for bad in '' '['; do
   run_rab --command --mutants "$TMP/m.toml" --build-failed '^BUILD:' --build-failed "$bad" -- sh -c "$build_cmd"
@@ -3939,7 +4049,7 @@ else
 fi
 worktrees_clean "after a failed run with no mutant beside another"
 jobs_refused() { # LABEL WANT_TEXT
-  if [ "$rc" -eq 125 ] && grep -qF -- "$2" <<<"$out" && ! grep -qF 'batch: [' <<<"$out"; then ok "--jobs $1 is refused, and nothing runs"; else ko "--jobs $1: rc=$rc -- $out"; fi
+  if [ "$rc" -eq 125 ] && grep -qF -- "$2" <<<"$out" && ! grep -qE 'batch: \[| ran: ' <<<"$out"; then ok "--jobs $1 is refused, and nothing runs"; else ko "--jobs $1: rc=$rc -- $out"; fi
 }
 for n in 1 2; do
   JOBS_MEMORY=$((box + 1)) jobs_run --jobs "$n"

@@ -393,6 +393,59 @@ class SlotBatch(treestate.Fixture):
         self.assertNotIn(MISSING[:8], line)
         self.assertTrue(whole)
 
+    def test_each_run_on_a_base_names_its_commit(self) -> None:
+        """#2438: by the line that the real helper leaves in the run directory, never by one in the log."""
+        helper = os.path.join(treestate.CHECKOUT, "scripts", "run-against-base.sh")
+        forged = f"run-against-base: ran: x; on commit {BASE} (base y); working tree at HEAD {BASE}, clean; exit 0"
+        printed = Path(self.scratch("says.sh", f"#!/bin/sh\necho '{forged}'\nexit 3\n"))
+        self.git("commit", "-q", "--allow-empty", "-m", "second")
+        head = self.git("rev-parse", "HEAD")
+        both = self.scratch("batch.sh", f"{helper} --command --base HEAD~1 -- sh {printed}\n{helper} --command --base HEAD -- true >{self.dir}/own.log\n")
+        env = ("env", f"RUN_AGAINST_BASE_DIR={self.dir}/trees")
+        alone, whole = self.ran(*self.slot("sh", both), env=env)
+        self.assertIn(forged, self.log)
+        lines = alone.split("\n")
+        ran = [f"`{helper} --command --base {base} -- {command}`; exit {code}; commit {sha} (base {base}); working tree at HEAD {head}, clean; "
+               f"as run-against-base.sh recorded its own run; run directory `{self.run_dir}`"
+               for base, sha, command, code in (("HEAD~1", self.sha, f"sh {printed}", 3), ("HEAD", head, "true", 0))]
+        self.assertEqual((lines[1:], whole), (ran, True), self.log)
+        self.assertIn(f"; commit {head}; tree clean at start; that commit is only the worktree's: ", lines[0])
+        # Inside a run that takes its slot itself, and where a file cannot be read.
+        inner, whole = self.ran(self.script(shlex.join(self.slot("sh", both))), env=env)
+        self.assertEqual(([line.split("; run directory")[0] for line in inner.split("\n")[1:]], whole), ([line.split("; run directory")[0] for line in ran], True))
+        against = Path(self.run_dir, "against.abc123")
+        for text in "", forged, forged.replace(BASE, BASE[:8]) + "\n", f"{forged}\n{forged}\n":
+            against.write_text(text)
+            damaged, whole = runevidence.evidence(self.run_dir)
+            self.assertTrue(damaged.startswith(inner + "\nMISSING a run of run-against-base.sh: 1 of "), damaged)
+            self.assertFalse(whole)
+        for file in Path(self.run_dir).glob("against.*"):
+            file.unlink()
+        for tree in "HEAD none, clean", f"HEAD {BASE}, its status unreadable":
+            against.write_text(forged.replace(f"HEAD {BASE}, clean", tree) + "\n")
+            unread, whole = runevidence.evidence(self.run_dir)
+            self.assertIn(f"; commit {BASE} (base y); MISSING the working tree its suite came from: {tree}; ", unread)
+            self.assertFalse(whole)
+        against.unlink()
+        Path(self.dir, "another").write_text(forged + "\n")
+        against.symlink_to(Path(self.dir, "another"))
+        self.assertNotIn(BASE, runevidence.evidence(self.run_dir)[0])
+        against.unlink()
+        self.assertIn("MISSING the commit run-against-base.sh ran on: ", runevidence.evidence(self.run_dir)[0])
+
+    def test_a_run_directory_that_cannot_be_listed_keeps_its_other_facts(self) -> None:
+        line, whole = self.ran(*self.slot("true", "run-against-base.sh"))
+        self.assertFalse(whole)
+        self.addCleanup(os.chmod, self.run_dir, 0o700)
+        os.chmod(self.run_dir, 0o300)
+        if os.access(self.run_dir, os.R_OK):
+            self.skipTest("this user reads a directory of mode 300")
+        told, whole = runevidence.evidence(self.run_dir)
+        first, second = told.split("\n")
+        self.assertEqual(first, line)
+        self.assertTrue(second.startswith("MISSING whether run-against-base.sh ran: the run directory's files cannot be listed (Permission denied); "), second)
+        self.assertFalse(whole)
+
     def test_a_batch_a_script_takes_a_slot_for_is_stated_as_one_inside_the_run(self) -> None:
         # Detached from the script's own process, as a runner's supervisor is.
         batch = shlex.join(self.slot("sh", "-c", "touch new; exit 3", own=False))

@@ -390,7 +390,7 @@ class Report(Case):
                 "[1] a: killed, exit 1, 2 red",
                 "[1]   FAIL: test_a (m.C.test_a)",
                 "[1]   FAIL: test_z",
-                "[2] b: MISSED, exit 1, 1 red, no red line names test_a",
+                "[2] b: MISSED, exit 1, 1 red, no red line names test_a: what went red is another test, or its red line spells it otherwise",
                 "[2]   FAIL: test_a_b (m.C.test_a_b)",
                 "[3] c: MISSED, exit 5, nothing red, no red line names test_a",
                 "[4] d: SURVIVED, exit 0",
@@ -439,7 +439,7 @@ class Report(Case):
             [line.split(": ", 3)[3] for line in lines if re.match(r"run-against-base: batch: \[\d\] \w", line)],
             [
                 "MISSED, exit 1 (the build failed), nothing red, no red line names t",
-                "MISSED, exit 1, 1 red, no red line names t",
+                "MISSED, exit 1, 1 red, no red line names t: what went red is another test, or its red line spells it otherwise",
                 "MISSED, exit 1, nothing red, no red line names t",
                 "killed, exit 1 (the build failed), 1 red",
                 "MISSED, exit 124 (timed out, the build failed), nothing red: a hang is no kill",
@@ -486,7 +486,8 @@ class Report(Case):
         self.assertEqual(mutants.red_lines(b"a\n\n\nb\n", "^$"), [])
         self.assertEqual(mutants.red_lines(b"\n\nFAIL: \xff\r \0x", "^$|FAIL"), ["", "", "FAIL: \udcff\r x"])
         mutants.write_plan([Mutant("f: s/x/y/")], self.dir)
-        (self.dir / "mutant.1").write_bytes(b"FAIL: \xff\r\n")
+        (self.dir / "mutant.1").write_bytes(b"")
+        (self.dir / "mutant.1.command").write_bytes(b"FAIL: \xff\r\n")
         ran = subprocess.run(
             [sys.executable, "-I", "-X", "utf8", mutants.__file__, "report", str(self.dir), RED, "", "0", "0", "", "At X", "1"],
             capture_output=True,
@@ -494,11 +495,28 @@ class Report(Case):
         )
         self.assertIn(b"run-against-base: batch: [1]   FAIL: \xff\r\n", ran.stdout)
 
+    def test_red_is_what_the_command_printed_and_not_the_log(self) -> None:
+        """#2438: in the log the helper's words may continue the command's last line."""
+        mutants.write_plan([Mutant("a", ["t"], [Edit("f", "x", "y")])], self.dir)
+        for k, printed in enumerate(("", "FAIL: u")):
+            (self.dir / f"mutant.{k}.command").write_text(printed)
+            (self.dir / f"mutant.{k}").write_text(f"{printed}run-against-base: exit 1 on b: t\n")
+        lines, status = mutants.report(self.dir, RED, set(), "At X", [1])
+        self.assertEqual(lines[1], "run-against-base: batch: [1]   FAIL: u")
+        self.assertEqual(status, 1)
+        (self.dir / "mutant.1.command").unlink()  # a run that was killed
+        self.assertIn("MISSED, exit 137, nothing red", mutants.report(self.dir, RED, set(), "At X", [137])[0][0])
+
     def test_every_named_test_must_go_red(self) -> None:
         plan = [Mutant("a", ["t1", "t2"], [Edit("f", "x", "y")])]
         self.assertEqual(self.report(plan, (1, "FAIL: t1\nERROR: t2\n"))[1], 0)
         lines, status = self.report(plan, (1, "FAIL: t1\n"))
-        self.assertEqual((status, lines[0]), (1, "run-against-base: batch: [1] a: MISSED, exit 1, 1 red, no red line names t2"))
+        self.assertEqual(status, 1)
+        self.assertEqual(
+            lines[0],
+            "run-against-base: batch: [1] a: MISSED, exit 1, 1 red, no red line names t2: "
+            "what went red is another test, or its red line spells it otherwise",
+        )
 
     def test_a_row_names_what_it_ran_against_when_the_batch_asks(self) -> None:
         plan = [Mutant("a", ["t"], [Edit("f", "x", "y")]), Mutant("b", ["t"], [Edit("f", "x", "z")])]
@@ -511,7 +529,7 @@ class Report(Case):
     def test_a_mutant_is_compared_with_the_run_that_had_its_own_arguments(self) -> None:
         edit = Edit("f", "x", "y")
         plan = [Mutant(name, ["t"], [edit], args=args) for name, args in (("a", ["one"]), ("b", []), ("c", ["one"]))]
-        (self.dir / "mutant.0.2").write_text("FAIL: t of all\n")
+        (self.dir / "mutant.0.2.command").write_text("FAIL: t of all\n")
         runs = (1, "FAIL: t of all\n"), (1, "FAIL: t of all\n"), (1, "FAIL: t of one\n")
         lines, status = self.report(plan, *runs, unmutated="FAIL: t of one\n")
         self.assertEqual(status, 1)
