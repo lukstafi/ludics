@@ -252,10 +252,13 @@ THE ANSWERS:
             ``bg-run.sh wait``. Finished with exit 0, its line names the message file the worker is
             resumed with; ``decision=unreadable`` is attention besides (the worker is resumed, the
             review is the coordinator's to read). Exit 6 marks the round interrupted and stops
-            the driver. On restart the same round runs without ``--again``, recovering its saved reply
-            if already posted. Every other unsuccessful end is attention. ``--again`` is passed
-            when the ledger holds an answered review of the same PR, kind and head in an earlier
-            turn: a new request from the worker is a new round (wavereview.py). A link to a pull
+            the driver. On restart the same round runs with the same ``--asked``, recovering its saved reply
+            if already posted. Every other unsuccessful end is attention. ``--asked`` names when the
+            turn ended, by which ``wave review`` tells a new request at a reviewed head, which is a new
+            round, from this request taken up again, which replays (wavereview.py, A NEW ROUND). It is
+            read off the status line (this box's clock less the stream's quiet time, so the two boxes'
+            clocks are never compared) and not off this ledger, which knows nothing of a review the
+            coordinator made by hand (ludics#2406); ``wave turn`` is the same. A link to a pull
             request outside the wave's ``repository`` (compared as GitHub does, without case) is
             attention, naming both repositories: ``wave review`` would read the number in the wave's.
   handback  the PR is the row's ``pr``, else the first ``/pull/<n>`` outside the excluded blocks. The message
@@ -1686,6 +1689,15 @@ def status_of(worker: Worker, out: str) -> tuple[str, str, int | None, re.Match[
     return state, read.group(2), int(counter) if counter is not None and counter.isdigit() else None, read
 
 
+def asked_at(read: re.Match[str] | None, polled: float) -> str:
+    """When a returned turn ended, for ``--asked`` (THE ANSWERS, review): ``polled``, this box's clock
+    before the status read, less the stream's quiet time. The read's own delay makes that early rather
+    than late, so a review of this request does not look older than it. With no quiet time it is ``polled``:
+    that may buy a review, where no time at all could pass an old verdict off as this request's."""
+    stream = STREAM.search(read.string) if read is not None else None
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(polled - (int(stream.group(2)) if stream is not None else 0)))
+
+
 def stall_mark(session: str, turn: int, line: str) -> dict[str, Any] | None:
     """A STALL's MARK (the header) of a status line, or None for a line whose stream or worktree does
     not read."""
@@ -1974,6 +1986,7 @@ class Driver:
         return status_of(worker, done.out)
 
     def tick(self, worker: Worker) -> None:
+        polled = now()
         got = self.reading(worker, tree=True)
         if got is None:
             return  # the box did not answer: next tick
@@ -2091,7 +2104,7 @@ class Driver:
                 self.attention(worker, turn, what.kind, f"the {what.kind} marker links pull request {what.pr} of {what.repository},"
                                                         f" and this wave's repository is {self.wave.repository}: no review started", message)
             case "review" | "confirm":
-                self.review(worker, turn, what)
+                self.review(worker, turn, what, asked_at(read, polled))
             case "handback":
                 self.handback(worker, turn, message, what)
             case "plan":
@@ -2701,11 +2714,7 @@ class Driver:
         write_atomically(out, "\n".join(lines) + again + "\n\nContinue with your task.\n")
         self.resume(worker, turn, "result", out, "; ".join(lines))
 
-    def review(self, worker: Worker, turn: int, what: Turn, *, replay: bool = False) -> None:
-        mine = (worker.name, worker.session, turn, worker.count)
-        again = not replay and any(e.get("task") == worker.task and (e.get("worker"), e.get("session"), e.get("turn"), e.get("count", "resumes")) != mine
-                    and e.get("status") == "answered" and e.get("kind") == what.kind and e.get("pr") == what.pr
-                    and e.get("sha") == what.sha for e in self.ledger)
+    def review(self, worker: Worker, turn: int, what: Turn, asked: str) -> None:
         subject: list[str] = []
         for key, flag in (("issue", "--issue"), ("source", "--source")):
             ref = REF.fullmatch(worker.fields.get(key, ""))
@@ -2717,19 +2726,20 @@ class Driver:
         os.makedirs(runs, exist_ok=True)
         helper = os.path.join(self.cfg.here, "bg-run.sh")
         rc, out, _ = execute([helper, "spawn", runs, "--", *self.gated_shim, "wave", "review", self.wave.path, worker.task, what.pr,
-                              what.sha, "--kind", kind, *subject, *acceptance, *(["--again"] if again else [])])
+                              what.sha, "--kind", kind, *subject, *acceptance, *(["--asked", asked] if asked else [])])
         where = substitution(out).splitlines()[-1] if out.strip() else ""
         if rc != 0 or not where.startswith("/"):
             return self.attention(worker, turn, what.kind, f"the review could not be started (bg-run.sh spawn exit {rc})")
         self.note(worker, turn, what.kind, "reviewing", f"wave review {kind} of #{what.pr} at {what.sha[:8]} started in {where}",
-                  run=where, pr=what.pr, sha=what.sha)
+                  run=where, pr=what.pr, sha=what.sha, asked=asked)
 
     def collect(self, worker: Worker, turn: int, last: dict[str, Any]) -> None:
         if last.get("status") in OPEN_PLAN:
             return self.collect_plan(worker, turn, last)
         where, kind = str(last.get("run", "")), str(last.get("kind"))
         if last.get("status") == "review-interrupted":
-            return self.review(worker, turn, Turn(kind, pr=last["pr"], sha=last["sha"]), replay=True)
+            # The recorded time, since the worker may have moved on. A line with none is an older driver's: a plain replay.
+            return self.review(worker, turn, Turn(kind, pr=last["pr"], sha=last["sha"]), str(last.get("asked", "")))
         rc, out, _ = execute([os.path.join(self.cfg.here, "bg-run.sh"), "wait", where, "--within", "1"])
         line = substitution(out).splitlines()[-1] if out.strip() else ""
         verdict = bgrun.parse(line, rc)
@@ -2738,7 +2748,8 @@ class Driver:
         log = os.path.join(where, "log")
         if verdict is not None and verdict.status == LEASE_LOST_STATUS:
             reason = f"wave review exit {verdict.status}, log {log}"
-            self.note(worker, turn, kind, "review-interrupted", reason, run=where, pr=last["pr"], sha=last["sha"])
+            self.note(worker, turn, kind, "review-interrupted", reason, run=where, pr=last["pr"], sha=last["sha"],
+                      asked=last.get("asked", ""))
             raise LeaseLost(reason)
         said: re.Match[str] | None = None
         if verdict is not None and verdict.word is bgrun.Word.RC and verdict.status == 0:
@@ -2756,7 +2767,7 @@ class Driver:
             # Told before the worker is resumed and the turn made final, so no crash in between loses it.
             self.tell(worker, turn, "the review ended on no verdict line: the worker is told to ask for a confirm; the review"
                                     " is yours to read", message)
-        # pr and sha on the answered line are what a later turn's --again reads.
+        # pr and sha on the answered line are what the --again of a driver started before --asked reads.
         self.resume(worker, turn, kind, message, f"decision={decision}, resumed with {message}", pr=last.get("pr"), sha=last.get("sha"))
 
     # --- PAIRED PLANNING (the header) ---------------------------------------------------------------

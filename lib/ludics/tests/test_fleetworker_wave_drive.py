@@ -78,6 +78,9 @@ class Execute(unittest.TestCase):
                 self.assertLess(took, 10)
 
 
+ASKED = ["--asked", "1970-01-01T00:16:37Z"]  # the harness's clock, 1000, less its status line's 3s quiet
+
+
 class Drive(DriveCase):
     """wave drive: each returned turn answered once, by its marker, and everything else handed up."""
 
@@ -271,15 +274,15 @@ class Drive(DriveCase):
             self.rows = [row("t42", worker="w1-42b")]  # a finisher under another name, its session reused by chance
             self.assertIn("DRIVE ATTENTION t42 turn 0", self.once()[1])
             self.assertEqual((self.once()[1], self.calls), ("", []))
-            # A confirm the predecessor was answered at turn 0 is another turn than the replacement's turn 0: a new round.
+            # A confirm the predecessor was answered at turn 0 is another turn than the replacement's turn 0: asked later.
             self.rows, self.session, self.message = [row("t42")], "0199-c", f"CONFIRM_REQUEST 7 {A}\n"
             self.once()
-            self.assertNotIn("--again", self.calls[1])
+            self.assertEqual(self.calls[1][-2:], ASKED)
             self.review_log("findings", "confirm")
             self.assertIn("confirm answered", self.once()[1])
-            self.session = "0199-d"
+            self.session, self.clock = "0199-d", self.clock + 60
             self.once()
-            self.assertEqual(self.calls[1][-1], "--again", "the replacement's request at the same head and count is a new round")
+            self.assertEqual(self.calls[1][-2:], ["--asked", "1970-01-01T00:17:37Z"], "the replacement's own request")
         with open(os.path.join(self.wavedir, "logs", "drive.jsonl")) as f:
             self.assertEqual([(e["worker"], e["session"], e["turn"]) for e in map(json.loads, f)][:3],
                              [("w1-42", "0199-a", 0), ("w1-42", "0199-b", 0), ("w1-42b", "0199-b", 0)])
@@ -1372,7 +1375,7 @@ class Drive(DriveCase):
         with self.world():
             out = self.once()[1]
             self.assertEqual(self.calls[1], ["bg-run.sh", "spawn", f"{self.wavedir}/logs/drive-runs", "--", wavedrive.shim(self.cfg), "--lease-status",
-                                             "wave", "review", self.path, "t42", "7", A, "--kind", "at-open", "--issue", "42"])
+                                             "wave", "review", self.path, "t42", "7", A, "--kind", "at-open", "--issue", "42", *ASKED])
             self.assertIn(f"review reviewing: wave review at-open of #7 at {A[:8]} started in {self.runs}", out)
             self.out["bg-run.sh wait"], self.rc["bg-run.sh wait"] = "RUNNING after 1 s of --within 1\n", 3
             self.assertEqual((self.once()[1], self.calls), ("", [["bg-run.sh", "wait", self.runs, "--within", "1"]]))
@@ -1382,12 +1385,12 @@ class Drive(DriveCase):
             self.assertEqual(self.calls[-1], ["unstick", "far", "w1-42", "--message", message])
             self.assertIn("review answered: decision=confirm, resumed with", out)
             self.assertEqual((self.once()[1], self.calls), ("", []))
-            # The worker rebuts and asks for a confirm at the same head, twice: the second is a new round.
+            # The worker rebuts and asks for a confirm at the same head, twice: each says when it asked.
             self.message = f"Rebutted.\nCONFIRM_REQUEST 7 {A}\n"
-            for turn, again in ((1, False), (2, True)):
-                self.resumes = turn
+            for turn, asked in ((1, "1970-01-01T00:17:37Z"), (2, "1970-01-01T00:18:37Z")):
+                self.resumes, self.clock = turn, self.clock + 60
                 self.once()
-                self.assertEqual(self.calls[1][-1] == "--again", again, self.calls[1])
+                self.assertEqual(self.calls[1][-2:], ["--asked", asked])
                 self.assertIn("confirm", self.calls[1])
                 self.review_log("findings", "confirm")
                 self.assertIn("confirm answered: decision=findings", self.once()[1])
@@ -1401,7 +1404,7 @@ class Drive(DriveCase):
                 self.resumes, self.message = turn, f"The PR is open.\n\n{word}_REQUEST {link} {A}\n"
                 out = self.once()[1]
                 self.assertEqual(self.calls[1], ["bg-run.sh", "spawn", f"{self.wavedir}/logs/drive-runs", "--", wavedrive.shim(self.cfg),
-                                                 "--lease-status", "wave", "review", self.path, "t42", "7", A, "--kind", kind, "--issue", "42"])
+                                                 "--lease-status", "wave", "review", self.path, "t42", "7", A, "--kind", kind, "--issue", "42", *ASKED])
                 self.assertIn(f"{word.lower()} reviewing: wave review {kind} of #7 at {A[:8]} started in {self.runs}", out)
                 self.review_log("findings", kind)
                 self.assertIn(f"{word.lower()} answered: decision=findings", self.once()[1])
@@ -1475,16 +1478,31 @@ class Drive(DriveCase):
             self.once()
             self.resumes = 1
             self.once()
-            self.assertIn("--again", self.calls[-1])
+            first = self.calls[-1]
+            self.assertEqual(first[-2:], ASKED)
             self.out["bg-run.sh wait"] = "rc=6\n"
             self.assertEqual(self.once()[0], 1)
+            self.clock += 600  # a late stream write since: the status line would now name another time
             rc, out = self.once()
             self.assertEqual(rc, 0, out)
-            self.assertEqual(self.calls[-1][:2], ["bg-run.sh", "spawn"])
-            self.assertNotIn("--again", self.calls[-1])
+            self.assertEqual(self.calls[-1], first, "the same request, asked when it was asked")
             self.out["bg-run.sh wait"] = "rc=0\n"
             self.assertIn("resumed with", self.once()[1])
             self.assertEqual(self.ledger()[-1], (1, "review", "answered"))
+
+    def test_an_interrupted_review_of_an_older_driver_is_replayed_as_it_was(self) -> None:
+        """Its ledger line names no time, and this driver has none to give: no flag is a plain replay."""
+        self.message = f"CONFIRM_REQUEST 7 {A}\n"
+        with self.world():
+            self.once()
+            first, path = self.calls[-1], os.path.join(self.wavedir, "logs", "drive.jsonl")
+            with open(path) as f:
+                line = json.loads(f.read())
+            self.assertEqual(line.pop("asked"), ASKED[1])
+            with open(path, "w") as f:
+                f.write(json.dumps({**line, "status": "review-interrupted"}) + "\n")
+            self.once()
+            self.assertEqual(self.calls, [first[:-2]])
 
     def test_no_pr_handback_uses_only_absolute_run_lines(self) -> None:
         with self.world():

@@ -15,7 +15,8 @@ import subprocess
 import threading
 import time
 import unittest
-from collections.abc import Generator
+from collections.abc import Callable, Generator
+from dataclasses import dataclass
 from typing import Any
 from unittest import mock
 
@@ -29,7 +30,7 @@ from ludics.prreview.gate import Gate, load_gate_config
 from ludics.prreview.state import PR_FEED_FILTER
 from ludics.tests.fake import Answer, FakeTool, When
 from ludics.tests.wave_harness import (
-    C, COMMENT, NO_SCOPE, REVIEW_TEXT, WaveDirCase, agy_step, agy_stream, captured, git, wave_data,
+    C, COMMENT, NO_SCOPE, REVIEW_TEXT, WaveDirCase, agy_step, agy_stream, captured, git, row, wave_data,
 )
 from ludics.tests.wave_harness import setUpModule as setUpModule
 
@@ -75,6 +76,11 @@ class Verdict(unittest.TestCase):
             self.assertEqual(wavereview.decision_of(kind, verdict), want, (kind, verdict.word))
 
 
+@dataclass
+class Clock:
+    now: float
+
+
 class Review(WaveDirCase):
     def setUp(self) -> None:
         super().setUp()
@@ -87,6 +93,7 @@ class Review(WaveDirCase):
         self.threads = self.connection()  # the PR's review threads, a confirm's OPEN THREADS read
         self.checks, self.runs = self.check_runs(), self.workflow_runs()  # the head's, a confirm's RED CHECKS read
         self.advisory = Answer(stdout="^macos \n")  # the repository's advisory list
+        self.ended = 0.0  # when the driven worker's turn ended
         self.registry = Done(0, "[]")  # the execution registry MEASURED INPUTS reads, never this box's
 
     @staticmethod
@@ -145,6 +152,54 @@ class Review(WaveDirCase):
 
     def review(self, *args: str, task: str = "t42", kind: str = "at-open", sha: str = "") -> tuple[int, str, str]:
         return captured(wavereview.cmd_review, self.cfg, [self.path, task, "7", sha or self.base, "--kind", kind, *args])
+
+    def at(self, start: float) -> Clock:
+        """This box's clock, for the review's record and for the driver."""
+        clock = Clock(start)
+        patch = mock.patch.object(wavereview, "utc_now", side_effect=lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock.now)))
+        patch.start()
+        self.addCleanup(patch.stop)
+        return clock
+
+    @contextlib.contextmanager
+    def driven(self, clock: Clock) -> Generator[Callable[[str], str]]:
+        """A driver over one worker whose turn ended at ``self.ended`` with a confirm request, its spawned
+        ``wave review`` run for real: each call is a fresh driver, and returns what the reviews said."""
+        runs = os.path.join(self.wavedir, "logs", "run-1")
+        said: list[str] = []
+
+        def execute(argv: list[str], _timeout: float | None = None) -> tuple[int, str, str]:
+            match argv[1:]:
+                case ["status", *_]:
+                    return 0, (f"EXITED(0) far/w1-42 kind=codex session=0199-a stream: 9 events, {int(clock.now - self.ended)}s quiet,"
+                               " last=x | head=abc | resumes=1 stderr=0B\n"), ""
+                case ["attach", *_]:
+                    return 0, "DONE far/w1-42 exit=0 turn.completed | x\n", ""
+                case ["log", *_]:
+                    return 0, f"The evidence is on the PR.\nCONFIRM_REQUEST 7 {self.base}\n", ""
+                case ["spawn", _, "--", _, "--lease-status", "wave", "review", *args]:
+                    said.append(captured(wavereview.cmd_review, self.cfg, args)[1])
+                    self.write(os.path.join(runs, "log"), said[-1])
+                    return 0, runs + "\n", ""
+                case ["wait", *_]:
+                    return 0, "rc=0\n", ""
+                case _:
+                    return 0, "", ""
+
+        def drive(verb: str) -> str:
+            said.clear()
+            for _ in range(2):  # the review started, then collected
+                if verb == "turn":
+                    captured(wavedrive.cmd_turn, self.cfg, [self.path, "t42"])
+                else:
+                    captured(wavedrive.cmd_drive, self.cfg, [self.path, "--once"])
+            return "".join(said)
+
+        os.makedirs(runs, exist_ok=True)
+        with (mock.patch.object(wavedrive, "execute", side_effect=execute), mock.patch.object(wavedrive, "now", side_effect=lambda: clock.now),
+              mock.patch.object(wavedrive, "board_document", return_value={"tasks": [row("t42")]}),
+              mock.patch.object(wavedrive, "listing", return_value=Done(0, '{"records":[],"pending":[]}'))):
+            yield drive
 
     def stem(self, kind: str = "at-open") -> str:
         return os.path.join(self.wavedir, "reviews", f"7-{kind}-{self.base[:12]}")
@@ -643,6 +698,88 @@ class Review(WaveDirCase):
             rc, _, err = self.review(*args)
             self.assertEqual(rc, 2)
             self.assertIn("--again starts a new round, to be reviewed and posted", err)
+
+    def test_a_confirm_a_turn_asks_is_reviewed_afresh_and_a_restart_in_that_turn_replays_it(self) -> None:
+        """ludics#2406, driver and review together: the saved verdict was made by hand, so no ledger knows of it."""
+        clock = self.at(0)
+        ledger = os.path.join(self.wavedir, "logs", "drive.jsonl")
+        for verb in ("drive", "turn"):
+            with self.subTest(verb), self.driven(clock) as drive:
+                shutil.rmtree(os.path.join(self.wavedir, "reviews"), ignore_errors=True)
+                if os.path.exists(ledger):
+                    os.remove(ledger)
+                with self.world():
+                    self.assertEqual(self.review()[0], 0)
+                with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+                    clock.now += 100
+                    self.assertIn("decision=findings", self.review(kind="confirm")[1])
+                clock.now += 900  # the worker adds its evidence, pushes nothing and asks again
+                self.ended = clock.now
+                with self.world(verdict="VERDICT: clean"):
+                    clock.now += 30
+                    self.assertIn("decision=cleared", drive(verb))
+                    self.assertEqual(len(self.claude.calls()), 1, "the earlier verdict is no answer to this request")
+                    clock.now += 600
+                    os.remove(ledger)  # as if the driver was killed before its line of the review was written
+                    self.assertIn("decision=cleared", drive(verb))
+                    self.assertEqual(len(self.claude.calls()), 1, "the same request buys no second review")
+
+    def test_a_review_by_hand_of_the_request_itself_is_the_drivers_answer(self) -> None:
+        """The coordinator answers a turn while no driver runs, and a driver started then reads the same turn."""
+        clock = self.at(0)
+        with self.world(), self.driven(clock) as drive:
+            self.assertEqual(self.review()[0], 0)
+            self.ended = clock.now = clock.now + 900
+            clock.now += 60
+            self.assertIn("decision=findings", self.review(kind="confirm")[1])
+            clock.now += 600
+            self.assertIn("decision=findings", drive("drive"))
+            self.assertEqual(len(self.claude.calls()), 2)
+
+    def test_a_review_begun_before_the_request_is_not_its_answer_though_it_ended_after(self) -> None:
+        clock = self.at(0)
+        with self.world():
+            self.assertEqual(self.review()[0], 0)
+            clock.now = 100
+            self.assertEqual(self.review(kind="confirm")[0], 0)
+            path = self.stem("confirm") + ".json"
+            record = json.loads(self.read(path))
+            self.assertEqual(record["began"], "1970-01-01T00:01:40Z")
+            self.write(path, json.dumps({**record, "at": "1970-01-01T00:05:00Z"}))
+            self.assertEqual(self.review("--asked", "1970-01-01T00:01:40Z", kind="confirm")[0], 0)
+            self.assertEqual(len(self.claude.calls()), 2)
+            clock.now = 200
+            self.assertEqual(self.review("--asked", "1970-01-01T00:03:00Z", kind="confirm")[0], 0)
+            self.assertEqual(len(self.claude.calls()), 3)
+            # A record from before ``began`` is read by its ``at``.
+            record = json.loads(self.read(path))
+            del record["began"]
+            self.write(path, json.dumps(record))
+            self.assertEqual(self.review("--asked", "1970-01-01T00:03:20Z", kind="confirm")[0], 0)
+            self.assertEqual(len(self.claude.calls()), 3)
+            self.assertEqual(self.review("--asked", "1970-01-01T00:03:21Z", kind="confirm")[0], 0)
+            self.assertEqual(len(self.claude.calls()), 4)
+
+    def test_an_unposted_review_older_than_the_request_is_not_posted_as_its_answer(self) -> None:
+        clock = self.at(0)
+        with self.world():
+            self.assertEqual(self.review("--dry-run")[0], 0)
+            clock.now = 100
+            self.assertIn("decision=confirm", self.review("--asked", "1970-01-01T00:01:00Z")[1])
+            self.assertEqual(len(self.claude.calls()), 2)
+            self.comment_rc = 3  # the confirm's post may or may not be on GitHub
+            self.assertEqual(self.review("--asked", "1970-01-01T00:01:30Z", kind="confirm")[0], 4)
+            self.comment_rc = 0
+            rc, out, _ = self.review("--asked", "1970-01-01T00:05:00Z", kind="confirm")
+            self.assertEqual((rc, len(self.claude.calls())), (1, 3), out)
+            self.assertIn("made before this request, has an ambiguous publication", out)
+            self.assertEqual(self.review("--asked", "1970-01-01T00:01:30Z", kind="confirm")[0], 0, "its own request posts it")
+            self.assertEqual(len(self.claude.calls()), 3)
+        for args in (["--asked", "yesterday"], ["--asked", "1970-01-01T00:01:00Z", "--again"],
+                     ["--asked", "1970-01-01T00:01:00Z", "--dry-run"], ["--asked", "1970-01-01T00:01:00Z", "--posted", "https://x"]):
+            rc, _, err = self.review(*args)
+            self.assertEqual(rc, 2, args)
+            self.assertIn("wave review: --asked ", err)
 
     def test_a_confirm_over_an_open_thread_is_answered_with_it_before_a_review(self) -> None:
         """ludics#2138: the merge refuses on the same thread, by the same reader, after the review is spent."""
