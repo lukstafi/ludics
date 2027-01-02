@@ -76,7 +76,8 @@ switch there breaks every wave launch.
 
 ## The records your PR body needs
 
-At the head you name, a `REVIEW_REQUEST` needs the `ludics.owed` output and a `run-evidence` line for
+At the head you name, a `REVIEW_REQUEST` needs the `ludics.owed` output, each owed suite's CI job by
+name (run right after you open the PR, the command below names them), and a `run-evidence` line for
 each local check, Pyright included. A `CONFIRM_REQUEST`, or the merge where there is none, also needs
 the table that `scripts/py -m ludics.bash5 lukstafi/ludics#<pr>` prints once CI is green.
 
