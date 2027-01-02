@@ -32,8 +32,8 @@ UNREACHABLE, and the advice: waking a box, or asking it again, mends no name.
 
 THE FAILED LOOKUP (``Done.lookup_failed``), what a slot's admission asks again on (slot.py's THE LOOKUP
 RETRY): ssh exited 255 and THE REASON is ``ssh: Could not resolve hostname <h>: <why>``, whatever
-``<why>`` is. So it holds for every ``unresolved``, and for "Temporary failure in name resolution" too: a
-resolver out of reach for a moment may answer with either, and on macOS with the words of an unknown name.
+``<why>`` is. So it holds for every ``unresolved`` too: which wording a resolver out of reach for a moment
+gives is the system's, and a name refused then may resolve a minute later (a freshly woken box's).
 It changes no caller's word; ``unresolved`` alone does.
 
 THE CREDENTIAL REFUSALS (closed): CREDENTIAL_REFUSALS, for the two probes that ask only whether a box lets
