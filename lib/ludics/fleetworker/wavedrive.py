@@ -270,13 +270,19 @@ THE ANSWERS:
             the turn, and what the next driver does:
             - before every result is concluded: no line. The turn is read again, and A RECORD ALREADY
               CONCLUDED covers the results already done.
-            - all concluded, no review started: ``concluded``, with the lines the worker is owed. The review
-              is started off that line, and nothing is concluded again. A driver stopped between the
-              start and its line starts it again, as for a review alone (wavereview.py's ONE CALL).
-            - the review started: ``concluded-reviewing`` (``concluded-review-interrupted`` after exit
-              6), which carry the same lines: collected, or replayed, as a review alone.
+            - all concluded: ``concluded``, with the lines the worker is owed and the review's run directory,
+              made (``bg-run.sh new``) and recorded before anything starts in it. The review is started
+              in that directory, which one start alone can claim (bg-run.sh's header): where the stopped
+              driver had started it, the second start runs nothing, and its run is the one collected.
+              Nothing is concluded again.
+            - the review started: ``concluded-reviewing``, with the same fields: collected as a review
+              alone. ``concluded-review-interrupted`` after exit 6: a ``concluded`` line with a new directory
+              and ``replay`` comes next, and the same round runs in it.
+            - the answer being sent: ``concluded-relaying``, on record before the unstick, as a peer plan's
+              relay is. Whether the worker has it is then unknown: attention, never a second send. A
+              newer turn of a Claude worker is answered on its own marker beside that.
             - a step that failed: ``attention``, final.
-            The three words are this answer's own, so a driver older than it, which would send the
+            These words are this answer's own, so a driver older than it, which would send the
             review's message without the conclusions, reads no open review in them: it reads the turn
             again and hands it up as two markers. While one stands, the turn is an open review to A
             REVIEW OUTRUN and to ``wave deliver``.
@@ -1115,12 +1121,13 @@ RECONCILED = re.compile(r"(?:PENDING\s+)?PLAN_RECONCILED(?![A-Za-z0-9_]).*")  # 
 WAKING = "waking"  # THE WAKE's ledger status: not final
 REVIEWING, INTERRUPTED = "reviewing", "review-interrupted"
 CONCLUDED = "concluded"  # THE PAIR's ledger words: its results concluded, and with a suffix its review's own state
-OPEN_REVIEW = (REVIEWING, INTERRUPTED, CONCLUDED, f"{CONCLUDED}-{REVIEWING}", f"{CONCLUDED}-{INTERRUPTED}")
+RELAYING = "relaying"  # PAIRED PLANNING: a relay on record before its unstick, so never sent twice
+SENDING = f"{CONCLUDED}-{RELAYING}"  # THE PAIR: likewise, its one message
+OPEN_REVIEW = (REVIEWING, INTERRUPTED, CONCLUDED, f"{CONCLUDED}-{REVIEWING}", f"{CONCLUDED}-{INTERRUPTED}", SENDING)
 PLANNING, CRITIQUING, EXPIRED = "planning", "critiquing", "expired"
 OPEN_PLAN = (PLANNING, CRITIQUING, EXPIRED)  # PAIRED PLANNING: a peer run the next answer waits on (expired: its attention)
 OPEN_RUNS = (*OPEN_REVIEW, *OPEN_PLAN)  # a turn whose answer a background run still owns
 PAIRED = ("paired", "paired+critique")  # the board's ``planning`` values that pair a task
-RELAYING = "relaying"  # PAIRED PLANNING: a relay on record before its unstick, so never sent twice
 LEG_RESULT_WAIT = 600  # A LEG THAT ENDED: allow time for the worker to report EXECUTION_RESULT
 WINDOW_MARGIN = LEG_RESULT_WAIT  # THE WINDOW'S WAIT: a run that used its whole budget is still reported and concluded
 PLAN_WAIT = 1800.0  # PAIRED PLANNING: a peer run still going this long after its PLAN_READY is stopped
@@ -1570,6 +1577,7 @@ class Turn:
     repository: str = ""  # review, confirm: the <owner>/<repo> of a link; "" for a bare number, which is the wave's
     results: tuple[str, ...] = ()  # result, and THE PAIR's review or confirm: each line's JSON
     concluded: str = ""  # THE PAIR: what the worker is owed of its results, once all are concluded
+    run: str = ""  # THE PAIR: the review's run directory, on record before the review starts
     markerless: bool = False
     request_text: str = ""  # the assign input when it differs from the saved final
 
@@ -2022,6 +2030,9 @@ class Driver:
         self.relay_guard = relay_guards(worker, turn, counted)
         last = self.last(worker, turn)
         earlier = self.open_review(worker, turn)
+        if earlier is not None and earlier.get("status") == SENDING:
+            self.collect(worker, int(earlier["turn"]), earlier)  # told, and final: this turn is then read as any
+            earlier = self.open_review(worker, turn)
         if earlier is not None and RETURNED.fullmatch(state) and (state != "IDLE" or self.replied(read)):
             # A REVIEW OUTRUN (the header): the newer turn's message kept and handed up, then the review collected.
             if last is None or last.get("status") not in FINAL:
@@ -2754,9 +2765,20 @@ class Driver:
                                                            f" and this wave's repository is {self.wave.repository}: no review started"
                                                            f"{self.untold(what.concluded)}", message)
         if what.concluded:
-            self.note(worker, turn, what.kind, CONCLUDED, f"{flat(what.concluded)}; the {what.kind} of #{what.pr} at {what.sha[:8]} is next",
-                      pr=what.pr, sha=what.sha, concluded=what.concluded)
+            return self.review_pair(worker, turn, what)
         self.review(worker, turn, what)
+
+    def review_pair(self, worker: Worker, turn: int, what: Turn, *, replay: bool = False) -> None:
+        """THE PAIR's review, its run directory on record before it starts, so a restart finds the run or is the one to start it."""
+        runs = self.path("logs", "drive-runs")
+        os.makedirs(runs, exist_ok=True)
+        rc, out, _ = execute([os.path.join(self.cfg.here, "bg-run.sh"), "new", runs])
+        where = substitution(out).splitlines()[-1] if out.strip() else ""
+        if rc != 0 or not where.startswith("/"):
+            return self.attention(worker, turn, what.kind, f"the review could not be started (bg-run.sh new exit {rc}){self.untold(what.concluded)}")
+        self.note(worker, turn, what.kind, CONCLUDED, f"{flat(what.concluded)}; the {what.kind} of #{what.pr} at {what.sha[:8]} is next, in {where}",
+                  run=where, pr=what.pr, sha=what.sha, concluded=what.concluded, **({"replay": True} if replay else {}))
+        self.review(worker, turn, replace(what, run=where), replay=replay)
 
     @staticmethod
     def untold(concluded: str) -> str:
@@ -2766,7 +2788,7 @@ class Driver:
     def review(self, worker: Worker, turn: int, what: Turn, *, replay: bool = False) -> None:
         mine = (worker.name, worker.session, turn, worker.count)
         again = not replay and any(e.get("task") == worker.task and (e.get("worker"), e.get("session"), e.get("turn"), e.get("count", "resumes")) != mine
-                    and e.get("status") == "answered" and e.get("kind") == what.kind and e.get("pr") == what.pr
+                    and e.get("status") in ("answered", SENDING) and e.get("kind") == what.kind and e.get("pr") == what.pr
                     and e.get("sha") == what.sha for e in self.ledger)
         subject: list[str] = []
         for key, flag in (("issue", "--issue"), ("source", "--source")):
@@ -2778,12 +2800,15 @@ class Driver:
         runs = self.path("logs", "drive-runs")
         os.makedirs(runs, exist_ok=True)
         helper = os.path.join(self.cfg.here, "bg-run.sh")
-        rc, out, _ = execute([helper, "spawn", runs, "--", *self.gated_shim, "wave", "review", self.wave.path, worker.task, what.pr,
+        # THE PAIR's review runs in the directory on record, which ``start`` claims once: started again, it runs nothing.
+        claim = [helper, "start", what.run, "--"] if what.run else []
+        rc, out, _ = execute([helper, "spawn", runs, "--", *claim, *self.gated_shim, "wave", "review", self.wave.path, worker.task, what.pr,
                               what.sha, "--kind", kind, *subject, *acceptance, *(["--again"] if again else [])])
         where = substitution(out).splitlines()[-1] if out.strip() else ""
         if rc != 0 or not where.startswith("/"):
             return self.attention(worker, turn, what.kind, f"the review could not be started (bg-run.sh spawn exit {rc})"
                                                            f"{self.untold(what.concluded)}")
+        where = what.run or where
         pair = {"concluded": what.concluded} if what.concluded else {}
         self.note(worker, turn, what.kind, f"{CONCLUDED}-{REVIEWING}" if pair else REVIEWING, f"wave review {kind} of #{what.pr} at {what.sha[:8]} started in {where}",
                   run=where, pr=what.pr, sha=what.sha, **pair)
@@ -2793,9 +2818,16 @@ class Driver:
             return self.collect_plan(worker, turn, last)
         where, kind, concluded = str(last.get("run", "")), str(last.get("kind")), str(last.get("concluded", ""))
         interrupted = f"{CONCLUDED}-{INTERRUPTED}" if concluded else INTERRUPTED
-        if last.get("status") in (CONCLUDED, interrupted):
-            return self.review(worker, turn, Turn(kind, pr=last["pr"], sha=last["sha"], concluded=concluded),
-                               replay=last["status"] == interrupted)
+        if last.get("status") == SENDING:
+            return self.attention(worker, turn, kind, "the one message with the results' conclusions and the review's answer may have been sent"
+                                                      " before the driver stopped: check whether the worker has it, and resume it with that"
+                                                      " message only if not", str(last.get("file", "")))
+        if last.get("status") == CONCLUDED:
+            return self.review(worker, turn, Turn(kind, pr=last["pr"], sha=last["sha"], concluded=concluded, run=where),
+                               replay=last.get("replay") is True)
+        if last.get("status") == interrupted:
+            what = Turn(kind, pr=last["pr"], sha=last["sha"], concluded=concluded)
+            return self.review_pair(worker, turn, what, replay=True) if concluded else self.review(worker, turn, what, replay=True)
         rc, out, _ = execute([os.path.join(self.cfg.here, "bg-run.sh"), "wait", where, "--within", "1"])
         line = substitution(out).splitlines()[-1] if out.strip() else ""
         verdict = bgrun.parse(line, rc)
@@ -2830,6 +2862,8 @@ class Driver:
             # Told before the worker is resumed and the turn made final, so no crash in between loses it.
             self.tell(worker, turn, "the review ended on no verdict line: the worker is told to ask for a confirm; the review"
                                     " is yours to read", message)
+        if concluded:
+            self.note(worker, turn, kind, SENDING, f"decision={decision}, sending {message}", file=message, pr=last.get("pr"), sha=last.get("sha"))
         # pr and sha on the answered line are what a later turn's --again reads.
         self.resume(worker, turn, kind, message, f"decision={decision}, resumed with {message}", pr=last.get("pr"), sha=last.get("sha"))
 
