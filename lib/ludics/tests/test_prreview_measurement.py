@@ -416,7 +416,7 @@ class AgainstTheLiveBase(unittest.TestCase):
         newer = "e" * 40
         own = {self.OWN: [compared({"filename": "tools/run.py"})],
                f"repos/o/r/compare/{newer}...{HEAD}?per_page=1": [compared({"filename": "tools/run.py"})],
-               f"repos/o/r/compare/{HEAD}...{newer}": [renamed(("tools/run.py", "bench/run.py"))]}
+               f"repos/o/r/compare/{HEAD}...{newer}": [renamed(("tools/run.py", "bench/run.py"), fork=self.FORK)]}
         self.read(m.Held, {**own, TIP: [GhOk(self.LIVE), GhOk(newer)]})
         out, asked = self.read(m.Unknown, {**own, TIP: [GhOk(t) for t in (self.LIVE, newer) * m.TIP_READS]})
         self.assertIn("tip of the PR's base moved", out.why)
@@ -426,11 +426,18 @@ class AgainstTheLiveBase(unittest.TestCase):
 
     def test_a_push_or_a_retarget_during_the_comparison_is_unknown(self) -> None:
         for after in (pr(head="2" * 40), pr(base_ref="release")):
-            session = Session({PULL: [ok(pr()), ok(after)], TIP: [GhOk(self.LIVE)], self.RENAMES: [renamed()],
-                               self.OWN: [compared({"filename": "docs/a"})]})
-            out = m.gate(session, "o/r", "7", HEAD, [record(inputs=["bench/"])])  # type: ignore[arg-type]
-            assert isinstance(out, m.Unknown)
-            self.assertIn("moved while", out.why)
+            for own in (compared({"filename": "docs/a"}), self.CUT):
+                session = Session({PULL: [ok(pr()), ok(after)], TIP: [GhOk(self.LIVE)], self.RENAMES: [renamed(fork=self.FORK)],
+                                   self.OWN: [own], self.SINCE: [compared()], FILES: [files({"filename": "docs/a"})]})
+                out = m.gate(session, "o/r", "7", HEAD, [record(inputs=["bench/"])])  # type: ignore[arg-type]
+                assert isinstance(out, m.Unknown)
+                self.assertIn("moved while", out.why)
+                self.assertEqual(session.asked[-1], PULL, "the PR is read again after every comparison")
+
+    def test_comparisons_from_two_merge_bases_are_unknown(self) -> None:
+        """One of them can lack a change that the other has and the PR put back."""
+        out, _ = self.read(m.Unknown, {self.OWN: [compared({"filename": "docs/a"})], self.RENAMES: [renamed(fork="f" * 40)]})
+        self.assertIn("two merge bases", out.why)
 
 
 class OwnRows(unittest.TestCase):

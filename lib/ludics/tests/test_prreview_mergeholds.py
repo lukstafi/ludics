@@ -435,7 +435,7 @@ class Holds(MergeCase):
         tip = "b1" * 20
         return [(["repos/o/r/git/ref/heads/main"], 0, tip + "\n", ""),
                 ([f"compare/headsha...{tip}", '.status == "renamed"'], 0, json.dumps({"n": 0, "r": [], "m": tip}) + "\n", ""),
-                ([f"compare/{tip}...headsha"], 0, json.dumps({"files": [{"filename": path}]}) + "\n", "")]
+                ([f"compare/{tip}...headsha"], 0, json.dumps({"merge_base_commit": {"sha": tip}, "files": [{"filename": path}]}) + "\n", "")]
 
     def test_a_measurements_declared_inputs_hold_the_merge_until_its_owner_lands(self) -> None:
         """The same head waits through the window and the owner's PR, then merges."""
@@ -711,7 +711,8 @@ class BeforeTheBuild(unittest.TestCase):
             if self.unread_files and "built" not in self.events:
                 return proc.Completed(1, "", "gh: HTTP 503\n")
             rows = [{"filename": "bench/run.py"}]
-            return proc.Completed(0, json.dumps(rows if "pulls/7/files" in call else {"files": rows}), "")
+            return proc.Completed(0, json.dumps(rows if "pulls/7/files" in call else
+                                   {"merge_base_commit": {"sha": "b1" * 20}, "files": rows}), "")
         if "git/ref/heads/main" in call:
             return proc.Completed(0, "b1" * 20 + "\n", "")
         if f"compare/headsha...{'b1' * 20}" in call:
