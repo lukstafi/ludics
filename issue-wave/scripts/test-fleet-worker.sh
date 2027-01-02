@@ -8974,7 +8974,7 @@ exec "${BASH_SOURCE[0]%/*}/asked.sh" "$@"
 LOOKUP
 n=$(marks)
 expect "a failed lookup at the slot plan's admission refuses the leg in its own words" 1 "^EXECUTION LEG REFUSED: cannot read the registry at slot admission$" -- \
-  env FLEET_SKILLS_REPO="$lookup_box" FLEET_FETCH_TIMEOUT=6 "${FWL_ENV[@]}" "$FW" execution leg --request leg-plan-busy --rev planned-gate \
+  "${FWL_ENV[@]}" FLEET_SKILLS_REPO="$lookup_box" FLEET_FETCH_TIMEOUT=6 "$FW" execution leg --request leg-plan-busy --rev planned-gate \
   --checkout "$lco" --worktree "$ywt" --wait 5 -- tools/check.sh
 grep -Eq "^EXECUTION SLOT testbox: tried for [0-9]+s \\([0-9]+ reads\\), since no address was found" <<<"$out" && [ "$(marks)" = "$n" ] &&
   ok "...saying how long it tried, nothing run" || ko "the plan's refusal lost how long it tried: $out"
