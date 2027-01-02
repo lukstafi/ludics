@@ -415,7 +415,16 @@ class SlotBatch(treestate.Fixture):
         damaged, whole = runevidence.evidence(self.run_dir)
         self.assertTrue(damaged.startswith(inner + "\nMISSING a run of run-against-base.sh: 1 line(s) "), damaged)
         self.assertFalse(whole)
-        os.unlink(os.path.join(self.run_dir, runevidence.AGAINST))
+        against = Path(self.run_dir, runevidence.AGAINST)
+        for tree in "HEAD none, clean", f"HEAD {BASE}, its status unreadable":
+            against.write_text(forged.replace(f"HEAD {BASE}, clean", tree) + "\n")
+            unread, whole = runevidence.evidence(self.run_dir)
+            self.assertIn(f"; commit {BASE} (base y); MISSING the working tree its suite came from: {tree}; ", unread)
+            self.assertFalse(whole)
+        against.unlink()
+        against.symlink_to("log")  # where the forged line stands
+        self.assertNotIn(BASE, runevidence.evidence(self.run_dir)[0])
+        against.unlink()
         self.assertIn("MISSING the commit run-against-base.sh ran on: ", runevidence.evidence(self.run_dir)[0])
 
     def test_a_batch_a_script_takes_a_slot_for_is_stated_as_one_inside_the_run(self) -> None:

@@ -155,6 +155,8 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG
 # So do the helper's own settings, which its batch over this suite hands down: a case sets its own.
 unset RUN_AGAINST_BASE_DIR RUN_AGAINST_BASE_TIMEOUT RUN_AGAINST_BASE_TALLY RUN_AGAINST_BASE_RED RUN_AGAINST_BASE_BUILD_FAILED \
   RUN_AGAINST_BASE_GRACE RUN_AGAINST_BASE_TEE_DRAIN RUN_AGAINST_BASE_CAP_FLOOR RUN_AGAINST_BASE_MEMORY
+# And the run directory of this suite's own batch: each helper below would leave its closing line there (#2438).
+unset BG_RUN_DIR
 # And a startup file: every bash below would run it first, and one that prints would stand in what a
 # case reads, the SIGINT probe's output first of all (#2183).
 unset BASH_ENV
@@ -2748,6 +2750,10 @@ run_rab test-toy.sh --mutants "$BM"
 closes "a batch has one, and its mutants' runs none" 0 ".*$at; exit 0"
 run_rab test-toy.sh --base no-such-ref
 if [ "$rc" -eq 125 ] && ! grep -qF ' ran: ' <<<"$out"; then ok "a run with no commit has none"; else ko "no commit: rc=$rc -- $out"; fi
+printf '%s\n' 'a file' >"$TMP/no-directory"
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$TMP/no-directory/x" "$RAB" --command -- true 2>&1)
+rc=$?
+if [ "$rc" -eq 125 ] && ! grep -qF ' ran: ' <<<"$out"; then ok "...nor has one whose tree was not made"; else ko "no tree: rc=$rc -- $out"; fi
 T="$TMP/closing"
 g clone -q "$TMP/origin.git" "$T"
 out=$(cd "$T" && RUN_AGAINST_BASE_DIR="$HTMP" "$RAB" --command --mutate scripts/lib.sh 's/-/+/' -- true 2>&1)

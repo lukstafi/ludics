@@ -118,7 +118,8 @@ _CLOSING = re.compile(
 )
 AGAINST = "against"
 # run-against-base.sh's THE CLOSING LINE.
-_AGAINST = re.compile(rf"run-against-base: ran: (?P<command>.+); on (?P<commit>commit {SHA} \(.+\); working tree at .+); (?P<exit>exit [0-9]+)")
+_AGAINST = re.compile(rf"run-against-base: ran: (?P<command>.+); on (?P<commit>commit {SHA} \(.+\)); working tree at "
+                      rf"(?P<tree>HEAD (?:{SHA}|none)(?:, clean| with uncommitted changes|, its status unreadable)); (?P<exit>exit [0-9]+)")
 CI_RUN = "checks: run="
 _CI_TRAILER = re.compile(r"checks: (verdict=[a-z]+(?: runners=(?:no-runner|never-started|no-runner,never-started))?"
                          r" branch=(?:current|behind|unread))")
@@ -311,9 +312,12 @@ def another_tree(words: Sequence[str], own_tree: object = None, told: bool = Fal
 
 def against_lines(directory: str, where: str) -> list[tuple[str, bool]]:
     """A line for each run of run-against-base.sh that ``AGAINST`` states, and one for what of it cannot be read."""
-    lines = (text_of(directory, AGAINST) or "").split("\n")
+    # The helper writes through no link, so one there leads to another run's lines, or to the log.
+    lines = ("" if os.path.islink(os.path.join(directory, AGAINST)) else text_of(directory, AGAINST) or "").split("\n")
     read = [found for line in lines if (found := _AGAINST.fullmatch(line))]
-    told = [joined([span(found["command"]), found["exit"], plain(found["commit"]), "as run-against-base.sh recorded its own run", where]) for found in read]
+    told = [joined([span(found["command"]), found["exit"], plain(found["commit"]),
+                    missing("the working tree its suite came from", found["tree"]) if re.search("HEAD none|unreadable$", found["tree"]) else
+                    f"working tree at {found['tree']}", "as run-against-base.sh recorded its own run", where]) for found in read]
     if unread := len([line for line in lines if line]) - len(read):
         told.append(joined([missing("a run of run-against-base.sh", f"{unread} line(s) of the run directory's `{AGAINST}` cannot be read"), where]))
     return told

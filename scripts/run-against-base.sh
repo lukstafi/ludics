@@ -309,8 +309,8 @@
 #     `python3 <file>`, as CI's steps run it: its own directory on sys.path and its environment
 #     unchanged, where scripts/py's `-P` would drop the one and its PYTHONPATH reach every program
 #     the suite starts.
-# THE CLOSING LINE (#2438). A run of this helper that came as far as making its tree ends with one line of its
-# own, whatever the status, a refusal and a signal included; a batch is one run, and its mutants' runs have none:
+# THE CLOSING LINE (#2438). A run of this helper that made its tree ends with one line of its own, whatever the
+# status, a refusal and a signal included; a batch is one run, which has it once its runs begin, and they have none:
 #   run-against-base: ran: <command>; on commit <full sha> (<which>); working tree at HEAD <full sha><state>; exit <rc>
 # where <which> is `base <ref>`, or for a run with no --base that mutates or reverts `HEAD, with no uncommitted
 # tracked edits` or `a snapshot of HEAD with its uncommitted tracked edits`, and <state> is what the heading of a
@@ -322,6 +322,9 @@
 # left out without a word when it is anything else (a symlink, a FIFO, a directory, a device) or cannot be written.
 # No line: a KILL, --check-mutants, a refusal before the tree. No file: outside bg-run.sh, and on the far side
 # of a leg, which has no run directory. A suite that finds the directory in another way and writes there is trusted.
+# A run is live when it has no `rc`: of one that was KILLed, a pid given out again to an ancestor of this helper is
+# outside this. Where a signal ends a suite in the middle of a line, the output shows this one after it; the file
+# has it whole.
 # ENVIRONMENT (#2238): the suite, or the command, gets the caller's exported variables as the helper got
 # them, whatever names the helper uses itself, but for git's repository-local ones, which are cleared,
 # BG_RUN_DIR, which is not handed on (THE CLOSING LINE), a mutant's TMPDIR (WHERE), and
@@ -1466,7 +1469,6 @@ finish() {
   closing "$status"
   exit "$status"
 }
-[ -n "$BATCH_RUN$CHECK_ONLY" ] || RAN_ON="$ran_on; working tree at $tree"
 trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
@@ -1577,6 +1579,7 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
   DIE_CTX=
   [ ! -e "$SCRATCH/args.1" ] || [ -z "$CMD_MODE" ] || what="the command $(printf '%q' "$cmd_word")"
   say "batch: $nm mutant(s) of $what against $base ($short), one run each; the report follows the last"
+  RAN_ON="$ran_on; working tree at $tree"
   [ -z "$SNAP_NOTE" ] || say "batch: $SNAP_NOTE"
   # The whole suite for each mutant is seldom what was meant (#2238). What a command runs is not known here.
   if [ -z "$CMD_MODE" ]; then
@@ -1806,6 +1809,7 @@ until wt_err=$(LANGUAGE=C git -C "$TOP" worktree add --quiet --detach "$WT" "$sh
   fi
   sleep 0.5
 done
+[ -n "$BATCH_RUN$CHECK_ONLY" ] || RAN_ON="$ran_on; working tree at $tree"
 ADMIN=$(git -C "$WT" rev-parse --absolute-git-dir 2>/dev/null) || ADMIN=
 case "$ADMIN" in "$(git -C "$TOP" rev-parse --path-format=absolute --git-common-dir)"/worktrees/?*) ;; *) ADMIN= ;; esac
 # A sparse checkout is copied into the new worktree, and files outside its patterns would be
