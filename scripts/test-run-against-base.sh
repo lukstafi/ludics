@@ -482,6 +482,11 @@ run_rab() {
   rc=$?
 }
 
+# arg_mutant: a spec's mutant of lib.sh, with its own suite arguments or none.
+arg_mutant() { # NAME [ARGS-LINE]
+  printf '%s\n' '[[mutant]]' "name = \"$1\"" 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "$1 + $2"' 'new = "$1 - $2"' "${2-}"
+}
+
 # spec_refusal LABEL WANT_TEXT: the last run was refused, and no mutant ran.
 spec_refusal() {
   if [ "$rc" -eq 125 ] && grep -qF -- "$2" <<<"$out" && ! grep -qF 'batch: [1/' <<<"$out"; then
@@ -695,10 +700,7 @@ ln -s "$R/scripts/lib.sh" "$TMP/to-source.sh"
 ln -s ../_build/lib.sh "$R/scripts/to-build.sh"
 g -C "$R" add scripts/to-build.sh
 printf '%s\n' 'lib.sh s/+/-/' >"$BM"
-live_mutant() { # NAME ARGS-LINE
-  printf '%s\n' '[[mutant]]' "name = \"$1\"" 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "$1 + $2"' 'new = "$1 - $2"' "$2"
-}
-live_mutant a '' >"$TMP/m.toml"
+arg_mutant a >"$TMP/m.toml"
 live_refused() { # LABEL SPELLED ARGS...: refused with that spelling, and nothing ran
   local label=$1 spelled=$2
   shift 2
@@ -730,8 +732,8 @@ else
 fi
 # A mutant's own list, after one that is fine, whose run with no mutant must not be made either.
 {
-  live_mutant a 'args = ["scripts/lib.sh"]'
-  live_mutant b "args = [\"$R/scripts/lib.sh\"]"
+  arg_mutant a 'args = ["scripts/lib.sh"]'
+  arg_mutant b "args = [\"$R/scripts/lib.sh\"]"
 } >"$TMP/m.toml"
 live_refused "a live path in the args of a spec's mutant" scripts/lib.sh test-reads.sh --also test-reads.sh --mutants "$TMP/m.toml"
 if grep -qF -- '--mutants: mutant [2]: the argument' <<<"$out"; then ok "...naming the mutant"; else ko "the mutant of a live path: $out"; fi
@@ -739,9 +741,13 @@ printf '%s\n' 'set -f' >"$TMP/startup.sh"
 BASH_ENV="$TMP/startup.sh" live_refused "...and under a startup file that stops globbing, it" scripts/lib.sh test-reads.sh --also test-reads.sh --mutants "$TMP/m.toml"
 ln "$R/scripts/lib.sh" "$R/scripts/a-link.sh"
 g -C "$R" add scripts/a-link.sh
-live_refused "a live path with a hard link that git lists first" scripts/lib.sh test-reads.sh "$R/scripts/lib.sh"
+for spelled in "$R/scripts/lib.sh" "$R/_build/../scripts/lib.sh" "$TMP/to-source.sh" "$R/SCRIPTS/LIB.SH"; do
+  [ -e "$spelled" ] || continue
+  live_refused "...whose other hard link git lists first, spelled ${spelled#"$TMP"}, it" scripts/lib.sh test-reads.sh "$spelled"
+done
 g -C "$R" rm -q --cached scripts/a-link.sh
 rm "$R/scripts/a-link.sh"
+GIT_LITERAL_PATHSPECS=1 live_refused "a live path, with git's pathspecs set literal by the caller," scripts/lib.sh test-reads.sh "$R/scripts/lib.sh"
 # The printed spelling is the run's own file: the base's, and the mutant's.
 run_rab test-reads.sh scripts/lib.sh
 if [ "$rc" -eq 1 ] && grep -qxF 'READS=[scripts/lib.sh]' <<<"$out" && grep -qxF 'FAIL: add 2 3' <<<"$out"; then
@@ -763,6 +769,17 @@ live_taken() { # LABEL WORD
 live_taken "an absolute path to a build output" "$R/_build/lib.sh"
 live_taken "--option=<a build output>" "--data=$R/_build/lib.sh"
 live_taken "a tracked symlink to a build output" "$R/scripts/to-build.sh"
+# A name that git tracks in a directory which the working tree has as a symlink to the build's.
+mkdir "$R/scripts/was-dir"
+cp "$R/scripts/lib.sh" "$R/scripts/was-dir/lib.sh"
+g -C "$R" add scripts/was-dir/lib.sh
+rm -r "${R:?}/scripts/was-dir"
+ln -s ../_build "$R/scripts/was-dir"
+live_taken "a build output that a tracked name reaches through a symlinked directory" "$R/_build/lib.sh"
+g -C "$R" rm -qf --cached scripts/was-dir/lib.sh
+rm "$R/scripts/was-dir"
+ln "$R/scripts/lib.sh" "$R/_build/linked.sh"
+live_taken "a build output hard-linked to a source" "$R/_build/linked.sh"
 run_rab test-reads.sh --also test-reads.sh --mutants "$BM" "$R/_build/lib.sh"
 if [ "$rc" -eq 1 ] && [ "$(grep -cxF "READS=[$R/_build/lib.sh]" <<<"$out")" -eq 1 ]; then
   ok "...and in a batch too"
@@ -3139,9 +3156,6 @@ echo "ARGC=$# ARGS=[$*]"
 echo "1 passed, 0 failed"
 EOF
 chmod +x "$R/scripts/test-parts.sh"
-arg_mutant() { # NAME [ARGS-LINE]
-  printf '%s\n' '[[mutant]]' "name = \"$1\"" 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "$1 + $2"' 'new = "$1 - $2"' "${2-}"
-}
 {
   arg_mutant "its own" 'args = ["noisy", "a  b", ""]'
   arg_mutant "the command line's"

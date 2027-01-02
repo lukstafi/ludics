@@ -91,12 +91,12 @@
 # BOUNDARY, closed: a word is read in two ways and no other,
 #   - the whole word, when it begins with `/`;
 #   - else what follows its first `=`, when that begins with `/` (`--data=/...`, `DATA=/...`).
-# The path is refused when it is, through any symlink and in whatever case the file system takes, the same
-# file (`-ef`, so a hard link too) as a regular file in this checkout's index (`git ls-files`). Accepted, and
-# the caller's to know: a file git does not track (a build output, a new file), a directory, a submodule's
-# file, another checkout's. Not looked at: a relative path, a path inside a longer word (`sh -c '... /...'`,
-# which is how a command names a live file on purpose), and what the suite itself opens. --check-mutants reads
-# the command line's words, not a mutant's `args`.
+# The path is resolved, every symlink followed, to one name in one directory, and refused when this checkout's
+# index (`git ls-files`) has that name, in whatever case the file system takes. Accepted, and the caller's to
+# know: a name git does not track (a build output, one hard-linked to a source too, or a new file), a
+# directory, a submodule's file, another checkout's. Not looked at: a relative path, a path inside a longer
+# word (`sh -c '... /...'`, which is how a command names a live file on purpose), and what the suite itself
+# opens. --check-mutants reads the command line's words, not a mutant's `args`.
 #
 # Examples (run from the checkout root):
 #   # Targeted Python unittest (suite form; no `--` before unittest args; repeat `-k` for OR):
@@ -632,6 +632,19 @@ physdir() {
   d=${d%x}
   P_DIR=${d%$'\n'}
 }
+# follow <path>: sets F_ABS to the physical path of the file that <path> reaches through any symlinks, and
+# P_DIR to its directory, or returns non-zero.
+follow() {
+  local f=$1 n=0 t
+  while [ -L "$f" ]; do
+    [ "$n" -lt 40 ] && physdir "$f" && t=$(readlink -n "$f" && printf x) || return 1
+    t=${t%x}
+    case "$t" in /*) f=$t ;; *) f="$P_DIR/$t" ;; esac
+    n=$((n + 1))
+  done
+  physdir "$f" || return 1
+  F_ABS="$P_DIR/${f##*/}"
+}
 # resolve <path>: sets R_ABS and R_REL for a regular working-tree file of this checkout, or dies.
 # The suite, an --also file, a --mutate file and a command-mode program with a `/` are all named
 # this way, and all refused the same ways.
@@ -753,7 +766,7 @@ check_interp() {
 # reads as an assignment). Returns 0 for paths inside this checkout, missing paths, or
 # non-executable files so the caller's `resolve` handles them as usual (#1296).
 refuse_external_abs() {
-  local prog=$1 cdir cabs f n fdir t shebang how
+  local prog=$1 cdir cabs shebang how
   local -a sb=() fixed=()
   shift
   physdir "$prog" || return 0
@@ -761,20 +774,8 @@ refuse_external_abs() {
   cabs="$cdir/${prog##*/}"
   case "$cabs" in "$TOP"/*) return 0 ;; esac
   [ -f "$prog" ] && [ -x "$prog" ] || return 0
-  f=$prog
-  n=0
-  while [ -L "$f" ]; do
-    [ "$n" -lt 40 ] || die "--command: $(printf '%q' "$prog") is a symlink loop"
-    physdir "$f" || die "--command: cannot resolve the directory of $(printf '%q' "$prog")"
-    fdir=$P_DIR
-    t=$(readlink -n "$f" && printf x) || die "--command: cannot read the symlink $(printf '%q' "$f")"
-    t=${t%x}
-    case "$t" in /*) f=$t ;; *) f="$fdir/$t" ;; esac
-    n=$((n + 1))
-  done
-  physdir "$f" || die "--command: cannot resolve the directory of $(printf '%q' "$prog")"
-  fdir=$P_DIR
-  case "$fdir/" in
+  follow "$prog" || die "--command: cannot resolve $(printf '%q' "$prog")"
+  case "$F_ABS" in
   "$TOP"/*)
     die "--command: $(printf '%q' "$prog") is a symlink into this checkout ($TOP), so running it externally would run the live working tree's copy; name the checkout file by its path"
     ;;
@@ -814,24 +815,33 @@ refuse_external_abs() {
   esac
   die "--command: $(printf '%q' "$prog") is not inside this checkout ($TOP); in --command mode a program with a / names a file of this checkout -- to run an external program, run it $how: $(shell_join "${fixed[@]}")"
 }
-# refuse_live_words [word...]: dies for the first word that is A LIVE PATH (header). Identity is the file's, not
-# its spelling's, which a symlink or a file system blind to case changes. A tracked symlink is passed over: the
-# file it leads to is in the list itself, or is not git's. The empty name after the list says git wrote it all.
+# refuse_live_words [word...]: dies for the first word that is A LIVE PATH (header). The path is resolved to one
+# name in one directory, and git is asked of that name: not of the file's identity alone, which a tracked name
+# behind a symlinked directory, or another hard link, shares. Names are matched in any case, for a file system
+# that is blind to it, and then `-ef` says whether it is. The empty name after git's says it wrote them all.
 refuse_live_words() {
-  local word path file found whole
+  local word path dir rest file found whole
   for word in "$@"; do
     path=$word
     [ "${path#/}" != "$path" ] || path=${word#*=}
     [ "${path#/}" != "$path" ] && [ -f "$path" ] || continue
+    follow "$path" || die "cannot resolve $(printf '%q' "$path"), to tell whether it is a tracked file of this checkout"
+    dir=$P_DIR
+    rest=${F_ABS##*/}
+    until [ "$dir" -ef "$TOP" ]; do
+      [ "$dir" != / ] || continue 2
+      rest=${dir##*/}/$rest
+      dir=${dir%/*}
+      dir=${dir:-/}
+    done
     found=
     whole=
     while IFS= read -r -d '' file; do
       [ -n "$file" ] || whole=1
-      [ ! -L "$TOP/$file" ] && [ "$TOP/$file" -ef "$path" ] || continue
-      # Of two hard links, the one that was named.
-      [ -n "$found" ] && [ "$TOP/$file" != "$path" ] || found=$file
-    done < <(git -C "$TOP" ls-files -z && printf '\0')
-    [ -n "$whole" ] || die "cannot list the tracked files of $(printf '%q' "$TOP"), to tell whether $(printf '%q' "$path") is one"
+      [ ! -L "$TOP/$file" ] && [ "$TOP/$file" -ef "$F_ABS" ] || continue
+      [ -n "$found" ] && [ "$file" != "$rest" ] || found=$file
+    done < <(GIT_LITERAL_PATHSPECS=0 GIT_GLOB_PATHSPECS=0 git -C "$TOP" ls-files -z -- ":(literal,icase)$rest" && printf '\0')
+    [ -n "$whole" ] || die "cannot ask git whether $(printf '%q' "$path") is a tracked file of $(printf '%q' "$TOP")"
     [ -n "$found" ] || continue
     file=$found
     # A whole word that would begin with `-` would be read as an option.
@@ -1504,7 +1514,16 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
   BM_CAP=()
   names=$(mutants "$SCRATCH" lists) || die "cannot read the batch's plan"
   while IFS= read -r line; do BM_LIST+=("$line"); done <<<"$names"
-  for l in "${BM_LIST[@]}"; do
+  # BM_FIRST: all the lists.
+  BM_FIRST=()
+  BM_ALL=()
+  k=1
+  while [ "$k" -le "$nm" ]; do
+    [ "${BM_LIST[$((k - 1))]}" -ne "$k" ] || BM_FIRST+=("$k")
+    BM_ALL+=("$k")
+    k=$((k + 1))
+  done
+  for l in "${BM_FIRST[@]}"; do
     [ -e "$SCRATCH/args.$l" ] || continue
     words=()
     while IFS= read -r -d '' word; do words+=("$word"); done <"$SCRATCH/args.$l"
@@ -1607,15 +1626,7 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
     BM_CAP[$1]=$cap
     say "batch: the run with no mutant$BM_SHOWN took ${took}s, so each mutant$BM_SHOWN is stopped after ${cap}s (--timeout <s> sets another limit, 0 none)"
   }
-  # A spec's runs with no mutant are k=0, one for each list; l is the run's list. BM_FIRST: all the lists.
-  BM_FIRST=()
-  BM_ALL=()
-  k=1
-  while [ "$k" -le "$nm" ]; do
-    [ "${BM_LIST[$((k - 1))]}" -ne "$k" ] || BM_FIRST+=("$k")
-    BM_ALL+=("$k")
-    k=$((k + 1))
-  done
+  # A spec's runs with no mutant are k=0, one for each list; l is the run's list.
   k=1
   l=1
   [ -z "$BM_SPEC" ] || k=0
