@@ -89,7 +89,8 @@ Keep `"checkout"` for the far-side worktree and `"clone"` for its Git checkout. 
 Read `issue-wave/references/executions.md`, *A leg on another box*,
 before writing a leg yourself: it runs from `@@HOST@@` as `~/.claude/skills/issue-wave/scripts/fleet-worker.sh
 execution leg --request <id> --rev <sha> --checkout <the box's clone> --worktree <that
-clone>-worktrees/@@WORKER@@ -- <command>` as a long run (*Blocking rule*). The far-side worktree is yours;
+clone>-worktrees/@@WORKER@@ -- <command>` as a long run (*Blocking rule*), itself the spawned command:
+started from a script of yours, it leaves `run-evidence` no facts. The far-side worktree is yours;
 the far-side clone is served to every session there and stays clean on its main branch. Spell
 far-side paths absolutely (an unquoted `~` expands to YOUR home). A measurement holds its run only: the
 build, the fixtures and a dry run go first under your standing reservation. A measurement on

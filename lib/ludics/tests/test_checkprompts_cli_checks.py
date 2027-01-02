@@ -1460,6 +1460,9 @@ BRIEF_PROJECT = (
     "Read `lib/ludics/README.md`, *Which suites drive\n  each module*.\n"
     "So before merging, run via `scripts/run-bash32.sh` (which prepends `/bin` to `PATH` and\n"
     "verifies `env bash --version` is 3.2), slot-wrapped, every suite your change reaches:\n"
+    "It needs a `run-evidence` line for each local check, Pyright included. A `CONFIRM_REQUEST`, or the\n"
+    "merge where there is none, also needs the table that `scripts/py -m ludics.bash5 lukstafi/ludics#<pr>`\n"
+    "prints once CI is green.\n"
 )
 
 
@@ -1589,7 +1592,7 @@ class BriefTemplateTest(Case):
             ("a name no wave file supplies", lambda: append(os.path.join(R, S, "planning-paired.md"), "@@COORD@@\n"),
              f"FAIL: {S}planning-paired.md: {S}planning-paired.md:4: @@COORD@@ is not rendered"),
             ("PROJECT in the project part", lambda: append(os.path.join(R, ".github", "wave-brief.md"), "@@PROJECT@@\n"),
-             "FAIL: .github/wave-brief.md: .github/wave-brief.md:7: @@PROJECT@@ is not rendered"),
+             "FAIL: .github/wave-brief.md: .github/wave-brief.md:10: @@PROJECT@@ is not rendered"),
             ("a reference to no file", lambda: append(os.path.join(R, T, "who.md"), "See `issue-wave/references/gone.md`.\n"),
              f"FAIL: {T}who.md: `issue-wave/references/gone.md` names no file of this tree"),
             ("a skills path to no file", lambda: append(os.path.join(R, S, "task.md"), "Run `~/.claude/skills/ship-pr/x.sh`.\n"),
@@ -1603,7 +1606,7 @@ class BriefTemplateTest(Case):
             ("a retired step", lambda: append(os.path.join(R, S, "planning-paired+critique.md"), "Call `set_monitor` with auto_fix off.\n"),
              f"FAIL: {S}planning-paired+critique.md: line 4 holds 'set_monitor', a retired brief step (#1078"),
             ("a retired step in the project part", lambda: append(os.path.join(R, ".github", "wave-brief.md"), "**Auto-fix off on your PR**\n"),
-             "FAIL: .github/wave-brief.md: line 7 holds 'Auto-fix off', a retired brief step"),
+             "FAIL: .github/wave-brief.md: line 10 holds 'Auto-fix off', a retired brief step"),
         )
         for label, damage, want in cases:
             with self.subTest(case=label):
@@ -1706,6 +1709,7 @@ class BriefTemplateTest(Case):
             ("shared/checkpoint.md", "merge-build --recheck-only"),
             ("shared/checkpoint.md", "only on its exit 0"),
             ("shared/checkpoint.md", "run-evidence <run dir>"),
+            ("shared/checkpoint.md", "evidence owed"),
         ):
             with self.subTest(part=part, phrase=phrase):
                 review_tree()
@@ -1813,6 +1817,14 @@ class BriefTemplateTest(Case):
                     "FAIL: .github/wave-brief.md: missing pinned sentence"
                     " 'So before merging, run via `scripts/run-bash32.sh` (which prepends `/bin` to `PATH`"
                     " and verifies `env bash --version` is 3.2), slot-wrapped, every suite your change reaches:' (#1385")
+
+    def test_t2434_project_brief_pins_the_records_before_a_confirm(self) -> None:
+        for phrase in ("Pyright included", "ludics.bash5"):
+            with self.subTest(phrase=phrase):
+                brief_tree(self.root)
+                rewrite(self.root, ".github/wave-brief.md", pattern=phrase, repl="omitted", lines=False)
+                self.expect(f"losing {phrase} is refused", 1, "FAIL: .github/wave-brief.md: missing pinned sentence"
+                            " 'a `run-evidence` line for each local check, Pyright included.")
 
     def test_words_of_other_shapes_are_not_read(self) -> None:
         # The boundary: only ~/.claude/skills/, ~/ludics/ and top-level-entry words are references.

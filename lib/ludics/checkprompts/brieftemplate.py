@@ -50,7 +50,7 @@ without it has no template to keep, as the suites' trees of copied prompts do no
   contains its exact pinned text after whitespace normalization. The allowlist covers handoff-marker
   rules, the checkpoint's detector exemptions, convergence and design handoff, Gemini's
   managed-task wakeup instruction, and the project brief's macOS Bash 3.2 helper
-  prescription. It reads presence only, regardless of Markdown context, and leaves other wording
+  prescription and PR body records. It reads presence only, regardless of Markdown context, and leaves other wording
   and runtime behavior to review.
 
 What it deliberately does NOT read: the prose's meaning outside ``REQUIRED``; a runtime's name in any
@@ -154,9 +154,17 @@ REQUIRED: tuple[tuple[str, str, str], ...] = (
      "before the request, put on the PR what `~/.claude/skills/ship-pr/scripts/pr-review.sh run-evidence <run dir>...`"
      " prints for that check and for each run the PR cites, and supply every fact it names as `MISSING`.",
      "#2275 pins the evidence lines before a confirm"),
+    (f"{TEMPLATES}/{SHARED_DIR}/checkpoint.md",
+     "run the `merge-build` of *Requests* with `--plan-only` in place of `--recheck-only`: each `evidence owed` line is"
+     " a run to make or request.",
+     "#2434 pins the owed evidence before a review"),
     (PROJECT_PART,
      "So before merging, run via `scripts/run-bash32.sh` (which prepends `/bin` to `PATH` and verifies `env bash --version` is 3.2), slot-wrapped, every suite your change reaches:",
      "#1385 pins the macOS Bash 3.2 helper prescription in the project brief"),
+    (PROJECT_PART,
+     "a `run-evidence` line for each local check, Pyright included. A `CONFIRM_REQUEST`, or the merge where there is none,"
+     " also needs the table that `scripts/py -m ludics.bash5 lukstafi/ludics#<pr>` prints once CI is green.",
+     "#2434 pins the records before a confirm in the project brief"),
 )
 SPAN = re.compile(r"`([^`\n]+)`")
 WORD = re.compile(r"[A-Za-z0-9_.+*/-]+")

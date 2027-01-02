@@ -35,7 +35,7 @@ switch there breaks every wave launch.
   names; read the shard and fix it. The shell suites drive the shims end to end: run the ones your
   change reaches. New behaviour gets unit cases in `lib/ludics/tests/` and, where the issue names a
   suite case, a case in the matching shell or Python suite.
-- Include `scripts/py -m ludics.owed --base origin/main` output in the PR body. It reads
+- `scripts/py -m ludics.owed --base origin/main` names the runs you owe. It reads
   `lib/ludics/README.md`, *Which suites drive each module*. Assess uncovered paths and any
   further runs the change reaches. Its `--carry <sha>` applies the whole-file carry rule to the greens of `<sha>`.
 - Run only the launcher sections your change reaches. Use `issue-wave/scripts/test-fleet-worker.sh --list`,
@@ -71,8 +71,18 @@ switch there breaks every wave launch.
   change reaches. `owed` prints them as commands, the launcher's each sized for one slot. Report
   those runs. A change only macOS exercises dispatches
   `gh workflow run macos-weekly.yml --ref @@BR@@` and cites the run.
-- **The Bash 5 record is CI's Ubuntu jobs, not a local run** (#754). Once CI is green at the head,
-  `scripts/py -m ludics.bash5 lukstafi/ludics#<pr>` prints the table of owed suites, jobs and links
-  for the PR body, or names each suite whose job is no record. Do not add a local run under plain
-  `bash`: on a box whose only bash is `/bin/bash` it repeats the 3.2 run. README's Tests section says
-  how to find the job.
+- **The Bash 5 record is CI's Ubuntu jobs, not a local run** (#754). Do not add one under plain
+  `bash`: on a box whose only bash is `/bin/bash` it repeats the 3.2 run.
+
+## The records your PR body needs
+
+At the head you name, a `REVIEW_REQUEST` needs the `ludics.owed` output and a `run-evidence` line for
+each local check, Pyright included. A `CONFIRM_REQUEST`, or the merge where there is none, also needs
+the table that `scripts/py -m ludics.bash5 lukstafi/ludics#<pr>` prints once CI is green.
+
+- The local checks are preflight, Pyright, the unit modules, the controls and the Bash 3.2 runs (or
+  the words that these follow the review). A green CI job does not stand for one. Start each with
+  `execution slot --bg` or as a leg: a check with no run directory has no line.
+- The table gives each owed suite its job and link. Where it names suites with no record instead, cite
+  a green job for each (README's Tests section says how to find it). A link to the green run alone is
+  no record: its jobs may have been skipped.
