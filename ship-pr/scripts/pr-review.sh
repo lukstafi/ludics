@@ -373,7 +373,7 @@
 #                                          # It prints only. Exit 0 nothing missing, 1 something is.
 #   pr-review.sh run-evidence --carry <tested> <current> [--base <ref>]
 #                                          # both heads, their merge bases with <ref> (default
-#                                          # origin/main) and both path lists, no verdict (#2433).
+#                                          # refs/remotes/origin/main) and both path lists, no verdict (#2433).
 #                                          # Local Git only. Exit 1 if either comparison is missing.
 #   pr-review.sh lease-preflight <owner/repo> [--boxes <box> ...]
 #                                          # read each box's lease support, anchor identity, and
@@ -1099,7 +1099,7 @@ main() {
   pr-review.sh run-evidence <run dir>...     # the line a PR owes for each run, MISSING naming each fact
                                              # that its directory does not hold
   pr-review.sh run-evidence --carry <tested> <current> [--base <ref>]
-                                             # heads, merge bases with <ref> (default origin/main)
+                                             # heads, merge bases with <ref> (default refs/remotes/origin/main)
                                              # and both path lists, no verdict
   pr-review.sh lease-preflight <owner/repo> [--boxes <box> ...]
                                              # compare served readers, anchor directories, and in-flight merges

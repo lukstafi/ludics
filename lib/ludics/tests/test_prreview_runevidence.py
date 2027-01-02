@@ -806,7 +806,9 @@ class Carry(treestate.Fixture):
 
     def report(self, *args: str) -> subprocess.CompletedProcess[str]:
         script = os.path.join(treestate.CHECKOUT, "ship-pr", "scripts", "pr-review.sh")
-        return subprocess.run([script, "run-evidence", "--carry", *args], cwd=self.wt, capture_output=True,
+        inside = Path(self.wt, "subdir")
+        inside.mkdir(exist_ok=True)
+        return subprocess.run([script, "run-evidence", "--carry", *args], cwd=inside, capture_output=True,
                               text=True, stdin=subprocess.DEVNULL, timeout=30)
 
     def test_rebased_heads_and_bases_have_different_path_lists(self) -> None:
@@ -835,11 +837,39 @@ class Carry(treestate.Fixture):
         self.git("update-ref", "refs/remotes/origin/main", self.sha)
         self.git("commit", "--allow-empty", "-qm", "same tree")
         now = self.git("rev-parse", "HEAD")
+        self.git("tag", "origin/main", now)
         done = self.report(self.sha[:12], now)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn(f"Tested head {self.sha}, current head {now}", done.stdout)
         self.assertIn(f"Old base {self.sha}, new base {self.sha}", done.stdout)
         self.assertEqual(done.stdout.count("path list: (empty)"), 2)
+
+    def test_ambiguous_name_even_with_warnings_disabled(self) -> None:
+        self.git("config", "core.warnAmbiguousRefs", "false")
+        self.git("branch", "same")
+        self.git("tag", "same")
+        done = self.report("same", "HEAD", "--base", "HEAD")
+        self.assertEqual((done.returncode, done.stdout), (1, ""), done.stderr)
+        self.assertIn("MISSING tested head", done.stderr)
+
+    def test_shallow_even_when_git_finds_a_merge_base(self) -> None:
+        Path(self.wt, ".git", "shallow").write_text(self.sha + "\n")
+        done = self.report("HEAD", "HEAD", "--base", "HEAD")
+        self.assertEqual((done.returncode, done.stdout), (1, ""), done.stderr)
+        self.assertIn("MISSING merge bases", done.stderr)
+
+    def test_git_bash_converts_only_directories(self) -> None:
+        script = os.path.join(treestate.CHECKOUT, "ship-pr", "scripts", "pr-review.sh")
+        code = """SHIP_PR_TEST_SOURCE_ONLY=1 source "$1"
+py_native_path() { printf 'native-%s\\n' "$1"; }
+py_native_args run-evidence --carry earlier HEAD --base origin/main
+printf '%s\\n' "${PY_ARGS[@]}"
+py_native_args run-evidence /tmp/run
+printf '%s\\n' "${PY_ARGS[@]}"
+"""
+        done = subprocess.run(["bash", "-c", code, "bash", script], cwd=self.wt, capture_output=True, text=True, check=True)
+        self.assertEqual(done.stdout.splitlines(), ["run-evidence", "--carry", "earlier", "HEAD", "--base", "origin/main",
+                                                   "run-evidence", "native-/tmp/run"])
 
     def test_missing_revision_or_unrelated_history_gives_no_record(self) -> None:
         other = self.git("commit-tree", "HEAD^{tree}", "-m", "unrelated")

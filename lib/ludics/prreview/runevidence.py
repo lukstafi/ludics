@@ -8,10 +8,11 @@ directory, or for each batch inside its run, to paste, and writes ``MISSING <fac
 directory does not hold. It never fills one in from somewhere else (the checkout, git, GitHub), and it posts nothing.
 
 SEPARATE FORM (ludics#2433). ``run-evidence --carry <tested> <current> [--base <ref>]`` reads only the local
-Git history in the caller's checkout. Resolve the two heads and the base branch tip (default origin/main)
+Git history in the caller's checkout. Resolve the two heads and the base branch tip (default refs/remotes/origin/main)
 once, then find each head's own merge base with that tip. Report both pairs and both endpoint diffs,
-including both names of a rename and explicit empty lists. A missing commit, no unique merge base or
-an unreadable diff gives MISSING and exit 1 instead of a partial record. Use a clone with the history
+including both names of a rename and explicit empty lists. A missing commit, a revision lookup with
+diagnostics (including ambiguous names), shallow history, no unique merge base or an unreadable diff
+gives MISSING and exit 1 instead of a partial record. Use a clone with the history
 of both heads and an up-to-date base ref. This reads no run, working tree changes or suite map and makes
 no judgment about the run's inputs or whether its green counts.
 
@@ -479,10 +480,15 @@ def carry(tested: str, current: str, base: str) -> None:
     env = {**git_env(), "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 
     def commit(label: str, ref: str) -> str:
-        done = proc.run_tool("git", ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"], env=env, timeout=30)
+        # Git can pick a tag over a branch and still exit 0. Require a quiet resolution even in
+        # a checkout that normally suppresses ambiguity warnings.
+        done = proc.run_tool("git", ["-c", "core.warnAmbiguousRefs=true", "rev-parse", "--verify", "--end-of-options",
+                                     ref + "^{commit}"], env=env, timeout=30)
         sha = done.stdout.strip()
         if done.rc or not re.fullmatch(SHA, sha):
             cli.exit_with(1, missing(label, f"cannot resolve {shell_line([ref])} to a commit in this clone"))
+        if done.stderr:
+            cli.exit_with(1, missing(label, f"git warned resolving {shell_line([ref])}, use an unambiguous full ref or SHA"))
         return sha
 
     def merge_base(head: str) -> str:
@@ -502,6 +508,10 @@ def carry(tested: str, current: str, base: str) -> None:
 
     ran, now = commit("tested head", tested), commit("current head", current)
     tip = commit("base branch tip", base)
+    # A shallow boundary can hide a closer common ancestor even when merge-base succeeds.
+    depth = proc.run_tool("git", ["rev-parse", "--is-shallow-repository"], env=env, timeout=30)
+    if depth.rc or depth.stdout.strip() != "false":
+        cli.exit_with(1, missing("merge bases", "use a non-shallow clone with both heads and the base history"))
     old, new = merge_base(ran), merge_base(now)
     # Both diffs must be readable before either list goes into a PR.
     heads, bases = paths(ran, now), paths(old, new)
@@ -514,7 +524,7 @@ def run(session: GhSession, args: list[str]) -> int:
     del session  # it asks GitHub nothing
     if args and args[0] == "--carry":
         if len(args) == 3 or (len(args) == 5 and args[3] == "--base"):
-            base = args[4] if len(args) == 5 else "origin/main"
+            base = args[4] if len(args) == 5 else "refs/remotes/origin/main"
             if all(ref and not ref.startswith("-") for ref in (args[1], args[2], base)):
                 carry(args[1], args[2], base)
                 return 0
