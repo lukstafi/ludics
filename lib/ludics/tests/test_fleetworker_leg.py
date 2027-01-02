@@ -3384,13 +3384,12 @@ fi
                     self.assertEqual("(2 reads)" in err, fails == 1)
 
     def test_the_legs_own_read_bound_holds_over_the_retry(self) -> None:
-        # FLEET_FETCH_TIMEOUT 3: the lookup fails once, and the read made again stalls.
-        start = time.monotonic()
-        status, _, err = self.ended(1, "", "exec sleep 60", "3")
-        self.assertLess(time.monotonic() - start, 15)
+        # FLEET_FETCH_TIMEOUT 6: four lookups fail over four seconds, and the read after them stalls. It gets
+        # the two seconds left, where a bound of its own would end it at ten.
+        status, _, err = self.ended(4, "", "exec sleep 60", "6")
         self.assertEqual(status, 1, err)
-        self.assertIn("asking again for up to 3s", err)
-        self.assertRegex(err.splitlines()[-1], r"tried for [23]s \(2 reads\)")
+        self.assertIn("asking again for up to 6s", err)
+        self.assertRegex(err.splitlines()[-1], r"tried for [678]s \(5 reads\)")
 
     def test_a_box_whose_slot_cannot_ask_again_refuses_at_once(self) -> None:
         older = "del slot.past_lookup\nslot.cmd_slot = lambda cfg, args, *, leg_read: leg_read(None)"
