@@ -1075,28 +1075,197 @@ class Queue(DriveCase):
             f.write("{")
         self.assertEqual(list(wavedrive.wave_now(driver.wave).legs), ["gpu-box"], "a file that does not read is told elsewhere")
 
-    def test_a_box_whose_gpu_tokens_bind_its_slots_takes_only_the_tasks_that_name_it(self) -> None:
-        """Such a box runs one ordinary CPU batch at a time (slot.py's THE GPU TOKENS), so a task that states no need of it is
-        not placed there however empty it is."""
-        self.cfg = dataclasses.replace(self.cfg, boxes="mac far", slots="far=3", gpu_tokens="far=1", cpu_on_tokens="")
-        self.queue({"task": "t50", "profile": "sol"}, {"task": "t51", "profile": "sol"}, {"task": "t52", "profile": "sol", "hosts": ["far"]},
-                   capacity={"far": 5, "mac": 1})
+    def site(self, **specs: str) -> None:
+        """far's slot specs, elite-nv-wsl's counts where none are given: three slots, one GPU token, no CPU batch on it."""
+        self.cfg = dataclasses.replace(self.cfg, **{"boxes": "mac far", "slots": "far=3", "gpu_tokens": "far=1", "cpu_on_tokens": "", **specs})
+
+    def started(self) -> list[tuple[str, str]]:
+        """Each task prepared since the last call, with its box."""
+        found = list(zip([c[3] for c in self.launched() if c[1] == "prep"], self.placed(), strict=True))
+        self.calls.clear()
+        return found
+
+    def test_a_box_whose_gpu_tokens_bind_takes_as_many_unnamed_tasks_as_its_ordinary_cpu_slots(self) -> None:
+        """THE CPU PLACES (wavedrive.py, ludics#2401). elite-nv-wsl runs one ordinary --cpu batch: its other slot past the token
+        is the --short lane. The tasks that name the box fill its capacity beside that one, and are not counted against it."""
+        unnamed = [{"task": f"t5{n}", "profile": "sol"} for n in range(3)]
+        self.queue({"task": "t55", "profile": "sol", "host": "far"}, *unnamed, {"task": "t56", "profile": "sol", "hosts": ["far"]},
+                   {"task": "t57", "profile": "sol", "host": "far"}, capacity={"far": 3, "mac": 1})
+        for name, specs, far in (("elite", {}, ["t55", "t50", "t56"]),
+                                 ("elite, its last slot a loop's", {"reserved": "far"}, ["t55", "t50", "t56"]),
+                                 ("tuf: CPU batches take tokens", {"slots": "far=5", "gpu_tokens": "far=3", "cpu_on_tokens": "far"},
+                                  ["t55", "t50", "t51"]),
+                                 ("minix: a token a slot", {"slots": "far=4", "gpu_tokens": ""}, ["t55", "t50", "t51"])):
+            with self.subTest(name), self.world(), mock.patch.object(wavedrive, "listing", side_effect=self.listed(specs.pop("reserved", ""))):
+                shutil.rmtree(os.path.join(self.wavedir, "logs"), ignore_errors=True)
+                self.site(**specs)
+                self.once()
+                started = self.started()
+                self.assertEqual([task for task, box in started if box == "far"], far, "never past far's capacity of 3")
+                self.assertEqual([task for task, box in started if box == "mac"], ["t52" if "t51" in far else "t51"])
+                self.assertEqual(self.attention(), [])
+
+    def listed(self, reserved: str) -> Callable[..., Done]:
+        """A registry whose one outstanding record is a loop's slot reservation on ``reserved`` ("": none)."""
+        records = [{"request_id": "loop", "state": "launching", "slot_reservation": True,
+                    "request": {"execution_host": reserved, "kind": "correctness"}}] if reserved else []
+        return lambda *_args, **_options: Done(0, json.dumps({"records": records, "pending": {}}))
+
+    def test_a_cpu_place_is_held_by_the_unnamed_task_on_the_box_until_it_is_done(self) -> None:
+        """What counts against THE CPU PLACES across ticks: launched or only prepared, and an entry taken off the queue."""
+        later = {"task": "t51", "profile": "sol"}
+        held = {"launched": row("t50"), "prepared": row("t50", state="pending")}
+        self.site()
+        with self.world():
+            for name, before, entries, ledger, box in (
+                    ("launched", held["launched"], [{"task": "t50", "profile": "sol"}], [], None),
+                    ("prepared", held["prepared"], [{"task": "t50", "profile": "sol", "after": ["t49"]}], [], None),
+                    ("launched by the driver, its entry gone", held["launched"], [], [{"status": "answered"}], None),
+                    ("a launch in doubt, its entry gone", held["launched"], [], [{"status": "attention", "holds": "far"}], None),
+                    ("cued or its prep refused, its entry gone, launched by hand", held["launched"], [], [{"status": "attention"}], "far"),
+                    ("named", held["launched"], [{"task": "t50", "profile": "sol", "hosts": ["far"]}], [], "far"),
+                    ("launched by hand, no entry", held["launched"], [], [], "far"),
+                    ("done", row("t50", state="merged #7"), [{"task": "t50", "profile": "sol"}], [{"status": "answered"}], "far")):
+                with self.subTest(name):
+                    shutil.rmtree(os.path.join(self.wavedir, "logs"), ignore_errors=True)
+                    os.makedirs(os.path.join(self.wavedir, "logs"))
+                    with open(os.path.join(self.wavedir, "logs", "drive.jsonl"), "w") as f:
+                        f.writelines(json.dumps({"task": "t50", "worker": "", "session": "", "turn": wavedrive.LAUNCH, "kind": "launch",
+                                                 "note": "", **end}) + "\n" for end in ledger)
+                    self.rows = [before, row("t49", agent_host="mac")]
+                    self.state = "RUNNING"
+                    self.queue(*entries, later, capacity={"far": 3, "mac": 1})
+                    self.once()
+                    self.assertEqual(self.started(), [("t51", box)] if box else [], "mac is full")
+
+    def test_a_task_prepared_and_refused_its_launch_keeps_its_cpu_place_for_the_pass(self) -> None:
+        self.site()
+        self.queue({"task": "t50", "profile": "sol"}, {"task": "t51", "profile": "sol"}, {"task": "t52", "profile": "sol", "host": "far"},
+                   capacity={"far": 3})
+        with self.world():
+            self.rc["wave launch"], self.out["wave launch"] = 1, "WAVE LAUNCH REFUSED t50: unit\n"
+            self.once()
+            self.assertEqual(self.started(), [("t50", "far"), ("t52", "far")], "t50 stands prepared on far, whose one CPU place it has")
+
+    def test_a_task_whose_prep_failed_leaves_its_cpu_place_in_the_same_pass(self) -> None:
+        self.site()
+        self.queue({"task": "t50", "profile": "sol"}, {"task": "t51", "profile": "sol"}, capacity={"far": 3})
+        self.rc["wave prep"], self.out["wave prep"] = 1, "WAVE PREP REFUSED t50: unit\n"
+        for left in ("nothing", "a partial manifest"):
+            with self.subTest(left), self.world():
+                shutil.rmtree(os.path.join(self.wavedir, "logs"), ignore_errors=True)
+                if left != "nothing":
+                    self.manifest("t50", "far", B)  # with no row: the prep stopped between the two
+                self.once()
+                self.assertEqual(self.started(), [("t50", "far"), ("t51", "far")], "no launch of t50 was attempted")
+
+    def test_an_interrupted_un_prepare_takes_no_cpu_place_on_another_box_than_its_own(self) -> None:
+        """Its row is gone, so a fresh placement picks far; what it waits on is mac, which its manifest names."""
+        self.site()
+        self.manifest("t50", "mac", B)
+        path = os.path.join(self.wavedir, "prep", "t50.json")
+        with open(path, encoding="utf-8") as f:
+            manifest = json.load(f)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({**manifest, "done": ["ready", waveunprep.FENCE]}, f)
+        self.rc["wave unprep"] = waveunprep.HOST_UNREAD
+        self.queue({"task": "t50", "profile": "sol"}, {"task": "t51", "profile": "sol"}, capacity={"far": 3, "mac": 1})
         with self.world():
             self.once()
-            self.assertEqual(([c[3] for c in self.launched() if c[1] == "prep"], self.placed()), (["t50", "t52"], ["mac", "far"]))
-            self.cfg = dataclasses.replace(self.cfg, gpu_tokens="far=0")
-            self.rows = [row("t50", agent_host="mac"), row("t52")]
+            self.assertEqual([c[1] for c in self.launched() if c[3] == "t50"], ["unprep"])
+            self.assertEqual(self.started(), [("t51", "far")])
+
+    def test_the_box_with_the_most_places_free_to_the_task_is_chosen(self) -> None:
+        """THE CHOICE: far has a capacity of 3 and one CPU place, so mac's two places come first."""
+        self.site()
+        self.queue(*({"task": f"t5{n}", "profile": "sol"} for n in range(4)), capacity={"far": 3, "mac": 2})
+        with self.world():
+            self.once()
+            self.assertEqual(self.started(), [("t50", "mac"), ("t51", "far"), ("t52", "mac")])
+
+    def test_a_box_with_two_ordinary_cpu_slots_takes_two_unnamed_tasks(self) -> None:
+        self.site(slots="far=4")
+        self.queue(*({"task": f"t5{n}", "profile": "sol"} for n in range(4)), capacity={"far": 4})
+        with self.world():
+            self.once()
+            self.assertEqual(self.started(), [("t50", "far"), ("t51", "far")], "slots 2 and 4: 1 is the token, 3 the --short lane")
+
+    def test_the_cpu_places_follow_the_registry_read_within_one_pass(self) -> None:
+        """A loop can take or free its slot between two starts of a pass, and each placement goes by its own read."""
+        self.site(gpu_tokens="far=2")
+        self.queue({"task": "t50", "profile": "sol", "host": "far"}, {"task": "t51", "profile": "sol"}, capacity={"far": 3})
+        for name, before, after, started in (("taken", "", "far", ["t50"]), ("freed", "far", "", ["t50", "t51"])):
+            def listing(*_args: object, before: str = before, after: str = after, **_options: object) -> Done:
+                return self.listed(after if any(c[1] == "launch" for c in self.launched()) else before)()
+
+            with self.subTest(name), self.world(), mock.patch.object(wavedrive, "listing", side_effect=listing):
+                shutil.rmtree(os.path.join(self.wavedir, "logs"), ignore_errors=True)
+                self.once()
+                self.assertEqual([task for task, _ in self.started()], started)
+
+    def test_a_task_prepared_on_a_drained_box_is_told_that_its_only_other_box_has_no_cpu_place(self) -> None:
+        self.site(gpu_tokens="far=2")
+        self.manifest("t50", "mac", B)
+        self.rows = [row("t50", state="pending", agent_host="mac")]
+        with self.world(), mock.patch.object(wavedrive, "listing", side_effect=self.listed("far")):
+            for mac, told in ((0, 1), (1, 0)):
+                with self.subTest(mac=mac):
+                    self.queue({"task": "t50", "profile": "sol"}, capacity={"far": 3, "mac": mac})
+                    out = self.once()[1]
+                    self.assertEqual(out.count("DRIVE ATTENTION t50 launch: far takes no task that names no box"), told, out)
+                    self.assertEqual(out.count("name far in its hosts, beside mac, where it is prepared"), told, "a host alone would contradict the prep")
+
+    def test_a_task_prepared_on_a_shut_box_is_told_that_its_only_other_box_has_no_cpu_place(self) -> None:
+        """A shut home opens A MOVE as a drained one does, whether this pass found it shut or the ledger kept it."""
+        self.site(slots="mac=3", gpu_tokens="mac=2")
+        self.manifest("t50", "far", B)
+        self.rows = [row("t50", state="pending")]
+        self.queue({"task": "t50", "profile": "sol"}, capacity={"far": 1, "mac": 3})
+        kept = {"task": "t50", "worker": "", "session": "", "turn": wavedrive.LAUNCH, "kind": "launch", "status": "retry", "note": "",
+                "shut": "far", "next": self.clock + 100}
+        with self.world(), mock.patch.object(wavedrive, "listing", side_effect=self.listed("mac")):
+            for name, ledger, refresh in (("found by the probe", [], 1), ("kept in the ledger", [kept], 0)):
+                with self.subTest(name):
+                    shutil.rmtree(os.path.join(self.wavedir, "logs"), ignore_errors=True)
+                    os.makedirs(os.path.join(self.wavedir, "logs"))
+                    with open(os.path.join(self.wavedir, "logs", "drive.jsonl"), "w") as f:
+                        f.writelines(json.dumps(line) + "\n" for line in ledger)
+                    self.rc["refresh"] = refresh
+                    out = self.once()[1]
+                    self.assertEqual(out.count("DRIVE ATTENTION t50 launch: mac takes no task that names no box"), 1, out)
+                    self.assertEqual(self.launched(), [])
+
+    def test_a_box_with_no_cpu_place_is_told_once_and_refuses_no_queue(self) -> None:
+        """THE CPU PLACES: two tokens of three slots, the third a loop's reservation: an ordinary --cpu batch has no slot there."""
+        self.site(gpu_tokens="far=2")
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+        self.queue({"task": "t50", "profile": "sol"}, {"task": "t51", "profile": "sol", "host": "far"}, capacity={"far": 3})
+        with self.world():
+            with mock.patch.object(wavedrive, "listing", side_effect=self.listed("far")):
+                out = self.tick(driver)
+                self.assertEqual(out.count("DRIVE ATTENTION t50 launch: far takes no task that names no box"), 1, out)
+                self.assertNotIn("DRIVE QUEUE REFUSED", out)
+                self.assertEqual(self.started(), [("t51", "far")], "the task that names the box still goes there")
+                self.rows = [row("t51")]
+                self.state = "RUNNING"
+                self.assertNotIn("names no box", self.tick(driver), "told once")
+                self.assertEqual(self.started(), [])
+            with mock.patch.object(wavedrive, "listing", side_effect=self.listed("")):
+                self.tick(driver)
+                self.assertEqual(self.started(), [("t50", "far")], "the reservation has ended, and its slot is a CPU place")
+
+    def test_a_slot_spec_that_does_not_read_refuses_a_queue_with_an_unnamed_task(self) -> None:
+        self.queue({"task": "t50", "profile": "sol"}, capacity={"far": 5, "mac": 1})
+        with self.world():
+            self.site(gpu_tokens="far=0")
             out = self.once()[1]
             self.assertIn("DRIVE QUEUE REFUSED wv: ", out)
             self.assertIn("a task that names no host cannot be placed: FLEET_BOX_GPU_TOKENS entry must be <box>=<positive n>: far=0", out)
-            self.cfg = dataclasses.replace(self.cfg, gpu_tokens="", cpu_on_tokens="stale")
+            self.site(gpu_tokens="", cpu_on_tokens="stale")
             self.assertIn("a task that names no host cannot be placed: FLEET_BOX_CPU_ON_TOKENS names stale, which is not in"
                           " FLEET_BOXES", self.once()[1])
-            # Its CPU batches may take the tokens (slot.py's THE SHARED TOKENS): it is open to t51.
-            self.cfg = dataclasses.replace(self.cfg, gpu_tokens="far=1", cpu_on_tokens="far")
-            self.calls.clear()
-            self.once()
-            self.assertEqual(([c[3] for c in self.launched() if c[1] == "prep"], self.placed()), (["t51"], ["far"]))
+            self.assertEqual(self.launched(), [])
 
     def launch_wakes(self) -> list[list[str]]:
         return [c[4:] for c in self.calls if c[:2] == ["bg-run.sh", "spawn"]]
@@ -1649,8 +1818,8 @@ class Queue(DriveCase):
                              "the prepared tasks launch on far, token-bound or a leg of theirs, and the named one beside them")
             self.rows = []
             os.remove(os.path.join(self.wavedir, "logs", "drive.jsonl"))
-            self.assertIn("task \"t50\" names no host, and no box with a capacity is open to it", self.once()[1],
-                          "not yet prepared, the same entry has no box")
+            self.assertIn("task \"t52\" names no host, and no box with a capacity is open to it", self.once()[1],
+                          "not yet prepared, the entry whose leg is far has no box")
 
     def test_a_placed_task_is_told_when_every_box_it_may_launch_on_is_drained(self) -> None:
         self.queue({"task": "t50", "profile": "sol", "hosts": ["far", "mac"]}, {"task": "t51", "profile": "sol"}, capacity={"far": 0, "mac": 0})

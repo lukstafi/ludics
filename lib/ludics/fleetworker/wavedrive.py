@@ -761,15 +761,32 @@ by hand past the capacities put 8 workers on a box of 4.
   THE BOXES   of an entry: its ``host``, one box; else its ``hosts``, in their order; else every
               OPEN box of ``capacity``, in the file's order. A ``hosts`` box the wave file cannot
               host a worker on refuses the queue. A box is open when the wave file can
-              host a worker there (its ``agent_host``, or a key of its ``hosts``) and the site
-              gives it a GPU token for every correctness slot (FLEET_BOX_GPU_TOKENS and
-              FLEET_BOX_CORRECTNESS_SLOTS, config.py) or lets its CPU batches take the tokens
-              (FLEET_BOX_CPU_ON_TOKENS). Any other box whose tokens bind runs one ordinary
-              CPU batch at a time (slot.py's THE GPU TOKENS), so a task that states no need of it
-              would queue its batches there (that wave's rog-nv-linux: eight CPU-only tasks moved
-              by hand); it takes the entries that name it. A spec that does not read refuses the
-              queue. A box the entry's ``legs`` name is never one of a ``hosts`` or open list:
-              prep refuses a leg on the worker's own host.
+              host a worker there (its ``agent_host``, or a key of its ``hosts``); THE CPU PLACES
+              say how many such entries it takes. A box the entry's ``legs`` name is never one of a
+              ``hosts`` or open list: prep refuses a leg on the worker's own host.
+  THE CPU PLACES (ludics#2401) of an open box: how many tasks whose entry names no box it takes at
+              once, beside its ``capacity`` and never past it. Where the site gives the box fewer GPU
+              tokens than correctness slots (FLEET_BOX_GPU_TOKENS and FLEET_BOX_CORRECTNESS_SLOTS,
+              config.py) and its CPU batches may not take the tokens (FLEET_BOX_CPU_ON_TOKENS), they
+              are the slots an ordinary ``--cpu`` batch may take (slot.py's ``slot_order``): those
+              past the tokens, less a ``--short`` lane there and less the slot a loop's reservation
+              holds on the box, by the registry read its placement goes by (WINDOWS; unread: none). More such tasks would queue their
+              batches behind each other (wave-20261216-ocannl's rog-nv-linux: eight moved by hand).
+              With three slots and one token that is one. On every other box the capacity alone
+              bounds. A spec that does not read refuses the queue.
+              COUNTED: the wave's CLI tasks on the box, a prepared one included, and A SLOT HELD's
+              launches, whose entry names neither ``host`` nor ``hosts``; and one this driver
+              launched (its launch answered, or may have started a worker) whose entry has left the
+              queue, since nothing says what it named. Within a pass a start takes one once its
+              launch was attempted (its ``launching`` line), refused or not; a prep that failed
+              takes none, whatever it left behind.
+              NOT COUNTED: a task whose entry names the box, or one launched by hand with no entry.
+              Its CPU batches may hold the same slots, and the others then wait for them: the
+              coordinator who named the box chose that, and ``capacity`` bounds them all.
+              A box with none takes only the entries that name it. The coordinator is told once per
+              box (non-final, in memory) by the first due entry that could go there, as a fresh
+              placement or as A MOVE, and the entry waits for another box: the queue is not refused,
+              since a reservation can end.
   A BOX ADDED SINCE (ludics#2349): THE BOXES are read off the copy of the wave file this driver
               started with (THE DRIVER'S CONFIG). Where that copy refuses a ``hosts`` box, or
               opens none to an entry that names none, and the file as it stands does not, the
@@ -777,7 +794,8 @@ by hand past the capacities put 8 workers on a box of 4.
               no word of it. A ``host`` box refuses no queue: the config check tells it.
   FREE        is a count of workers: the box's ``capacity`` less the wave's CLI rows holding a
               slot there (``slots_held``: any kind, past ``pending`` and not done) and A SLOT
-              HELD's launches, as the capacity was always counted. NOT read: the box's run-time
+              HELD's launches, as the capacity was always counted; for an entry that names no box,
+              no more than what is left of THE CPU PLACES. NOT read: the box's run-time
               slots in use and its queued batches. Those move by the minute and are every wave's,
               and a worker stays for hours; a capacity sized to the box's slots is how a box with
               room for a worker has room for its tests.
@@ -792,8 +810,9 @@ by hand past the capacities put 8 workers on a box of 4.
   THE CHOICE  the box of THE BOXES with the most free places, the first of them on a tie. With no
               free place the task waits.
   PREPARED    prefer the recorded box even when a fresh placement would not choose it. A pending
-              row still requires capacity there. An approved re-prep (ledger ``reassignment``)
-              goes back to its approved box when that is one of THE BOXES.
+              row still requires capacity there, and holds its one of THE CPU PLACES already. An
+              approved re-prep (ledger ``reassignment``) goes back to its approved box when that is
+              one of THE BOXES.
   THE PROBE   ask before prep or a prepared launch for an entry that names no ``host`` unless it
               is the agent host: ``refresh <box>``, the freshness check a launch's preflight
               begins with. Any exit but 0 (4: asleep or off the network; 1: a checkout the
@@ -1002,6 +1021,7 @@ from ludics.fleetworker.loopstatement import utc
 from ludics.fleetworker.preflight import OWN_CHECKOUT
 from ludics.fleetworker.registry import (ASSIGN_ACTION_REQUIRED, as_object, box_key, displaced_workers, endpoint_boxes,
                                         RETRIED, holder_facts, inputs_problem, one_line, pending_facts)
+from ludics.fleetworker.slot import Reservation, lane_slot, slot_order, slot_reservations
 from ludics.fleetworker.takeover import DONE_STATES, REQUEST_ID, board_document, state_word
 from ludics.fleetworker.tally import said, suffix
 from ludics.fleetworker.transport import Done, substitution
@@ -1249,6 +1269,10 @@ class Queued:
     inputs: tuple[str, ...] = ()
     evidence: tuple[str, ...] = ()  # wave prep's --evidence (waveprep.py's THE EVIDENCE)
     unknown: str = ""  # A HELD ENTRY (the header): why, naming its unknown keys; no field but ``task`` and ``native`` is read then
+
+    @property
+    def names_box(self) -> bool:
+        return bool(self.host or self.hosts)
 
     def prep_flags(self) -> list[str]:
         return [word for flag, values in (("--input", self.inputs), ("--evidence", self.evidence)) for v in values for word in (flag, v)]
@@ -1852,6 +1876,7 @@ class Driver:
         self.legs_told: set[tuple[str, str]] = set()  # independent drains can come and go on the same task
         self.shut: dict[str, float] = {}  # THE PLACEMENT AT LAUNCH: each box no task is placed on, and until when
         self.shut_told: dict[str, str] = {}  # ...and why, as last told
+        self.closed_told: set[str] = set()  # THE CPU PLACES: each box with none, once told
         self.own_told = ""  # the coordinator's own checkout's refusal last told, whichever task's launch met it
         self.asleep: set[str] = set()  # only an unreachable probe can justify a wake
         self.unread: dict[str, str] = {}  # THE FILL: this pass's stale tasks whose box did not answer, and the box
@@ -3300,20 +3325,47 @@ class Driver:
         """THE PLACEMENT AT LAUNCH (the header): the boxes an entry that names none may go to, in the capacity's order.
         ``wave``: read by that copy of the wave file, not the driver's own."""
         hosted = hosts_of(wave or self.wave)
+        return [box for box in capacity if box in hosted]
 
-        def carries_cpu(box: str) -> bool:
-            # Both specs read whatever either says: a slot refuses under one that does not.
-            shared, tokens = box_cpu_on_tokens(self.cfg, box), box_gpu_tokens(self.cfg, box)
-            return shared or tokens >= box_correctness_slots(self.cfg, box)
+    def cpu_places(self, box: str) -> int | None:
+        """THE CPU PLACES (the header) of ``box`` by the registry as last read (``snapshot``), or None where its tokens do not bound it."""
+        # Every spec is read whatever one says: a slot refuses under one that does not read.
+        shared, tokens, cap = box_cpu_on_tokens(self.cfg, box), box_gpu_tokens(self.cfg, box), box_correctness_slots(self.cfg, box)
+        if shared or tokens >= cap:
+            return None
+        reservation = Reservation(cap, "", False) if slot_reservations(self.outstanding() or [], box) else None
+        return len(slot_order(cap, tokens, True, reservation, lane_slot(cap, tokens, reservation), False))
 
-        return [box for box in capacity if box in hosted and carries_cpu(box)]
+    @staticmethod
+    def unnamed_on(tasks: list[Queued], rows: dict[str, dict[str, str]], ends: dict[str, dict[str, Any]]) -> dict[str, set[str]]:
+        """THE CPU PLACES' count (the header): for each box, the tasks there that take one. ``ends``: each task's last launch line."""
+        named = {q.task: q.names_box for q in tasks}
+        found: dict[str, set[str]] = {}
+        for task in {*rows, *ends}:
+            row, end = rows.get(task), ends.get(task, {})
+            if row is None:
+                box = str(end.get("holds") or "")
+            else:
+                live = row.get("transport") == "cli" and state_word(row.get("state", "")) not in DONE_STATES
+                box = row.get("agent_host", "") if live else ""
+            launched = end.get("status") == "answered" or bool(end.get("holds"))  # a cue or a refused prep launched nothing
+            if box and not named.get(task, not launched):
+                found.setdefault(box, set()).add(task)
+        return found
+
+    def tell_closed(self, queued: Queued, box: str, home: str) -> None:
+        """THE CPU PLACES (the header): once per box, that it has none for a due task that could go there but for that."""
+        if box in self.closed_told:
+            return
+        how = f"in its hosts, beside {home}, where it is prepared" if home else "in its host or hosts"
+        self.tell(Worker(queued.task, "", box, {}), LAUNCH,
+                  f"{box} takes no task that names no box: its GPU tokens and the loop's reserved slot leave an ordinary --cpu batch"
+                  f" no slot there. Such a task goes to another box, or waits; to start this one there, name {box} {how}")
+        self.closed_told.add(box)
 
     def opened_since(self, capacity: dict[str, int]) -> list[str]:
-        """A BOX ADDED SINCE (the header): the open boxes by the file as it stands; none where a slot spec does not read."""
-        try:
-            return self.open_boxes(capacity, wave_now(self.wave))
-        except SpecError:
-            return []
+        """A BOX ADDED SINCE (the header): the open boxes by the file as it stands."""
+        return self.open_boxes(capacity, wave_now(self.wave))
 
     @staticmethod
     def boxes_of(queued: Queued, open_boxes: list[str]) -> list[str]:
@@ -3358,8 +3410,8 @@ class Driver:
                 if not queued.hosts and (added := self.boxes_of(queued, self.opened_since(capacity))):
                     return f"{what} names no host, and the only box open to it is {', '.join(map(repr, added))}, {self.restart_to_take()}"
                 return (f"{what}: its hosts are all legs of it" if queued.hosts else
-                        f"{what} names no host, and no box with a capacity is open to it: one the wave file hosts, with a GPU"
-                        " token for every slot, that is no leg of the task (name its host, or hosts)")
+                        f"{what} names no host, and no box with a capacity is open to it: one the wave file hosts"
+                        " that is no leg of the task")
         return ""
 
     def restart_to_take(self) -> str:
@@ -3525,7 +3577,9 @@ class Driver:
             waiting = [q for q in ahead if not q.native and not q.unknown]
             held = [q for q in ahead if q.unknown]
             try:
-                open_boxes = self.open_boxes(queue[0]) if any(not q.host and not q.hosts for q in waiting) else []
+                open_boxes = self.open_boxes(queue[0]) if any(not q.names_box for q in waiting) else []
+                for box in open_boxes:
+                    self.cpu_places(box)  # a spec that does not read refuses the queue here
                 queue = self.unplaced(queue[0], waiting, open_boxes, rows) or queue
             except SpecError as exc:
                 queue = f"{self.path('queue.json')}: a task that names no host cannot be placed: {exc}"
@@ -3566,13 +3620,30 @@ class Driver:
         for task, entry in launch_ends.items():
             if entry.get("holds") and state_word(rows.get(task, {}).get("state", "pending")) == "pending":
                 live[str(entry["holds"])] = live.get(str(entry["holds"]), 0) + 1
+        unnamed = self.unnamed_on(tasks, rows, launch_ends)
         began: float | None = None  # THE FILL: when this tick's first start began
         self.unread = {}
 
-        def ranked(boxes: list[str]) -> list[str]:
+        def free(queued: Queued, box: str) -> int:
+            """FREE (the header). A prepared task's own box is asked for its capacity alone: it has its CPU place."""
+            places, home = capacity[box] - live.get(box, 0), rows.get(queued.task, {}).get("agent_host", "")
+            if queued.names_box or box == home or (cpu := self.cpu_places(box)) is None:
+                return places
+            if cpu == 0 and capacity[box] > 0:
+                self.tell_closed(queued, box, home)
+            return min(places, cpu - len(unnamed.get(box, ())))
+
+        def ranked(queued: Queued, boxes: list[str]) -> list[str]:
             """Most free places first, retaining queue order on ties."""
-            return sorted((box for box in boxes if capacity[box] > live.get(box, 0)),
-                          key=lambda box: live.get(box, 0) - capacity[box])
+            return sorted((box for box in boxes if free(queued, box) > 0), key=lambda box: -free(queued, box))
+
+        def take_cpu(queued: Queued, box: str) -> None:
+            if not queued.names_box:
+                unnamed.setdefault(box, set()).add(queued.task)
+
+        def take(queued: Queued, box: str) -> None:
+            live[box] = live.get(box, 0) + 1
+            take_cpu(queued, box)
 
         for queued in tasks:
             slot = Worker(queued.task, "", queued.host, {})
@@ -3683,7 +3754,7 @@ class Driver:
             if home:
                 boxes = [home]
             gone = home and not queued.host and (capacity[home] == 0 or now() < self.shut.get(home, 0))
-            if not ranked(boxes + others if gone else boxes):
+            if not ranked(queued, boxes + others if gone else boxes):
                 continue
             if missing and self.queue_missing.get(queued.task) == missing:
                 continue  # already told: do not spend another potentially blocking gate read on it
@@ -3706,16 +3777,16 @@ class Driver:
             if not boxes:
                 continue
             began = now() if began is None else began
-            host = self.place(queued, ranked(boxes))
+            host = self.place(queued, ranked(queued, boxes))
             if not host and others and (capacity[home] == 0 or now() < self.shut.get(home, 0)):
                 # A window on the prepared host already stopped this entry above. Filter
                 # alternatives too, without issuing a single-host notice for a fallback.
                 boxes = self.available_boxes(slot, [home, *others])
-                host = self.place(queued, ranked([box for box in boxes if box != home]))
+                host = self.place(queued, ranked(queued, [box for box in boxes if box != home]))
             if not host:
-                sleepers = [box for box in ranked(boxes) if box in self.asleep and now() < self.shut.get(box, 0)]
+                sleepers = [box for box in ranked(queued, boxes) if box in self.asleep and now() < self.shut.get(box, 0)]
                 if not queued.host and (waiting_on := self.wake_for(slot, sleepers)):
-                    live[waiting_on] = live.get(waiting_on, 0) + 1
+                    take(queued, waiting_on)
                 continue
             lines = len(self.ledger)
             if home and host != home:
@@ -3724,13 +3795,15 @@ class Driver:
                 self.unprepare(slot, f"{home} is shut or drained and {host} has room", away=home, drained=capacity[home] == 0)
             else:
                 self.start(queued, slot, row, record, last, host)
+                if any(e.get("status") == "launching" for e in self.ledger[lines:]):
+                    take_cpu(queued, host)  # its launch was attempted, so it stands prepared there even where that was refused
             if unread := self.unread.get(queued.task):
-                live[unread] = live.get(unread, 0) + 1
+                take(queued, unread)
                 continue  # THE FILL (the header): the task waits on its box, whose place it keeps
             end = self.ledger[-1] if len(self.ledger) > lines else {}
             if end.get("status") in ("answered", "unprepared") or end.get("holds"):
                 # THE FILL (the header): launched, A SLOT HELD, or un-prepared and due again: the place is taken for the pass.
-                live[host] = live.get(host, 0) + 1
+                take(queued, host)
             if end.get("status") not in ("answered", "attention", "unprepared"):
                 return  # a refusal that may clear, or a read that did not answer: the next tick's, for every task
 
