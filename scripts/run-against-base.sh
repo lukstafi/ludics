@@ -834,8 +834,8 @@ refuse_live_words() {
     [ "$file" != "$real" ] || continue
     IFS= read -r -d '' got < <(GIT_LITERAL_PATHSPECS=0 GIT_ICASE_PATHSPECS=0 git -C "$TOP" ls-files -z -- ":(literal)$file" && printf '\0') \
       || die "cannot ask git whether $(printf '%q' "$path") is a tracked file of $(printf '%q' "$TOP")"
-    # No name, or names below this one, which the index still has as a directory.
-    [ -n "$got" ] && [ "${got#"$file"/}" = "$got" ] || continue
+    # Git may also give a name below this file, which the index still has as a directory: that is no file here.
+    [ -f "$TOP/$got" ] || continue
     file=$got
     # A whole word that would begin with `-` would be read as an option.
     [ "$path" != "$word" ] || [ "${file#-}" = "$file" ] || file=./$file

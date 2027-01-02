@@ -791,7 +791,23 @@ g -C "$R" rm -qf --cached scripts/was-dir/lib.sh
 rm "$R/scripts/was-dir"
 ln "$R/scripts/lib.sh" "$R/_build/linked.sh"
 live_taken "a build output hard-linked to a source" "$R/_build/linked.sh"
-if [ ! -e "$R/SCRIPTS/LIB.SH" ]; then
+# A build output in the place of a directory that git still tracks.
+replaced() { # LABEL DIRECTORY
+  mkdir "$R/$2"
+  cp "$R/scripts/lib.sh" "$R/$2/README"
+  g -C "$R" add "$2/README"
+  rm -r "${R:?}/$2"
+  cp "$R/scripts/lib.sh" "$R/$2"
+  live_taken "$1" "$R/$2"
+  g -C "$R" rm -rqf --cached "$2"
+  rm "$R/$2"
+}
+replaced "a build output in the place of a tracked directory" scripts/was-tree
+if [ -e "$R/SCRIPTS/LIB.SH" ]; then
+  g -C "$R" config core.precomposeunicode true
+  replaced "...and one whose name git keeps in another Unicode form" "$(printf 'scripts/cafe\314\201')"
+  g -C "$R" config --unset core.precomposeunicode
+else
   # The two ways to one file above, by names that differ in case alone.
   ln "$R/scripts/lib.sh" "$R/scripts/LIB.SH"
   live_taken "a build output hard-linked to a source of its name in another case" "$R/scripts/LIB.SH"
