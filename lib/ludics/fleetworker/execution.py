@@ -21,8 +21,8 @@ each form's refusals are Python's (ludics-lite#657). A bg-run.sh directory's far
 ``FROM_BG_RUN_HEAD``/``_TAIL``, is the same: it prints bg-run.sh wait's exit and line and the log's
 sentinel, and ``bg_run_verdict`` refuses or maps them (ludics-lite#713). Immediate slot refusals
 are read only from the first log line's exact SLOT_REFUSALS prefixes: REFUSED beside rc 1 or 4,
-UNREACHABLE or UNRESOLVED beside 4;
-no scan crosses admission, progress or warning output into the batch's own text. This boundary
+UNREACHABLE or UNRESOLVED beside 4. No refusal scan crosses admission, progress or warning
+output into the batch's own text. This boundary
 covers slot-generated logs, not arbitrary unwrapped commands impersonating the slot protocol.
 
 EXIT 4 (ludics#1636). Otherwise a finished bg-run with rc 4 needs a runner sentinel or the
@@ -600,9 +600,12 @@ log=0; [ -f "$dir/log" ] && log=1
 sentinel=
 refusal=
 end=
+four=
 if [ "$wrc" = 0 ] && [ "$log" = 1 ]; then
   pattern='^""" + SENTINEL + r"""$'
-  if [ "${said%% *}" = rc=4 ]; then
+  # Only collect the extra evidence for this prefix. bgrun.parse judges the verdict.
+  case "$said " in 'rc=4 '*) four=1 ;; esac
+  if [ -n "$four" ]; then
     pattern="$pattern|EXECUTION LEG UNREACHABLE .*: ssh failed or the connection dropped before the leg reported;"
   fi
   sentinel=$(LC_ALL=C grep -a -E "$pattern" "$dir/log" | tail -n 1)
@@ -641,7 +644,7 @@ else
 fi
 made=0; [ -e "$dir/.made" ] && made=1
 printf 'hold=%s\nmade=%s\n' "$hold" "$made"
-if [ "$wrc" = 0 ] && [ "${said%% *}" = rc=4 ] && [ -z "$sentinel$refusal$end" ] &&
+if [ -n "$four" ] && [ -z "$sentinel$refusal$end" ] &&
    [ -f "$dir/batch" ] && [ ! -L "$dir/batch" ] && [ -f "$dir/argv" ] && [ ! -L "$dir/argv" ] &&
    "$(expand_tilde "$SKILLS_REPO")/scripts/py" -c '
 import sys
@@ -989,6 +992,8 @@ def bg_run_facts(text: str) -> dict[str, str] | None:
             and facts["end"] in ("", "slot", "dropped")
             and (sentinel == "" or (facts["wait"] == "0" and facts["log"] == "1"
                                     and re.fullmatch(SENTINEL, sentinel) is not None))):  # fmt: skip
+        return None
+    if facts["end"] and (facts["wait"] != "0" or facts["log"] != "1" or sentinel):
         return None
     if facts["refusal"] and not (facts["wait"] == "0" and facts["log"] == "1"
                                  and facts["refusal"].startswith(tuple(SLOT_REFUSALS))):

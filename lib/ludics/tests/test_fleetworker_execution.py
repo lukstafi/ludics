@@ -268,7 +268,7 @@ class FromBgRunFacts(unittest.TestCase):
         for over in ({"wait": "x"}, {"wait": "03"}, {"wait": ""}, {"log": "2"}, {"sentinel": "exit: 256"},
                      {"sentinel": "exit: 01"}, {"sentinel": "a b: exit: 1"}, {"sentinel": "exit: 1 tail"},
                      {"wait": "7", "sentinel": "exit: 0"}, {"log": "0", "sentinel": "exit: 0"},
-                     {"request": ":"}, {"request": "req-1"}, {"request": "!!"}, {"request": "none"}, {"end": "yes"}, {"made": ""}, {"made": "2"}):
+                     {"request": ":"}, {"request": "req-1"}, {"request": "!!"}, {"request": "none"}, {"end": "yes"}, {"end": "slot", "log": "0"}, {"made": ""}, {"made": "2"}):
             self.assertIsNone(execution.bg_run_facts(bg_text(**over)), over)
         # #1063: THE RUN'S REQUEST's four readings are its whole vocabulary.
         for value in ("", "!", "?", ":req-1", ":!"):
@@ -661,6 +661,7 @@ class UnreachedLeg(unittest.TestCase):
             ("request file of another id", Done(0, bg_text(request=":leg-2", said="rc=4")), None, "has no request file naming leg-1"),
             ("no request file", Done(0, bg_text(said="rc=4")), None, "has no request file naming leg-1"),
             ("another status", Done(0, bg_text(request=":leg-1", said="rc=3")), None, "not rc=4"),
+            ("a dropped leg", Done(0, bg_text(request=":leg-1", said="rc=4", end="dropped")), None, "a runner may have started"),
             ("a runner sentinel", Done(0, bg_text(request=":leg-1", said="rc=4", sentinel="execution-leg: exit: 4")), None,
              "carries a runner sentinel"),
             ("still running", Done(0, bg_text(request=":leg-1", wait="3", said="RUNNING")), None, "RUNNING"),

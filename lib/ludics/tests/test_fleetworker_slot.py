@@ -510,7 +510,7 @@ class DirectRelease(unittest.TestCase):
     def test_direct_release_precedes_launch_and_failure_only_warns(self) -> None:
         for kind, verb in (("measurement", slot.cmd_hold), ("correctness", slot.cmd_slot)):
             record = {"request_id": "local", "state": "launching", "request": {"kind": kind, "execution_host": "testbox"}}
-            for status in (0, 1, UNREACHABLE):
+            for status in (0, 1, UNREACHABLE, OSError("transport could not start")):
                 with self.subTest(kind=kind, status=status), tempfile.TemporaryDirectory() as state:
                     cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {
                         "FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox", "FLEET_SLOT_STATE": state,
@@ -521,7 +521,7 @@ class DirectRelease(unittest.TestCase):
                     with (mock.patch.dict(os.environ), mock.patch.object(slot, "bind_run", return_value=None),
                           mock.patch.object(slot, "read_registry", return_value=[record]), mock.patch.object(slot, "release_waiter"),
                           mock.patch.object(slot, "inhibitor_path"), mock.patch.object(slot, "open_hold") as opened,
-                          mock.patch.object(slot, "release_run", create=True, return_value=status) as release,
+                          mock.patch.object(slot, "release_run", create=True, side_effect=[status]) as release,
                           mock.patch.object(slot, "run_command", side_effect=cli.Exit(17)) as run,
                           contextlib.redirect_stderr(err), self.assertRaises(cli.Exit) as caught):
                         os.environ.pop("FLEET_SLOT_HELD", None)

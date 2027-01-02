@@ -2604,10 +2604,15 @@ def direct_release(cfg: Config, box: str, request: str, records: list[dict[str, 
         return None
 
     def publish() -> None:
-        rc = release_run(cfg, request, box, WINDOW_OPEN_CHECK)
-        if rc:
-            errline(f"{prefix} WARNING {box}: release of {shlex.quote(request)} unconfirmed (exit {rc}); proceeding;"
-                    " check this box before concluding not-launched")
+        try:
+            rc = release_run(cfg, request, box, WINDOW_OPEN_CHECK)
+            if not rc:
+                return
+            why = f"exit {rc}"
+        except (OSError, cli.Exit) as exc:
+            why = one_line(str(exc))
+        errline(f"{prefix} WARNING {box}: release of {shlex.quote(request)} unconfirmed ({why}); proceeding;"
+                " check this box before concluding not-launched")
 
     return publish
 
