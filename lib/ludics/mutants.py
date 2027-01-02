@@ -61,7 +61,9 @@ BOUNDARY:
   copy of the tree, so what it names is every mutant that either step refuses.
 - A mutant is ``killed`` when its run fails and each string of ``red`` stands in some red line (a
   line ``--red`` matches) as whole words: ``test_a`` is not named by ``test_a_b``. A run that fails
-  otherwise is ``MISSED``: a build error, a filter that selected no test, another test. So is a run
+  otherwise is ``MISSED``: a build error, a filter that selected no test, another test, which the verdict
+  tells apart where other lines went red. ``red`` is text of the line that a failing test prints, not of the one it
+  prints when it passes: where the two differ, the latter names nothing. So is a run
   that ``--timeout``, the helper's own cap where none is given, or its memory limit stopped, whatever
   it printed first. Whether the red line came of the reason the author has in mind is the reader's to judge;
   what the helper noted of red tests that stopped at an import is repeated below the red lines.
@@ -421,7 +423,8 @@ def judge(
         return Verdict("missed", f"MISSED, {how}: {stop[1]} is no kill", red, red[:1])
     absent = [want for want, lines in naming.items() if not lines]
     if absent:
-        return Verdict("missed", f"MISSED, {how}, no red line names {', '.join(absent)}", red, red[:1])
+        others = ": what went red is another test, or its red line spells it otherwise" if red else ""
+        return Verdict("missed", f"MISSED, {how}, no red line names {', '.join(absent)}{others}", red, red[:1])
     quoted = [lines[0] for lines in naming.values()] if mutant.red else red[:1]
     return Verdict("killed", f"killed, {how}", red, list(dict.fromkeys(quoted)))
 
@@ -505,27 +508,27 @@ def report(
 ) -> tuple[list[str], int]:
     """The batch's lines and its exit status: 125 on a refusal, else 1 on a survivor or a miss. ``against``:
     what each row says that its run was made against, when the batch asks for that column. ``build``: the
-    pattern of a line that says a build failed, if the caller named one. It is looked for in what each run's
-    command printed, which the run leaves beside its log, as ``<log>.command``."""
+    pattern of a line that says a build failed, if the caller named one. Both patterns are looked for in what each
+    run's command printed, which the run leaves beside its log, as ``<log>.command``: in the log the helper's own
+    words may continue the command's last line. Only a run that was refused or killed leaves none."""
     mutants = read_plan(directory)
     spec = bool(mutants[0].red)
     alike = lists(mutants)
 
-    def unbuilt(run: str) -> set[str]:
-        """The lines that say a build failed, of what the run's command printed; none where it left no copy."""
+    def matching(run: str, wanted: str) -> list[str]:
         output = directory / f"{run}.command"
-        return set(red_lines(output.read_bytes(), build)) if build and output.exists() else set()
+        return red_lines(output.read_bytes(), wanted) if wanted and output.exists() else []
 
     bare = {n: "mutant.0" if n == 1 else f"mutant.0.{n}" for n in (set(alike) if spec else ())}
-    unmutated = {n: set(red_lines((directory / run).read_bytes(), pattern)) for n, run in bare.items()}
-    built = {n: unbuilt(run) for n, run in bare.items()}
+    unmutated = {n: set(matching(run, pattern)) for n, run in bare.items()}
+    built = {n: set(matching(run, build)) for n, run in bare.items()}
     lines: list[str] = []
     verdicts: list[Verdict] = []
     for k, (mutant, status) in enumerate(zip(mutants, statuses, strict=True), 1):
         log = (directory / f"mutant.{k}").read_bytes()
         own = [decoded(line[len(OWN) :]) for line in log.split(b"\n") if line.startswith(OWN)]
-        red = [line for line in red_lines(log, pattern) if line not in unmutated.get(alike[k - 1], ())]
-        broken = unbuilt(f"mutant.{k}") - built.get(alike[k - 1], set())
+        red = [line for line in matching(f"mutant.{k}", pattern) if line not in unmutated.get(alike[k - 1], ())]
+        broken = set(matching(f"mutant.{k}", build)) - built.get(alike[k - 1], set())
         verdict = judge(mutant, status, red, own, armed, unbuilt=bool(broken))
         verdicts.append(verdict)
         tag = f"run-against-base: batch: [{k}]"

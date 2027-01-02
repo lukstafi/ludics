@@ -211,9 +211,10 @@
 #                    with no mutant, and whether a named test is there, only the batch can tell. A list of sed
 #                    lines is refused: there a mutant that does not apply costs its own run alone.
 #   --red <ERE>      a red line of a mutant run (default RUN_AGAINST_BASE_RED, else
-#                    `^(FAIL|ERROR)[: ]`: this repository's suites and unittest). Read from each
-#                    run's merged output, every line but this helper's own (`run-against-base: `
-#                    lines, a nested run's included) -- a pattern the case output does not print
+#                    `^(FAIL|ERROR)[: ]`: this repository's suites and unittest). Read from what
+#                    each run's suite or command printed, stderr included, and from nothing that this helper says,
+#                    not even where it continues a last line that was left with no end (#2438); nor from
+#                    a nested run's `run-against-base: ` lines -- a pattern the case output does not print
 #                    finds nothing, and the report says so. Repeatable (#2325): a line that any of the
 #                    patterns matches is red, and each is checked as an expression of its own. The
 #                    variable, one expression, counts when no --red is given. Only with --mutants.
@@ -254,7 +255,7 @@
 # that is the finding), or `refused, exit 125: <the run's refusal>` (it never ran as a mutant: a
 # mutation that changed nothing, say). A spec's mutant goes by its name, and is `MISSED, exit <rc>,
 # <r> red...` when its run failed without the red line it must turn, or was stopped by the timeout or
-# the memory limit. The batch exits
+# the memory limit; where other lines went red, it says so. The batch exits
 # 125 when any mutant was refused, else 1 when any survived or missed, else 0 -- the reverse sense
 # of a single run, where the base failing is the expected result. The batch's own refusals are 125 before any run, like a single run's.
 # A FAILED BUILD (#2411). A mutant that does not compile fails its run as a weak test's mutant does, so its
@@ -263,8 +264,8 @@
 #   - the caller named a line, with --build-failed or its variable;
 #   - the run failed: its status is neither 0 nor the 125 of a refusal;
 #   - a line that the suite or command printed matches, and the run with no mutant and the same arguments did
-#     not print that line too. A list of sed lines has no such run, so there any match counts. What this
-#     helper says is not read, not even where it continues a last line that the command left with no end.
+#     not print that line too. A list of sed lines has no such run, so there any match counts. What is read
+#     is what --red reads.
 # BOUNDARY: the exit status alone never says it, since a runner may give one status to both; the project's
 # line is taken at its word, so a pattern that a test's own output matches calls that a failed build. Only the
 # words change: what is killed or missed, the counts and the exit status are what they are without it.
@@ -308,9 +309,23 @@
 #     `python3 <file>`, as CI's steps run it: its own directory on sys.path and its environment
 #     unchanged, where scripts/py's `-P` would drop the one and its PYTHONPATH reach every program
 #     the suite starts.
+# THE CLOSING LINE (#2438). A run of this helper that came as far as making its tree ends with one line of its
+# own, whatever the status, a refusal and a signal included; a batch is one run, and its mutants' runs have none:
+#   run-against-base: ran: <command>; on commit <full sha> (<which>); working tree at HEAD <full sha><state>; exit <rc>
+# where <which> is `base <ref>`, or for a run with no --base that mutates or reverts `HEAD, with no uncommitted
+# tracked edits` or `a snapshot of HEAD with its uncommitted tracked edits`, and <state> is what the heading of a
+# batch's table says of the tree as the run started. The suite and the --also files come from that working tree.
+# A suite can print such a line too, so the log proves nothing. The helper therefore appends it to the file
+# `against` of the bg-run.sh run directory it is part of, whose own command it descends from, and there
+# `pr-review.sh run-evidence` reads it, wherever the helper's output goes. The suite is not given BG_RUN_DIR, so a
+# helper that it runs itself writes nothing there. BOUNDARY: written when `against` is absent or a regular file, and
+# left out without a word when it is anything else (a symlink, a FIFO, a directory, a device) or cannot be written.
+# No line: a KILL, --check-mutants, a refusal before the tree. No file: outside bg-run.sh, and on the far side
+# of a leg, which has no run directory. A suite that finds the directory in another way and writes there is trusted.
 # ENVIRONMENT (#2238): the suite, or the command, gets the caller's exported variables as the helper got
 # them, whatever names the helper uses itself, but for git's repository-local ones, which are cleared,
-# a mutant's TMPDIR (WHERE), and RUN_AGAINST_BASE_SELF, _MUTANT, _PYTHON, _WORDS and _OUTPUT, by which a batch speaks to its
+# BG_RUN_DIR, which is not handed on (THE CLOSING LINE), a mutant's TMPDIR (WHERE), and
+# RUN_AGAINST_BASE_SELF, _MUTANT, _PYTHON, _WORDS and _OUTPUT, by which a batch speaks to its
 # runs: no command sees those. BOUNDARY: variables only, so an exported function of a name the helper
 # defines is not kept; and what each bash sets as it starts or moves (PWD, OLDPWD, SHLVL, _) is its own.
 # Exit: the suite's (or command's) own exit status; 124 when the timeout expired; 123 when it held more
@@ -352,7 +367,7 @@ note_variables() { # <name>...
 }
 # shellcheck disable=SC2046 # one variable name per word
 note_variables $(compgen -e | LC_ALL=C grep -xE '[A-Za-z_][A-Za-z0-9_]*' \
-  | grep -vxE 'RUN_AGAINST_BASE_(ENV|SELF|MUTANT|PYTHON|WORDS|OUTPUT)')
+  | grep -vxE 'BG_RUN_DIR|RUN_AGAINST_BASE_(ENV|SELF|MUTANT|PYTHON|WORDS|OUTPUT)')
 # put_variables <name>=<value>...: the unset is for a name that is an array here, which an assignment would
 # leave one, and bash exports no array. A variable that bash keeps read-only refuses both, and is as it was.
 put_variables() {
@@ -393,10 +408,37 @@ MUTANTS_PY=${RUN_AGAINST_BASE_PYTHON:-}
 # never compared with one (#2238). Only the batch's copy of this helper has the batch's plan beside it: any
 # other run was given no count, and does not believe one that its caller exported.
 SUITE_WORDS=0
-# And where it leaves a copy of what the suite printed, apart from what this helper says, when the batch reads that.
+# And where it leaves a copy of what the suite printed, apart from what this helper says, for the batch's report.
 OUTPUT_COPY=
-[ ! -e "${0%/*}/plan.json" ] || { SUITE_WORDS=${RUN_AGAINST_BASE_WORDS:-0} OUTPUT_COPY=${RUN_AGAINST_BASE_OUTPUT:-}; }
+BATCH_RUN=
+[ ! -e "${0%/*}/plan.json" ] || { BATCH_RUN=1 SUITE_WORDS=${RUN_AGAINST_BASE_WORDS:-0} OUTPUT_COPY=${RUN_AGAINST_BASE_OUTPUT:-}; }
+RUN_DIR=${BG_RUN_DIR:-}
+unset BG_RUN_DIR
 unset RUN_AGAINST_BASE_SELF RUN_AGAINST_BASE_MUTANT RUN_AGAINST_BASE_PYTHON RUN_AGAINST_BASE_WORDS RUN_AGAINST_BASE_OUTPUT
+CALL=$(shell_join "$SELF" "$@")
+# in_run: whether this process descends from the own command of the live bg-run.sh run RUN_DIR names. An
+# inherited name alone may be another run's.
+in_run() {
+  local cpid pid=$$
+  case "$RUN_DIR" in /*) ;; *) return 1 ;; esac
+  [ ! -e "$RUN_DIR/rc" ] && [ -f "$RUN_DIR/cpid" ] && IFS= read -r cpid <"$RUN_DIR/cpid" || return 1
+  while case "$pid" in '' | 0 | 1 | *[!0-9]*) false ;; esac do
+    [ "$pid" != "$cpid" ] || return 0
+    pid=$(ps -o ppid= -p "$pid" 2>/dev/null)
+    pid=${pid//[[:space:]]/}
+  done
+  return 1
+}
+# closing <status>: THE CLOSING LINE, once RAN_ON says what the run is of.
+RAN_ON=
+closing() {
+  [ -n "$RAN_ON" ] || return 0
+  local line="ran: $CALL; on commit $RAN_ON; exit $1" to="$RUN_DIR/against"
+  if in_run && [ ! -L "$to" ] && { [ -f "$to" ] || [ ! -e "$to" ]; }; then
+    { say "$line" >>"$to"; } 2>/dev/null
+  fi
+  say "$line"
+}
 # mutants <dir> <verb> [args...]: the batch's mutants.py on the plan in <dir> (its `main`).
 mutants() {
   local dir=$1 verb=$2
@@ -996,12 +1038,12 @@ else
 fi
 # A batch's own run is not looked at: the batch has read its words.
 [ "$SUITE_WORDS" -gt 0 ] || refuse_live_words "$@"
-# A batch's heading names the checkout's commit in full, and whether everything in it was committed as
-# the batch started: untracked files count, whatever status.showUntrackedFiles says, and a status git
-# cannot read is never called clean. BOUNDARY: an edit made while the batch runs is the caller's own
+# A batch's heading, and THE CLOSING LINE, name the checkout's commit in full, and whether everything in it was
+# committed as the run started: untracked files count, whatever status.showUntrackedFiles says, and a status git
+# cannot read is never called clean. BOUNDARY: an edit made while it runs is the caller's own
 # affair, and an ignored file carried with --also is not in git's listing.
-if [ -n "$MUTANTS_FILE" ]; then
-  tree="HEAD $(git -C "$TOP" rev-parse HEAD)"
+if [ -z "$BATCH_RUN$CHECK_ONLY" ]; then
+  tree="HEAD $(git -C "$TOP" rev-parse --verify --quiet HEAD || echo none)"
   # Git only warns, and exits 0, when it cannot list a directory, so anything it says on stderr, caught
   # here beside this shell's own one word, is a status not read.
   state=$({
@@ -1016,7 +1058,6 @@ if [ -n "$MUTANTS_FILE" ]; then
     tree="$tree, its status unreadable"
     ;;
   esac
-  tree="$tree as the batch started"
 fi
 SNAPSHOT=
 SNAP_NOTE=
@@ -1040,10 +1081,13 @@ if [ -z "$base" ] && { [ $((${#MUT_REL[@]} + ${#REV_ARGS[@]})) -gt 0 ] || [ -n "
   # commit's first parent is HEAD.
   start=$head
   base="the working tree"
+  ran_on="$sha (HEAD, with no uncommitted tracked edits)"
+  [ "$sha" = "$head" ] || ran_on="$sha (a snapshot of HEAD with its uncommitted tracked edits)"
 else
   base=${base:-origin/main}
   sha=$(git -C "$TOP" rev-parse --verify --quiet "$base^{commit}") || die "no such commit: $base"
   start=$sha
+  ran_on="$sha (base $(printf '%q' "$base"))"
 fi
 
 # --revert, checked whole before anything is allocated (the patches are written once the scratch
@@ -1414,9 +1458,16 @@ cleanup() {
     printf '%s\n' "run-against-base: could not remove $dir; remove it by hand" >&2
     leaked=1
   done
-  [ -z "$leaked$INNER_LEAK" ] || exit 125
+  [ -z "$leaked$INNER_LEAK" ]
 }
-trap cleanup EXIT
+finish() {
+  local status=$?
+  cleanup || status=125
+  closing "$status"
+  exit "$status"
+}
+[ -n "$BATCH_RUN$CHECK_ONLY" ] || RAN_ON="$ran_on; working tree at $tree"
+trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
@@ -1588,7 +1639,7 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
     {
       [ -z "${3:-}" ] || exec >"$3" || exit 125
       RUN_AGAINST_BASE_ENV+=("RUN_AGAINST_BASE_SELF=$SELF" "RUN_AGAINST_BASE_MUTANT=${BM_SPEC:+$1}" "RUN_AGAINST_BASE_PYTHON=$MUTANTS_PY" \
-        "RUN_AGAINST_BASE_WORDS=$BM_WORDS" "RUN_AGAINST_BASE_OUTPUT=${BUILD_FAILED:+$log.command}")
+        "RUN_AGAINST_BASE_WORDS=$BM_WORDS" "RUN_AGAINST_BASE_OUTPUT=$log.command")
       as_caller "$BASH" "$SCRATCH/helper" "${run[@]}" 2>&1
     } </dev/null &
     inner_pids[$2]=$!
@@ -1721,10 +1772,11 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
     side_by_side "$@"
   fi
   # The report's heading says what the table is evidence for: the tree, and the run that shows it.
+  tree="$tree as the batch started"
   [ -n "$SNAPSHOT" ] || tree="$base ($sha), with the files carried in from $tree"
   # Whether there is a cap, not which: every list has one, or none has.
   mutants "$SCRATCH" report "$RED" "$BUILD_FAILED" "${BM_CAP[1]:-$TIMEOUT}" "$MEMORY" "$BM_AGAINST" \
-    "Mutants of \`$what\` at $tree${BG_RUN_DIR:+, run \`$BG_RUN_DIR\`}" "${BM_RC[@]}"
+    "Mutants of \`$what\` at $tree${RUN_DIR:+, run \`$RUN_DIR\`}" "${BM_RC[@]}"
   exit "$?"
 fi
 

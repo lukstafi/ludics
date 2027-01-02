@@ -439,9 +439,11 @@ detached worktree of `origin/main` (or `--base <ref>`) under `RUN_AGAINST_BASE_D
 copies the working tree's version of that suite (and of any file named with `--also`) over the
 base's, runs it from the base worktree, and reports its exit status and
 pass/fail line (its own refusals exit 125, never the suite's status); the worktree is removed and
-pruned on every exit path, INT and TERM included, and whatever the suite left running is stopped
+pruned on every exit path, INT and TERM included. Its last line names the full commit it ran on, the
+working tree's HEAD and state, and the exit status, and `pr-review.sh run-evidence` reads that from
+the bg-run.sh run directory (the helper's header, *THE CLOSING LINE*; #2438). Whatever the suite left running is stopped
 with it (its process group: TERM, then KILL after a grace). The suite gets the caller's exported
-variables as they were, whatever names the helper uses itself (#2238). Started with SIGINT ignored, as a
+variables as they were, whatever names the helper uses itself (#2238), but for `BG_RUN_DIR`. Started with SIGINT ignored, as a
 script's `&` starts a program, it refuses (125; #2108): the suite would inherit that and fail for it. It is a suite run, so wrap it in
 `~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot` like any other, in your
 transport's form (`executions.md`, *Which form a caller uses*).
