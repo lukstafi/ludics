@@ -32,7 +32,9 @@ run-evidence we trust the run directory and its command. An inner batch, a leg's
 or a reported revision cannot vouch that a leg ended. A later EXECUTION LEG UNREACHABLE
 connection-loss report (leg.stream, even after unterminated output) disqualifies any preceding
 sentinel: a main runner may have ended before a control lost contact. This check can only
-withhold a verdict, never supply one. Without proof of completion -- including a late
+withhold a verdict, never supply one. It covers a leg run directly under bg-run. In a script
+of several legs, a later unsent leg can leave an earlier leg's sentinel as the last one.
+Without proof of completion -- including a late
 slot refusal after ssh or wait diagnostics -- refuse to attention. Only THE UNREACHED LEG below
 can use an unsent receipt, with the registry check. A test-run or hold record keeps its own verdict.
 

@@ -33,6 +33,7 @@ from ludics.fleetworker.execution import (
 )
 from ludics.fleetworker.gate import integration_rows
 from ludics.fleetworker.transport import PAYLOAD_ON_FD, UNREACHABLE, Done, carried_bg_run
+from ludics.tests import test_fleetworker_leg
 from ludics.tests.fake import Answer, FakeTool, git_warning_once
 
 SHA = "a" * 40
@@ -938,10 +939,11 @@ class FromBgRunFarSide(unittest.TestCase):
             self.assertEqual(bg_payload(self.far(rc="4\n", log=sentinel + "\n"))["verdict"], verdict)
 
     def test_a_dropped_leg_cannot_borrow_its_main_or_nested_runners_sentinel(self) -> None:
-        drop = ("EXECUTION LEG UNREACHABLE testbox: ssh failed or the connection dropped before the leg reported;"
-                " the runner may have started there -- check the box before running the leg again\n")
         for inner in ("exit: 0", "execution-leg: exit: 4"):
-            log = f"{inner}\npartial{drop}"
+            rc, output, diagnostic = test_fleetworker_leg.Stream().run_far(
+                f"echo '{inner}'; printf partial; exit 255\n", local=False)
+            self.assertEqual(rc, 4)
+            log = output + diagnostic
             self.assertIn("may still be live", bg_refusal(self.far(rc="4\n", log=log)))
             self.assertEqual(bg_payload(self.far(rc="4\n", log=log + "execution-leg: exit: 4\n"))["verdict"], "fail")
             self.assertEqual(bg_payload(self.far(rc="1\n", log=log))["verdict"], "fail")
