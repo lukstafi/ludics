@@ -428,13 +428,19 @@ class Holds(MergeCase):
         return [(When(prefix=("api", "repos/o/r/pulls/7"), has=()), 0, json.dumps(pull) + "\n", ""),
                 (["pulls/7/files"], 0, json.dumps([{"filename": path, "status": "modified"}]) + "\n", "")]
 
-    # The base's renames since the merge base (measurement.py), ahead of GREEN's drift compare.
-    BASE_RENAMES: Route = (["compare/headsha...basesha", '.status == "renamed"'], 0, json.dumps({"n": 0, "r": []}) + "\n", "")
+    @staticmethod
+    def _onto_tip(path: str) -> list[Route]:
+        """What the gate compares (measurement.py), ahead of GREEN's drift compare: the base's live tip, its
+        renames up to there, and the PR's own one file."""
+        tip = "b1" * 20
+        return [(["repos/o/r/git/ref/heads/main"], 0, tip + "\n", ""),
+                ([f"compare/headsha...{tip}", '.status == "renamed"'], 0, json.dumps({"n": 0, "r": [], "m": tip}) + "\n", ""),
+                ([f"compare/{tip}...headsha"], 0, json.dumps({"merge_base_commit": {"sha": tip}, "files": [{"filename": path}]}) + "\n", "")]
 
     def test_a_measurements_declared_inputs_hold_the_merge_until_its_owner_lands(self) -> None:
         """The same head waits through the window and the owner's PR, then merges."""
         entry = self.entries()[0]
-        self.route([self.BASE_RENAMES, *GREEN, *self._pr_routes("bench/a/run.py")])
+        self.route([*self._onto_tip("bench/a/run.py"), *GREEN, *self._pr_routes("bench/a/run.py")])
         done = self.run_cmd(entry, "merge", "o/r#7", **self._measuring())
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("REFUSING to merge o/r#7 at headsha: this PR changes protected measurement inputs", done.stderr)
@@ -445,20 +451,20 @@ class Holds(MergeCase):
         owner = {"number": 8, "state": "open", "head": {"ref": "claude/w1-1", "repo": {"full_name": "o/r"}},
                  "base": {"repo": {"full_name": "o/r"}}}
         listing = ["pulls?state=open&per_page=100"]
-        self.route([(listing, 0, json.dumps([owner]), ""), self.BASE_RENAMES, *GREEN, *self._pr_routes("bench/a/run.py")])
+        self.route([(listing, 0, json.dumps([owner]), ""), *self._onto_tip("bench/a/run.py"), *GREEN, *self._pr_routes("bench/a/run.py")])
         anchor = self._measuring("concluded")
         done = self.run_cmd(entry, "merge", "o/r#7", **anchor)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("owner PR #8", done.stderr)
         self.assertNotIn("--after-execution", done.stderr)
         self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]], [])
-        self.route([(listing, 0, "[]", ""), self.BASE_RENAMES, *GREEN, *self._pr_routes("bench/a/run.py")])
+        self.route([(listing, 0, "[]", ""), *self._onto_tip("bench/a/run.py"), *GREEN, *self._pr_routes("bench/a/run.py")])
         done = self.run_cmd(entry, "merge", "o/r#7", **anchor)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertNotIn("MEASUREMENT INPUTS UNREAD", done.stderr, "released by owner closure, not by an unread registry")
         self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]],
                          [["pr", "merge", "7", "--repo", "o/r", "--match-head-commit", "headsha", "--merge"]])
-        self.assertFalse(any("pulls/7/files" in " ".join(c) for c in self.calls()), "no candidate, no files read")
+        self.assertFalse(any("git/ref/heads/main" in " ".join(c) for c in self.calls()), "no candidate, no files read")
 
     def test_a_concluded_measurements_hold_refuses_before_the_build_and_a_live_one_is_named(self) -> None:
         """ludics#2293, through the real entry and a local anchor: the refusal is the late read's, word for
@@ -466,7 +472,7 @@ class Holds(MergeCase):
         owner = {"number": 8, "state": "open", "head": {"ref": "claude/w1-1", "repo": {"full_name": "o/r"}},
                  "base": {"repo": {"full_name": "o/r"}}}
         config: Route = (["contents/.github/ship-pr-merge-build"], 0, "command touch built\ntrigger always\n", "")
-        routes = [(["pulls?state=open&per_page=100"], 0, json.dumps([owner]), ""), self.BASE_RENAMES,
+        routes = [(["pulls?state=open&per_page=100"], 0, json.dumps([owner]), ""), *self._onto_tip("bench/a/run.py"),
                   (["commits/main"], 0, "b1" * 20 + "\n", ""), *GREEN, *self._pr_routes("bench/a/run.py")]
         entry, anchor = self.entries()[0], self._measuring("concluded")
         self.route(routes)
@@ -527,7 +533,7 @@ class Holds(MergeCase):
                  "base": {"repo": {"full_name": "o/r"}}}
         for state, rc in (("running", 1), ("concluded", 0)):
             with self.subTest(state=state):
-                self.route([(["pulls?state=open&per_page=100"], 0, json.dumps([owner]), ""), self.BASE_RENAMES, *GREEN,
+                self.route([(["pulls?state=open&per_page=100"], 0, json.dumps([owner]), ""), *self._onto_tip("bench/a/run.py"), *GREEN,
                             *self._pr_routes("bench/a/run.py")])
                 done = self.run_cmd(entry, "merge", "o/r#7", **self._measuring(state, settings_only=True))
                 self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
@@ -541,7 +547,7 @@ class Holds(MergeCase):
         for case, path, ref, args in (("disjoint", "benchmark/x", "topic", ()), ("own", "bench/x", "claude/w1-1", ()),
                                       ("over", "bench/x", "topic", ("--over-measurement", "the maintainer accepts a re-measurement"))):
             with self.subTest(case):
-                self.route([post, self.BASE_RENAMES, *GREEN, *self._pr_routes(path, ref)])
+                self.route([post, *self._onto_tip(path), *GREEN, *self._pr_routes(path, ref)])
                 done = self.run_cmd(entry, "merge", "o/r#7", *args, **self._measuring())
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 writes = [c[:3] for c in self.calls() if c[:3] == ["api", "-X", "POST"] or c[:2] == ["pr", "merge"]]
@@ -701,12 +707,16 @@ class BeforeTheBuild(unittest.TestCase):
         if args[:3] == ["api", "-X", "POST"]:
             self.events.append("post")
             return proc.Completed(0, "https://github.com/o/r/pull/7#issuecomment-1\n", "")
-        if "pulls/7/files" in call:
+        if "pulls/7/files" in call or f"compare/{'b1' * 20}...headsha" in call:
             if self.unread_files and "built" not in self.events:
                 return proc.Completed(1, "", "gh: HTTP 503\n")
-            return proc.Completed(0, json.dumps([{"filename": "bench/run.py"}]), "")
-        if "compare/headsha...basesha" in call:
-            return proc.Completed(0, json.dumps({"n": 0, "r": []}), "")
+            rows = [{"filename": "bench/run.py"}]
+            return proc.Completed(0, json.dumps(rows if "pulls/7/files" in call else
+                                   {"merge_base_commit": {"sha": "b1" * 20}, "files": rows}), "")
+        if "git/ref/heads/main" in call:
+            return proc.Completed(0, "b1" * 20 + "\n", "")
+        if f"compare/headsha...{'b1' * 20}" in call:
+            return proc.Completed(0, json.dumps({"n": 0, "r": [], "m": "b1" * 20}), "")
         if "pulls?state=open" in call:
             return proc.Completed(0, json.dumps([{**pull, "number": 8, "state": "open",
                                                   "head": {"ref": "claude/w1-1", **side}}]), "")
@@ -824,7 +834,7 @@ class BeforeTheBuild(unittest.TestCase):
         self.assertIsNone(self.merge([], []))
         self.assertEqual((self.gh, len(self.listings), self.err.getvalue()), ([], 3, ""))
         self.assertIsNone(self.merge([self.record(self.MEASURING, "measurement", "running")], []))
-        self.assertEqual(len(self.gh), 4, "the PR twice, its files, the base's renames")
+        self.assertEqual(len(self.gh), 6, "the PR and its base's tip twice, its files, the base's renames")
         self.assertIsNone(self.merge(measurement.NotRead(""), measurement.NotRead("")))
         self.assertEqual((self.gh, self.err.getvalue()), ([], ""), "no fleet box")
         refusal = self.merge([], [self.record(self.MEASURING, "measurement", "concluded")], builds=False)

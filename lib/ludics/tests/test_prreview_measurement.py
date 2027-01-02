@@ -19,6 +19,7 @@ from ludics.prreview import measurement as m
 from ludics.prreview.core import GhFailed, GhOk, GhResult, GhUnanswered
 
 HEAD = "1" * 40
+BASE = "b" * 40  # pr()'s base.sha, and the live tip of its base unless a case moves that
 
 
 def record(rid: str = "wv-t1-m", *, repo: str = "o/r", state: str = "running", kind: str = "measurement",
@@ -37,16 +38,17 @@ def record(rid: str = "wv-t1-m", *, repo: str = "o/r", state: str = "running", k
 
 
 def pr(*, head: str = HEAD, ref: str = "topic", head_repo: str = "o/r", base_repo: str = "o/r", base_ref: str = "main",
-       base_sha: str = "b" * 40, changed: int = 1) -> dict[str, Any]:
+       base_sha: str = BASE, changed: int = 1) -> dict[str, Any]:
     return {"head": {"sha": head, "ref": ref, "repo": {"full_name": head_repo}},
             "base": {"ref": base_ref, "sha": base_sha, "repo": {"full_name": base_repo}}, "changed_files": changed}
 
 
 class Session:
-    """A GhSession's ``retry`` by the path it asks: each path's answers in order, the last repeating."""
+    """A GhSession's ``retry`` by the path it asks: each path's answers in order, the last repeating. Unless a
+    case answers OWN, the PR's comparison with its base's tip fails and the stored list FILES stands."""
 
     def __init__(self, answers: dict[str, Sequence[GhResult]]) -> None:
-        self.answers = {COMPARE: [ok({"n": 0, "r": []})], **{k: list(v) for k, v in answers.items()}}
+        self.answers = {COMPARE: [renamed()], TIP: [GhOk(BASE + "\n")], OWN: [GhFailed()], **{k: list(v) for k, v in answers.items()}}
         self.asked: list[str] = []
 
     def retry(self, mode: str, args: Sequence[str], **_: Any) -> GhResult:
@@ -67,7 +69,18 @@ OPEN = "repos/o/r/pulls?state=open&per_page=100"
 HISTORY = "repos/o/r/pulls?state=all&head=o:claude/w1-1&per_page=100"
 FILES = "repos/o/r/pulls/7/files?per_page=100"
 PULL = "repos/o/r/pulls/7"
-COMPARE = f"repos/o/r/compare/{HEAD}...{'b' * 40}"  # the base's changes, bound to pr()'s base SHA
+TIP = "repos/o/r/git/ref/heads/main"
+COMPARE = f"repos/o/r/compare/{HEAD}...{BASE}"  # the base's changes up to its tip
+OWN = f"repos/o/r/compare/{BASE}...{HEAD}?per_page=1"  # the PR's own
+
+
+def renamed(*pairs: tuple[str, str], n: int | None = None, fork: str = BASE) -> GhOk:
+    """The base's compare as the gate's --jq leaves it: ``n`` files, the renames ``pairs``, the merge base."""
+    return ok({"n": len(pairs) if n is None else n, "r": [list(p) for p in pairs], "m": fork})
+
+
+def compared(*rows: dict[str, str]) -> GhOk:
+    return ok({"merge_base_commit": {"sha": "d" * 40}, "files": list(rows)})
 
 
 def files(*rows: dict[str, str]) -> GhOk:
@@ -247,9 +260,9 @@ class Gate(unittest.TestCase):
 
     def test_a_base_side_rename_counts_the_new_name(self) -> None:
         """The base renamed tools/run.py to bench/run.py: the PR's edit of tools/run.py lands there.
-        The rename is read against the base SHA both PR reads agree on."""
+        The rename is read against the base's tip, as the PR's files are."""
         session = Session({PULL: [ok(pr())], FILES: [files({"filename": "tools/run.py"})],
-                           COMPARE: [ok({"n": 1, "r": [["tools/run.py", "bench/run.py"]]})]})
+                           COMPARE: [renamed(("tools/run.py", "bench/run.py"))]})
         out = self.outcome([record(inputs=["bench/"])], session)
         assert isinstance(out, m.Held)
         self.assertEqual(out.holds[0].hits, (("bench/run.py", "bench/", "tools/run.py"),))
@@ -290,7 +303,9 @@ class Gate(unittest.TestCase):
             "a row names no file": Session({PULL: [ok(pr())], FILES: [GhOk(json.dumps([{"status": "added"}]))]}),
             "pr unread": Session({PULL: [GhFailed()]}),
             "base compare capped": Session({PULL: [ok(pr())], FILES: [files({"filename": "docs/a"})],
-                                            COMPARE: [ok({"n": m.COMPARE_CAP, "r": []})]}),
+                                            COMPARE: [renamed(n=m.COMPARE_CAP)]}),
+            "base compare names no merge base": Session({PULL: [ok(pr())], FILES: [files({"filename": "docs/a"})],
+                                                         COMPARE: [renamed(fork="")]}),
             "base compare unread": Session({PULL: [ok(pr())], FILES: [files({"filename": "docs/a"})], COMPARE: [GhFailed()]}),
         }
         for name, session in cases.items():
@@ -301,18 +316,18 @@ class Gate(unittest.TestCase):
         """ludics#1923: Git's own merge answers the first two otherwise (a rename/delete conflict changes no
         file, a file/directory one displaces ``bench``), and GitHub's caps leave the last two unknown."""
         docs = files({"filename": "docs/a"})
-        cases: dict[str, tuple[str, dict[str, Any], GhOk, dict[str, Any], type[m.Held | m.Clear | m.Unknown]]] = {
+        cases: dict[str, tuple[str, dict[str, Any], GhOk, GhOk, type[m.Held | m.Clear | m.Unknown]]] = {
             "a deletion of a file the base renamed": ("bench/", pr(), files({"filename": "tools/run.py", "status": "removed"}),
-                                                      {"n": 1, "r": [["tools/run.py", "bench/run.py"]]}, m.Held),
+                                                      renamed(("tools/run.py", "bench/run.py")), m.Held),
             "a directory where the base added a file": ("bench", pr(), files({"filename": "bench/run.py", "status": "added"}),
-                                                        {"n": 1, "r": []}, m.Clear),
-            "more files than GitHub lists": ("bench/", pr(changed=m.FILES_CAP + 1), docs, {"n": 0, "r": []}, m.Unknown),
-            "a base compare at its cap": ("bench/", pr(), docs, {"n": m.COMPARE_CAP, "r": []}, m.Unknown),
+                                                        renamed(n=1), m.Clear),
+            "more files than GitHub lists": ("bench/", pr(changed=m.FILES_CAP + 1), docs, renamed(), m.Unknown),
+            "a base compare at its cap": ("bench/", pr(), docs, renamed(n=m.COMPARE_CAP), m.Unknown),
         }
-        for name, (pattern, pull, listed, compared, want) in cases.items():
+        for name, (pattern, pull, listed, changes, want) in cases.items():
             with self.subTest(name):
                 answers: dict[str, Sequence[GhResult]] = {
-                    PULL: [ok(pull)], FILES: [listed], COMPARE: [ok(compared)],
+                    PULL: [ok(pull)], FILES: [listed], COMPARE: [changes],
                     OPEN: [ok([{**pull, "state": "open", "number": 7}])]}
                 self.assertIsInstance(self.outcome([record(inputs=[pattern])], Session(answers)), want)
                 read = m.open_rows(Session(answers), "o/r", {"topic"})  # type: ignore[arg-type]
@@ -329,36 +344,133 @@ class Gate(unittest.TestCase):
         self.assertEqual(m.open_rows(Session({OPEN: [GhFailed()]}), "o/r", {"topic"}), "gh: boom")  # type: ignore[arg-type]
 
 
+class AgainstTheLiveBase(unittest.TestCase):
+    """What the gate and THE COUNT read (ludics#2435): the PR's own files and the base's renames, both against
+    the live tip ``LIVE`` of a base whose ``base.sha`` (BASE) GitHub left behind."""
+
+    LIVE = "c" * 40
+    FORK = "d" * 40  # the merge base with LIVE: the base commit the PR merged in, later than BASE
+    OWN = f"repos/o/r/compare/{LIVE}...{HEAD}?per_page=1"
+    RENAMES = f"repos/o/r/compare/{HEAD}...{LIVE}"
+    SINCE = f"repos/o/r/compare/{BASE}...{FORK}?per_page=1"
+    CUT = compared(*({"filename": f"docs/{i}"} for i in range(m.COMPARE_CAP)))
+
+    def read(self, want: type[m.Held | m.Clear | m.Unknown], answers: dict[str, Sequence[GhResult]], *, changed: int = 1
+             ) -> tuple[Any, list[str]]:
+        """The gate's outcome against a measurement of ``bench/``, and what it asked. THE COUNT must agree."""
+        pull = pr(changed=changed)
+        routes: dict[str, Sequence[GhResult]] = {
+            PULL: [ok(pull)], OPEN: [ok([{**pull, "state": "open", "number": 7}])], TIP: [GhOk(self.LIVE)],
+            self.RENAMES: [renamed(fork=self.FORK)], FILES: [files({"filename": "docs/a"})], **answers}
+        session = Session(routes)
+        out = m.gate(session, "o/r", "7", HEAD, [record(inputs=["bench/"])])  # type: ignore[arg-type]
+        self.assertIsInstance(out, want)
+        counted = m.open_rows(Session(routes), "o/r", {"topic"})  # type: ignore[arg-type]
+        assert isinstance(counted, dict)
+        rows = counted[7]
+        self.assertIs(m.Unknown if isinstance(rows, str) else m.Held if m.hits(rows, ["bench/"]) else m.Clear, want)
+        return out, session.asked
+
+    def test_a_pr_that_merged_its_base_in_is_held_only_for_its_own_files(self) -> None:
+        """The stored list names the base's bench/x too, and in the second case is longer than GitHub lists."""
+        stale = files({"filename": "docs/a"}, {"filename": "bench/x"})
+        for changed in (2, m.FILES_CAP + 1):
+            with self.subTest(changed=changed):
+                _, asked = self.read(m.Clear, {FILES: [stale], self.OWN: [compared({"filename": "docs/a"})]}, changed=changed)
+                self.assertEqual(asked, [PULL, TIP, self.RENAMES, self.OWN, PULL, TIP])
+        self.read(m.Held, {self.OWN: [compared({"filename": "bench/y"})]})
+
+    def test_a_rename_on_the_base_after_the_prs_base_sha_holds(self) -> None:
+        """The failure to avoid: up to base.sha nothing was renamed, and the merge edits the measured file."""
+        later = {COMPARE: [renamed()], self.RENAMES: [renamed(("tools/run.py", "bench/run.py"), fork=self.FORK)]}
+        out, _ = self.read(m.Held, {**later, self.OWN: [compared({"filename": "tools/run.py"})]})
+        self.assertEqual(out.holds[0].hits, (("bench/run.py", "bench/", "tools/run.py"),))
+
+    def test_a_pr_past_the_compares_cap_is_not_held_for_its_size(self) -> None:
+        """Nor is one whose comparison does not answer: the stored list stands, and holds what it names."""
+        many = [{"filename": f"docs/{i}"} for i in range(m.COMPARE_CAP + 1)]
+        for case, own in (("cut", self.CUT), ("unanswered", GhUnanswered())):
+            for want, last in ((m.Clear, "docs/z"), (m.Held, "bench/x")):
+                with self.subTest(case, want=want):
+                    self.read(want, {self.OWN: [own], self.SINCE: [compared()],
+                                     FILES: [files(*many[1:], {"filename": last})]}, changed=len(many))
+
+    def test_a_base_change_the_pr_put_back_is_added_to_the_stored_list(self) -> None:
+        """The stored list compares with base.sha, where the file reads as the PR leaves it, and misses it."""
+        out, _ = self.read(m.Held, {self.OWN: [self.CUT], self.SINCE: [compared({"filename": "bench/x"})]})
+        self.assertEqual(out.holds[0].hits, (("bench/x", "bench/", "bench/x"),))
+        for case, answers in {
+            "cut": {self.SINCE: [self.CUT]}, "unread": {self.SINCE: [GhFailed()]},
+        }.items():
+            with self.subTest(case):
+                out, _ = self.read(m.Unknown, {self.OWN: [self.CUT], **answers})
+                self.assertIn(m.refresh_advice("o/r", "7"), out.why)
+
+    def test_neither_list_is_unknown(self) -> None:
+        for case, own in (("cut", self.CUT), ("unanswered", GhUnanswered())):
+            with self.subTest(case):
+                out, _ = self.read(m.Unknown, {self.OWN: [own]}, changed=m.FILES_CAP + 1)
+                self.assertIn("the PR changes 3001 files", out.why)
+                self.read(m.Unknown, {self.OWN: [own], FILES: [GhFailed()]})
+
+    def test_a_moved_tip_has_both_read_again_and_one_that_keeps_moving_is_unknown(self) -> None:
+        """Files against one tip and renames against another prove nothing."""
+        newer = "e" * 40
+        own = {self.OWN: [compared({"filename": "tools/run.py"})],
+               f"repos/o/r/compare/{newer}...{HEAD}?per_page=1": [compared({"filename": "tools/run.py"})],
+               f"repos/o/r/compare/{HEAD}...{newer}": [renamed(("tools/run.py", "bench/run.py"), fork=self.FORK)]}
+        self.read(m.Held, {**own, TIP: [GhOk(self.LIVE), GhOk(newer)]})
+        out, asked = self.read(m.Unknown, {**own, TIP: [GhOk(t) for t in (self.LIVE, newer) * m.TIP_READS]})
+        self.assertIn("tip of the PR's base moved", out.why)
+        self.assertEqual(asked.count(TIP), 2 * m.TIP_READS)
+        for tips in ([GhFailed()], [GhOk("-")]):
+            self.read(m.Unknown, {**own, TIP: tips})
+
+    def test_a_push_or_a_retarget_during_the_comparison_is_unknown(self) -> None:
+        for after in (pr(head="2" * 40), pr(base_ref="release")):
+            for own in (compared({"filename": "docs/a"}), self.CUT):
+                session = Session({PULL: [ok(pr()), ok(after)], TIP: [GhOk(self.LIVE)], self.RENAMES: [renamed(fork=self.FORK)],
+                                   self.OWN: [own], self.SINCE: [compared()], FILES: [files({"filename": "docs/a"})]})
+                out = m.gate(session, "o/r", "7", HEAD, [record(inputs=["bench/"])])  # type: ignore[arg-type]
+                assert isinstance(out, m.Unknown)
+                self.assertIn("moved while", out.why)
+                self.assertEqual(session.asked[-1], PULL, "the PR is read again after every comparison")
+
+    def test_comparisons_from_two_merge_bases_are_unknown(self) -> None:
+        """One of them can lack a change that the other has and the PR put back. A cut list names its merge base
+        too, and the stored list, whole and disjoint here, does not stand in for the disagreement."""
+        for own in (compared({"filename": "docs/a"}), self.CUT):
+            for other in ("f" * 40, BASE):
+                out, asked = self.read(m.Unknown, {self.OWN: [own], self.RENAMES: [renamed(fork=other)]})
+                self.assertIn("two merge bases", out.why)
+                self.assertNotIn(FILES, asked)
+
+
 class OwnRows(unittest.TestCase):
     """``own_rows``: the PR's difference from its base's live tip, else GitHub's stored list, whole or a
     reason (#1966, #2412)."""
 
     LIVE = "c" * 40  # not pr()'s base.sha, which GitHub leaves behind
-    TIP = "repos/o/r/git/ref/heads/main"
     OWN = f"repos/o/r/compare/{LIVE}...{HEAD}?per_page=1"
     STALE = ({"filename": "sched/a.ml", "status": "modified"}, {"filename": "tools/x.sh", "status": "modified"})
 
     def read(self, own: GhResult, *, stored: Sequence[Any] = STALE, changed: int = 2, head: str = HEAD,
              tips: Sequence[GhResult] = (GhOk(LIVE + "\n"),), pulls: Sequence[dict[str, Any]] = ()) -> tuple[Any, list[str]]:
         session = Session({PULL: [ok(p) for p in pulls or [pr(changed=changed)]], FILES: [ok(list(stored))],
-                           self.TIP: tips, self.OWN: [own]})
+                           TIP: tips, self.OWN: [own]})
         return m.own_rows(session, "o/r", "7", head), session.asked  # pyright: ignore[reportArgumentType]
-
-    @staticmethod
-    def compared(*rows: dict[str, str]) -> GhOk:
-        return ok({"merge_base_commit": {"sha": "d" * 40}, "files": list(rows)})
 
     def test_a_pr_that_merged_its_base_in_has_only_its_own_files(self) -> None:
         """#2412: the stored list names the base's file too, and here is longer than GitHub lists at all."""
         for changed in (2, m.FILES_CAP + 1):
             with self.subTest(changed=changed):
-                found, asked = self.read(self.compared({"filename": "tools/x.sh"}), changed=changed)
+                found, asked = self.read(compared({"filename": "tools/x.sh"}), changed=changed)
                 self.assertEqual(found, m.OwnRows([("tools/x.sh",)]))
-                self.assertEqual(asked, [PULL, self.TIP, self.OWN, PULL, self.TIP])
+                self.assertEqual(asked, [PULL, TIP, self.OWN, PULL, TIP])
 
     def test_a_retarget_or_a_moved_tip_during_the_comparison_is_a_reason(self) -> None:
         """Another base can make a path the PR's that neither list names, such as a revert of what it brings."""
-        own = self.compared({"filename": "tools/x.sh"})
+        own = compared({"filename": "tools/x.sh"})
         live, moved = GhOk(self.LIVE), GhOk("e" * 40)
         for case, found in {
             "a retarget": self.read(own, pulls=[pr(), pr(base_ref="release")])[0],
@@ -371,12 +483,12 @@ class OwnRows(unittest.TestCase):
 
     def test_both_names_of_a_rename_are_read_from_either_list(self) -> None:
         row = {"filename": "b.ml", "previous_filename": "a.ml", "status": "renamed"}
-        self.assertEqual(self.read(self.compared(row))[0].rows, [("b.ml", "a.ml")])
+        self.assertEqual(self.read(compared(row))[0].rows, [("b.ml", "a.ml")])
         self.assertEqual(self.read(GhFailed(), stored=[row], changed=1)[0].rows, [("b.ml", "a.ml")])
 
     def test_a_comparison_that_is_cut_or_unread_leaves_the_stored_list(self) -> None:
         def own(count: int) -> GhOk:
-            return self.compared(*({"filename": f"f{i}"} for i in range(count)))
+            return compared(*({"filename": f"f{i}"} for i in range(count)))
         self.assertEqual(self.read(own(m.COMPARE_CAP - 1))[0].stored, "")
         live = GhOk(self.LIVE)
         cases: dict[str, tuple[GhResult, GhResult, str]] = {
@@ -385,31 +497,31 @@ class OwnRows(unittest.TestCase):
             "unanswered": (live, GhUnanswered(), "could not be read"),
             "no JSON": (live, GhOk("<html>"), "is not a file list"),
             "no list": (live, ok({"message": "Not Found"}), "is not a file list"),
-            "a row with no name": (live, self.compared({"filename": "docs/a"}, {}), "is not a file list"),
+            "a row with no name": (live, compared({"filename": "docs/a"}, {}), "is not a file list"),
             "no tip": (GhFailed(), own(1), "the tip of its base could not be read"),
             "a tip that is no commit": (GhOk("-"), own(1), "the tip of its base could not be read"),
         }
-        for case, (tip, compared, why) in cases.items():
+        for case, (tip, answer, why) in cases.items():
             with self.subTest(case):
-                found = self.read(compared, tips=[tip])[0]
+                found = self.read(answer, tips=[tip])[0]
                 self.assertEqual(found.rows, [("sched/a.ml",), ("tools/x.sh",)])
                 self.assertIn(why, found.stored)
 
     def test_both_lists_past_their_caps_name_the_change_of_base(self) -> None:
-        cut = self.compared(*({"filename": f"f{i}"} for i in range(m.COMPARE_CAP)))
+        cut = compared(*({"filename": f"f{i}"} for i in range(m.COMPARE_CAP)))
         found = self.read(cut, changed=m.FILES_CAP + 1)[0]
         for want in ("the PR changes 3001 files", "lists 300 files", m.refresh_advice("o/r", "7")):
             self.assertIn(want, found)
 
     def test_another_head_or_a_short_stored_list_is_a_reason(self) -> None:
-        found, asked = self.read(self.compared(), head="2" * 40)
+        found, asked = self.read(compared(), head="2" * 40)
         self.assertIn("not the gated", found)
         self.assertEqual(asked, [PULL], "no comparison is asked about another head")
         self.assertIn("2 of the PR's 3", self.read(GhFailed(), changed=3)[0])
 
     def test_a_retarget_between_two_pages_refuses_though_the_count_holds(self) -> None:
         session = Session({PULL: [ok(pr()), ok(pr(base_ref="release"))], FILES: [files({"filename": "docs/a"})],
-                           self.TIP: [GhFailed()]})
+                           TIP: [GhFailed()]})
         self.assertEqual(m.own_rows(session, "o/r", "7", HEAD),  # pyright: ignore[reportArgumentType]
                          "the PR's head, base or file count moved while its files were read")
 
