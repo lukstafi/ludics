@@ -7,6 +7,15 @@ copied these by hand, and one fact left out cost a review round. This prints one
 directory, or for each batch inside its run, to paste, and writes ``MISSING <fact>: <why>`` for each fact the
 directory does not hold. It never fills one in from somewhere else (the checkout, git, GitHub), and it posts nothing.
 
+SEPARATE FORM (ludics#2433). ``run-evidence --carry <tested> <current> [--base <ref>]`` reads only the local
+Git history in the caller's checkout. Resolve the two heads and the base branch tip (default refs/remotes/origin/main)
+once, then find each head's own merge base with that tip. Report both pairs and both endpoint diffs,
+including both names of a rename and explicit empty lists. A missing commit, a revision lookup with
+diagnostics (including ambiguous names), shallow history, no unique merge base or an unreadable diff
+gives MISSING and exit 1 instead of a partial record. Use a clone with the history
+of both heads and an up-to-date base ref. This reads no run, working tree changes or suite map and makes
+no judgment about the run's inputs or whether its green counts.
+
 THE DIRECTORIES IT READS -- the boundary, a closed list. A bg-run.sh run directory (its files ``log`` and
 ``cpid``, and no ``held``):
 
@@ -96,11 +105,12 @@ import shlex
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
-from ludics import cli
+from ludics import cli, proc
 from ludics.fleetworker import holdrecord, runfacts
 from ludics.fleetworker.config import DEFAULT_HOSTNAME_MAP, detect_local_box, short_hostname
+from ludics.fleetworker.farside import clear_git_repo_vars
 from ludics.prreview.core import GhSession, die, parse_ref, shell_quote
 from ludics.shellquote import shell_line
 
@@ -466,10 +476,70 @@ def joined(facts: list[str]) -> tuple[str, bool]:
     return "; ".join(facts), not any(fact.startswith(MISSING) for fact in facts)
 
 
+def carry(tested: str, current: str, base: str) -> None:
+    # Read this clone's history without replacement refs or the caller's graft and shallow files.
+    # Deny transports too, for Git versions that ignore GIT_NO_LAZY_FETCH in a partial clone.
+    env = {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+    clear_git_repo_vars(env)
+    env.pop("GIT_SHALLOW_FILE", None)
+    env.pop("GIT_GRAFT_FILE", None)
+
+    def refuse(fact: str, why: str, done: proc.Completed) -> NoReturn:
+        reason = done.stderr.partition("\n")[0]
+        cli.exit_with(1, missing(fact, f"{why} ({reason})" if reason else why))
+
+    def commit(label: str, ref: str) -> str:
+        # Git can pick a tag over a branch and still exit 0. Require a quiet resolution even in
+        # a checkout that normally suppresses ambiguity warnings.
+        done = proc.run_tool("git", ["-c", "core.warnAmbiguousRefs=true", "rev-parse", "--verify", "--end-of-options",
+                                     ref + "^{commit}"], env=env, timeout=30)
+        sha = done.stdout.strip()
+        if done.rc or not re.fullmatch(SHA, sha):
+            refuse(label, f"cannot resolve {shell_line([ref])} to a commit in this clone", done)
+        if done.stderr:
+            refuse(label, f"git warned resolving {shell_line([ref])}, use a full ref or SHA if ambiguous", done)
+        return sha
+
+    def merge_base(head: str) -> str:
+        done = proc.run_tool("git", ["merge-base", "--all", tip, head], env=env, timeout=30)
+        sha = done.stdout.strip()
+        if done.rc or not re.fullmatch(SHA, sha):
+            refuse("merge base", f"cannot establish a unique merge base of {head} and {tip} in this clone", done)
+        return sha
+
+    def paths(old: str, new: str) -> str:
+        done = proc.run_tool("git", ["diff", "--name-only", "-z", "--no-renames", "--no-relative", "--no-ext-diff",
+                                    "--no-textconv", "--ignore-submodules=none", old, new, "--"], env=env, timeout=30)
+        *names, tail = done.stdout.split("\0")
+        if done.rc or tail or "" in names:
+            refuse("path list", f"cannot read git diff --name-only --no-renames {old} {new}", done)
+        return ", ".join(span(shell_line([name])) for name in names) or "(empty)"
+
+    ran, now = commit("tested head", tested), commit("current head", current)
+    tip = commit("base branch tip", base)
+    # A shallow boundary can hide a closer common ancestor even when merge-base succeeds.
+    depth = proc.run_tool("git", ["rev-parse", "--is-shallow-repository"], env=env, timeout=30)
+    if depth.rc or depth.stdout.strip() != "false":
+        refuse("merge bases", "use a non-shallow clone with both heads and the base history", depth)
+    old, new = merge_base(ran), merge_base(now)
+    # Both diffs must be readable before either list goes into a PR.
+    heads, bases = paths(ran, now), paths(old, new)
+    cli.say(f"- Tested head {ran}, current head {now}. `git diff --name-only --no-renames` path list: {heads}")
+    cli.say(f"- Old base {old}, new base {new} (merge bases with {span(shell_line([base]))} at {tip}). "
+            f"`git diff --name-only --no-renames` path list: {bases}")
+
+
 def run(session: GhSession, args: list[str]) -> int:
     del session  # it asks GitHub nothing
+    if args and args[0] == "--carry":
+        if len(args) == 3 or (len(args) == 5 and args[3] == "--base"):
+            base = args[4] if len(args) == 5 else "refs/remotes/origin/main"
+            if all(ref and not ref.startswith("-") for ref in (args[1], args[2], base)):
+                carry(args[1], args[2], base)
+                return 0
+        die("run-evidence: usage: run-evidence --carry <tested> <current> [--base <ref>]")
     if not args or any(arg.startswith("-") or not arg for arg in args):
-        die("run-evidence: usage: run-evidence <run dir>... (each a bg-run.sh run directory or an `execution hold --record` one; it takes no option)")
+        die("run-evidence: usage: run-evidence <run dir>... or run-evidence --carry <tested> <current> [--base <ref>]")
     whole = True
     for directory in args:
         lines, complete = evidence(directory)

@@ -371,6 +371,10 @@
 #                                          # bg-run.sh run the exit status. MISSING names what the
 #                                          # worker supplies (see prreview/runevidence.py).
 #                                          # It prints only. Exit 0 nothing missing, 1 something is.
+#   pr-review.sh run-evidence --carry <tested> <current> [--base <ref>]
+#                                          # both heads, their merge bases with <ref> (default
+#                                          # refs/remotes/origin/main) and both path lists, no verdict (#2433).
+#                                          # Local Git only. Exit 1 if either comparison is missing.
 #   pr-review.sh lease-preflight <owner/repo> [--boxes <box> ...]
 #                                          # read each box's lease support, anchor identity, and
 #                                          # recognizable in-flight ship-pr merge processes
@@ -944,6 +948,11 @@ py_native_path() {
 # checks this table against the options the Python parsers take (ludics#756).
 py_native_args() {
   local sub="$1" a pos=0 next=""
+  # The --carry form takes revisions only. Even the flag would go through cygpath.
+  if [ "$sub" = run-evidence ] && [ "${2:-}" = --carry ]; then
+    PY_ARGS=("$@")
+    return
+  fi
   PY_ARGS=("$1")
   shift
   for a in "$@"; do
@@ -1089,6 +1098,9 @@ main() {
                                              # --recheck-only runs only the config's due guard and recheck
   pr-review.sh run-evidence <run dir>...     # the line a PR owes for each run, MISSING naming each fact
                                              # that its directory does not hold
+  pr-review.sh run-evidence --carry <tested> <current> [--base <ref>]
+                                             # heads, merge bases with <ref> (default refs/remotes/origin/main)
+                                             # and both path lists, no verdict
   pr-review.sh lease-preflight <owner/repo> [--boxes <box> ...]
                                              # compare served readers, anchor directories, and in-flight merges
   pr-review.sh local-review <base> [--out <dir>] [-C <dir>]  # the local Codex review before the

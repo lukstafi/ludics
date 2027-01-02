@@ -44,7 +44,9 @@ checkpoint, and a second when the first is blocking — or, when task acceptance
    its exit 0. Two changes can each fit a limit and exceed it together, and `merge` would then refuse
    a cleared head. The reviewer does not see your turn: before the request, put on the PR what
    `~/.claude/skills/ship-pr/scripts/pr-review.sh run-evidence <run dir>...` prints for that check and
-   for each run the PR cites, and supply every fact it names as `MISSING`. Add each record the project
+   for each run the PR cites, and supply every fact it names as `MISSING`. For an earlier green,
+   include both comparisons from `pr-review.sh run-evidence --carry <tested> HEAD --base refs/remotes/origin/@@MAIN@@`
+   and the reason *Which green counts* asks for. Add each record the project
    section asks for, and quote any later message that changed this brief, such as one that places a
    run on a box it does not list.
 
