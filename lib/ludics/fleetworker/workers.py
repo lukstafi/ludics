@@ -20,6 +20,8 @@ last act on every non-usage exit (never on usage exit 2): ``{"exit", "host", "wo
     post-reservation lease loss or a failed ``not-launched`` conclusion);
   - ``started``: worker startup succeeded (and ``--result-file``, if requested, was written);
   - ``uncertain``: any other outcome whose reservation or startup state is not proven.
+A launch whose own preflight passed adds ``codex_login``, the word of farside.py's THE CODEX LINE (ludics#2446);
+in a batch that is the one launch each preflight ran for.
 Both files are under THE OUTPUT RULE (outputs.py), read against ``--brief`` and ``--standing``.
 A failure to write ``--status`` prints a ``LAUNCH STATUS NOTE`` on stderr and leaves the exit
 status unchanged. Callers read ``--status`` fail-closed and never infer pre-start from prose.
@@ -103,7 +105,7 @@ from ludics.fleetworker.outputs import resolve_outputs
 from ludics.fleetworker.preflight import knob, own_checkout, run_preflight, siblings_of
 from ludics.fleetworker.revision import REPOSITORY
 from ludics.fleetworker.sshlog import no_answer, not_reached, refusal_note
-from ludics.fleetworker.transport import Done, check_box, err, fleet_name, is_local, prelude, put_file, run_on, substitution
+from ludics.fleetworker.transport import Done, aside, check_box, err, fleet_name, is_local, prelude, put_file, run_on, substitution
 from ludics.fleetworker.wavebrief import write_atomically
 
 _NAME = re.compile(r"[A-Za-z0-9._-]+")
@@ -141,9 +143,10 @@ def read_status_file(path: str, expected: dict[str, Any], outcomes: tuple[str, .
     return st
 
 
-def write_launch_status(path: str, rc: int, host: str, worker: str, outcome: str) -> None:
+def write_launch_status(path: str, rc: int, host: str, worker: str, outcome: str, codex_login: str = "") -> None:
     """Write ``launch --status`` atomically; a write failure is a NOTE and never changes the exit."""
-    write_status_file(path, {"exit": rc, "host": host, "worker": worker, "outcome": outcome},
+    write_status_file(path, {"exit": rc, "host": host, "worker": worker, "outcome": outcome,
+                             **({"codex_login": codex_login} if codex_login else {})},
                       f"LAUNCH STATUS NOTE {host}/{worker}")
 
 
@@ -257,6 +260,7 @@ class Spec:
     plan_only: bool = False  # PLAN ONLY (the header)
     pinned: str = ""
     outcome: str = ""  # the LAUNCH_OUTCOMES word its finish recorded
+    codex_login: str = ""  # the word of farside.py's THE CODEX LINE, once this launch's preflight passed
 
     @property
     def label(self) -> str:
@@ -277,7 +281,7 @@ class Spec:
     def finish(self, rc: int, outcome: str) -> int:
         self.outcome = outcome
         if self.status_file:
-            write_launch_status(self.status_file, rc, self.host, self.name, outcome)
+            write_launch_status(self.status_file, rc, self.host, self.name, outcome, self.codex_login)
         return rc
 
 
@@ -469,8 +473,14 @@ def launch_preflight(cfg: Config, spec: Spec, label: str) -> int | None:
     # cross-box leg: a sibling that did not answer, or whose name ssh refused. Said on stderr, so
     # the LAUNCHED line stays the
     # one thing on stdout.
+    said, _, last = pf.rpartition("\n")
+    word, _, codex = last.removeprefix(farside.CODEX_LINE).partition(": ")
+    if last.startswith(farside.CODEX_LINE) and word in farside.CODEX_WORDS:  # THE CODEX LINE: read as the last line alone
+        pf, spec.codex_login = said, word
     if "cross-box unreachable" in pf or "cross-box unresolved" in pf or "GitHub unreachable" in pf:
         err(f"preflight note for {label}: {preflight_note(pf)}")
+    if spec.codex_login not in ("", "ok", "unasked"):
+        aside(f"preflight note for {label}: {codex}")
     return None
 
 

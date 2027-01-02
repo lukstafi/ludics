@@ -775,6 +775,11 @@ by hand past the capacities put 8 workers on a box of 4.
               coordinator's own checkout (preflight.py's THE COORDINATOR'S CHECKOUT, ludics#2179): it
               says nothing of the box, which was not asked. It shuts none and is told once for all
               tasks, until its reason changes or a launch ends otherwise (in memory).
+THE CODEX LOGIN (ludics#2446). A launch whose preflight found the box's Codex login ended goes on, and its
+``--status`` says ``codex_login: ended``. That is attention, non-final, once per box and wave: its
+attention record names the box in ``codex_login``, which a restarted driver reads. Nothing launch prints is read for
+it, and a status that does not read raises none. No later answer re-arms it: a login that ends a second time in the
+wave is on launch's stderr alone.
 A WAKE FOR A LAUNCH (ludics#1862). Only after every awake place fails, try one box with
 room whose probe exited 4 for want of an answer, in THE CHOICE's order.
 Use THE WAKE's endpoint, roster, lease,
@@ -957,6 +962,7 @@ from ludics.fleetworker.assign import (ACTION_REQUIRED_LINE, CLOSE as REQUEST_CL
                                        lease_held, roster_split, wake_argv, wake_plan)
 from ludics.fleetworker.boardstore import LAUNCH_ID
 from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_cpu_on_tokens, box_gpu_tokens
+from ludics.fleetworker.farside import CODEX_ENDED
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS
 from ludics.fleetworker.preflight import OWN_CHECKOUT
@@ -1880,16 +1886,17 @@ class Driver:
         self.note(worker, turn, kind, "attention", why, file=file, **more)
 
     def tell(self, worker: Worker, turn: int, why: str, file: str = "", stall: str = "", *, launch_window: str = "",
-             plan_gate: str = "") -> None:
+             plan_gate: str = "", codex_login: str = "") -> None:
         """The attention line itself, with no ledger entry: what must reach the coordinator before a
         step that would stop this turn from being read again (a resume, a close). ``stall``: A
-        STALL's identity, kept on the record (STALL ONCE); ``plan_gate``: A PLAN GATE's."""
+        STALL's identity, kept on the record (STALL ONCE); ``plan_gate``: A PLAN GATE's; ``codex_login``:
+        THE CODEX LOGIN's box."""
         extra = {"session": worker.session} if worker.session else {}
         why = self.bounded(why)
         append_line(self.path("logs", "attention.jsonl"),
                     {"at": utc_now(), "task": worker.task, "turn": turn, **extra, "why": why, "file": file,
                      **({"stall": stall} if stall else {}), **({"launch_window": launch_window} if launch_window else {}),
-                     **({"plan_gate": plan_gate} if plan_gate else {})})
+                     **({"plan_gate": plan_gate} if plan_gate else {}), **({"codex_login": codex_login} if codex_login else {})})
         sid = f" session={worker.session}" if worker.session else ""
         self.say(f"DRIVE ATTENTION {worker.task} {label(turn)}{sid}: {why}" + (f" ({file})" if file else ""))
 
@@ -3608,6 +3615,12 @@ class Driver:
         self.tell_drift(slot, queued, drift)
         return True
 
+    def codex_login(self, slot: Worker, host: str, status: dict[str, Any] | None) -> None:
+        """THE CODEX LOGIN (the header)."""
+        ended = status is not None and status.get("codex_login") == "ended"
+        if ended and not any(r.get("codex_login") == host for r in self.attention_records()):
+            self.tell(slot, LAUNCH, f"{CODEX_ENDED.format(box=host)} (said once for the box; launches there go on)", codex_login=host)
+
     def tell_drift(self, slot: Worker, queued: Queued, drift: str) -> None:
         """THE DRIVER'S CONFIG's one non-final line, said once per difference: a wave-level key's edit, the same for
         every queued task, or a profile's, the same for every task under it, is one line, not one a task."""
@@ -3849,6 +3862,7 @@ class Driver:
                 raise
             status = read_wave_launch_status(status_file, done.rc, self.wave.wave, queued.task, host, launch_id)
         said = (substitution(done.out).splitlines() or [f"wave launch exit {done.rc}"])[-1]
+        self.codex_login(slot, host, status)
         own_told, self.own_told = self.own_told, ""  # kept by the same refusal alone: after any other end it is told again
         if done.rc == 0:
             # PAIRED PLANNING (the header): the planner reads the tree the worker launched from. A driver
