@@ -80,6 +80,10 @@
 #   - every --red given counts, each checked alone, and RUN_AGAINST_BASE_RED counts when none is given; a
 #     --mutants or --check-mutants after the suite's own arguments exits 125 with the corrected command, or
 #     beside a stray `--` in words, and nothing runs (#2325);
+#   - an argument that is an absolute path to a tracked file of the checkout, whole or after the word's first
+#     `=`, through a symlink or in another case too, exits 125 with the spelling from the root and runs
+#     nothing, in a plain run, --mutate, a batch (a mutant's `args` included) and the command form; one to
+#     a build output reaches the suite (#2431);
 #   - a mutant whose build failed, by a line that --build-failed or RUN_AGAINST_BASE_BUILD_FAILED names, is
 #     reported so, in either form of batch, with the exit status it has without the option (#2411);
 #   - --mutants <file> runs one mutant per line (comments and blanks skipped) and reports each as
@@ -154,6 +158,7 @@ SECTIONS=(
   "base run"
   "base refs"
   "refusals"
+  "live paths"
   "worktree add"
   "signals"
   "scratch location"
@@ -477,6 +482,11 @@ run_rab() {
   rc=$?
 }
 
+# arg_mutant: a spec's mutant of lib.sh, with its own suite arguments or none.
+arg_mutant() { # NAME [ARGS-LINE]
+  printf '%s\n' '[[mutant]]' "name = \"$1\"" 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "$1 + $2"' 'new = "$1 - $2"' "${2-}"
+}
+
 # spec_refusal LABEL WANT_TEXT: the last run was refused, and no mutant ran.
 spec_refusal() {
   if [ "$rc" -eq 125 ] && grep -qF -- "$2" <<<"$out" && ! grep -qF 'batch: [1/' <<<"$out"; then
@@ -667,6 +677,174 @@ fi
 run_rab test-missing.sh
 if [ "$rc" -eq 125 ]; then ok "a missing suite refused with 125"; else ko "missing suite: rc=$rc -- $out"; fi
 worktrees_clean "after refusals"
+}
+
+# ---- an argument that is a path into the live checkout (#2431) ------------------------------------
+section "live paths" && {
+# The suite passes when the library it is given adds, which the working tree's does and the base's does not.
+cat >"$R/scripts/test-reads.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "READS=[$*]"
+. "${1#*=}"
+[ "$(add 2 3)" = 5 ] || { echo "FAIL: add 2 3"; echo "0 passed, 1 failed"; exit 1; }
+echo "1 passed, 0 failed"
+EOF
+chmod +x "$R/scripts/test-reads.sh"
+# A build output: git ignores it, and a symlink in the build directory leads back to a source.
+mkdir -p "$R/_build"
+printf '%s\n' '/_build/' >>"$R/.git/info/exclude"
+cp "$R/scripts/lib.sh" "$R/_build/lib.sh"
+ln -s "$R/scripts/lib.sh" "$R/_build/source.sh"
+ln -s "$R/scripts/lib.sh" "$TMP/to-source.sh"
+# A tracked symlink to a build output, which git tracks and the output it leads to it does not.
+ln -s ../_build/lib.sh "$R/scripts/to-build.sh"
+g -C "$R" add scripts/to-build.sh
+printf '%s\n' 'lib.sh s/+/-/' >"$BM"
+arg_mutant a >"$TMP/m.toml"
+live_refused() { # LABEL SPELLED ARGS...: refused with that spelling, and nothing ran. By bytes: %q may split a letter.
+  local label=$1 spelled=$2
+  shift 2
+  run_rab "$@"
+  if [ "$rc" -eq 125 ] && LC_ALL=C grep -qF "is a tracked file of this checkout ($R)" <<<"$out" \
+    && LC_ALL=C grep -qF "spell it from the root of the checkout: $(printf '%q' "$spelled") (where the working tree's version is meant, --also $(printf '%q' "$R/${spelled#*=}") carries" <<<"$out" \
+    && ! LC_ALL=C grep -qE '^READS=|batch: \[' <<<"$out"; then
+    ok "$label is refused with the relative spelling, and nothing runs"
+  else
+    ko "$label: rc=$rc -- $out"
+  fi
+}
+live_refused "a live path in a plain base run" scripts/lib.sh test-reads.sh "$R/scripts/lib.sh"
+live_refused "a live path after other words" scripts/lib.sh test-reads.sh one "$R/scripts/lib.sh" two
+live_refused "a live path with --mutate" scripts/lib.sh test-reads.sh --also test-reads.sh --mutate lib.sh 's/+/-/' "$R/scripts/lib.sh"
+live_refused "a live path with --mutants, sed lines" scripts/lib.sh test-reads.sh --also test-reads.sh --mutants "$BM" "$R/scripts/lib.sh"
+live_refused "a live path with --mutants, a spec" scripts/lib.sh test-reads.sh --also test-reads.sh --mutants "$TMP/m.toml" "$R/scripts/lib.sh"
+live_refused "a live path with --check-mutants" scripts/lib.sh test-reads.sh --also test-reads.sh --check-mutants "$TMP/m.toml" "$R/scripts/lib.sh"
+live_refused "a live path in the command form" scripts/lib.sh --command --also test-reads.sh -- bash scripts/test-reads.sh "$R/scripts/lib.sh"
+live_refused "--option=<live path>" --data=scripts/lib.sh test-reads.sh "--data=$R/scripts/lib.sh"
+live_refused "<name>=<live path> in the command form" DATA=scripts/lib.sh --command -- env "DATA=$R/scripts/lib.sh" true
+live_refused "a live path spelled through .." scripts/lib.sh test-reads.sh "$R/_build/../scripts/lib.sh"
+live_refused "a symlink outside the checkout to a live file" scripts/lib.sh test-reads.sh "$TMP/to-source.sh"
+live_refused "a symlink among the build outputs to a live file" scripts/lib.sh test-reads.sh "$R/_build/source.sh"
+# Another case is the same file on one file system, and another file on the other. Each kind has its own cases,
+# and CI has both: macOS the first, Ubuntu the second.
+upper=$(printf 'scripts/\303\234bung.sh') lower=$(printf 'scripts/\303\274bung.sh')
+decomposed=$(printf 'scripts/mu\314\210de.sh') composed=$(printf 'scripts/m\303\274de.sh')
+if [ -e "$R/SCRIPTS/LIB.SH" ]; then
+  live_refused "a live path in another case" scripts/lib.sh test-reads.sh "$R/SCRIPTS/LIB.SH"
+  cp "$R/scripts/lib.sh" "$R/$lower"
+  cp "$R/scripts/lib.sh" "$R/$decomposed"
+  g -C "$R" -c core.precomposeunicode=true add "$lower" "$decomposed"
+  live_refused "a live path in another case of a letter beyond ASCII" "$lower" test-reads.sh "$R/$upper"
+  g -C "$R" config core.precomposeunicode true
+  live_refused "a live path whose name git keeps in another Unicode form" "$composed" test-reads.sh "$R/$decomposed"
+  g -C "$R" rm -qf --cached "$lower" "$composed"
+  g -C "$R" config --unset core.precomposeunicode
+  rm "$R/$lower" "$R/$decomposed"
+fi
+# A mutant's own list, after one that is fine, whose run with no mutant must not be made either.
+{
+  arg_mutant a 'args = ["scripts/lib.sh"]'
+  arg_mutant b "args = [\"$R/scripts/lib.sh\"]"
+} >"$TMP/m.toml"
+live_refused "a live path in the args of a spec's mutant" scripts/lib.sh test-reads.sh --also test-reads.sh --mutants "$TMP/m.toml"
+if grep -qF -- '--mutants: mutant [2]: the argument' <<<"$out"; then ok "...naming the mutant"; else ko "the mutant of a live path: $out"; fi
+printf '%s\n' 'set -f' >"$TMP/startup.sh"
+BASH_ENV="$TMP/startup.sh" live_refused "...and under a startup file that stops globbing, it" scripts/lib.sh test-reads.sh --also test-reads.sh --mutants "$TMP/m.toml"
+ln "$R/scripts/lib.sh" "$R/scripts/a-link.sh"
+g -C "$R" add scripts/a-link.sh
+for spelled in "$R/scripts/lib.sh" "$R/_build/../scripts/lib.sh" "$TMP/to-source.sh" "$R/SCRIPTS/LIB.SH"; do
+  [ -e "$spelled" ] || continue
+  live_refused "...whose other hard link git lists first, spelled ${spelled#"$TMP"}, it" scripts/lib.sh test-reads.sh "$spelled"
+done
+g -C "$R" rm -q --cached scripts/a-link.sh
+rm "$R/scripts/a-link.sh"
+GIT_LITERAL_PATHSPECS=1 live_refused "a live path, with git's pathspecs set literal by the caller," scripts/lib.sh test-reads.sh "$R/scripts/lib.sh"
+# The printed spelling is the run's own file: the base's, and the mutant's.
+run_rab test-reads.sh scripts/lib.sh
+if [ "$rc" -eq 1 ] && grep -qxF 'READS=[scripts/lib.sh]' <<<"$out" && grep -qxF 'FAIL: add 2 3' <<<"$out"; then
+  ok "the relative spelling reads the base's file"
+else
+  ko "the relative spelling in a plain run: rc=$rc -- $out"
+fi
+run_rab test-reads.sh --also test-reads.sh --mutants "$BM" scripts/lib.sh
+if [ "$rc" -eq 0 ] && grep -qF 'batch: 1 killed, 0 survived, 0 refused, of 1' <<<"$out"; then
+  ok "...and in a batch the mutant's"
+else
+  ko "the relative spelling in a batch: rc=$rc -- $out"
+fi
+# What git does not track is the suite's to read, by its absolute path.
+live_taken() { # LABEL WORD
+  run_rab test-reads.sh "$2"
+  if [ "$rc" -eq 0 ] && grep -qxF "READS=[$2]" <<<"$out"; then ok "$1 reaches the suite"; else ko "$1: rc=$rc -- $out"; fi
+}
+live_taken "an absolute path to a build output" "$R/_build/lib.sh"
+live_taken "--option=<a build output>" "--data=$R/_build/lib.sh"
+live_taken "a tracked symlink to a build output" "$R/scripts/to-build.sh"
+# A name that git tracks in a directory which the working tree has as a symlink to the build's.
+mkdir "$R/scripts/was-dir"
+cp "$R/scripts/lib.sh" "$R/scripts/was-dir/lib.sh"
+g -C "$R" add scripts/was-dir/lib.sh
+rm -r "${R:?}/scripts/was-dir"
+ln -s ../_build "$R/scripts/was-dir"
+live_taken "a build output that a tracked name reaches through a symlinked directory" "$R/_build/lib.sh"
+g -C "$R" rm -qf --cached scripts/was-dir/lib.sh
+rm "$R/scripts/was-dir"
+ln "$R/scripts/lib.sh" "$R/_build/linked.sh"
+live_taken "a build output hard-linked to a source" "$R/_build/linked.sh"
+# A build output in the place of a directory that git still tracks.
+replaced() { # LABEL DIRECTORY
+  mkdir "$R/$2"
+  cp "$R/scripts/lib.sh" "$R/$2/README"
+  g -C "$R" add "$2/README"
+  rm -r "${R:?}/$2"
+  cp "$R/scripts/lib.sh" "$R/$2"
+  live_taken "$1" "$R/$2"
+  g -C "$R" rm -rqf --cached "$2"
+  rm "$R/$2"
+}
+replaced "a build output in the place of a tracked directory" scripts/was-tree
+if [ -e "$R/SCRIPTS/LIB.SH" ]; then
+  g -C "$R" config core.precomposeunicode true
+  replaced "...and one whose name git keeps in another Unicode form" "$(printf 'scripts/cafe\314\201')"
+  g -C "$R" config --unset core.precomposeunicode
+else
+  # The two ways to one file above, by names that differ in case alone.
+  ln "$R/scripts/lib.sh" "$R/scripts/LIB.SH"
+  live_taken "a build output hard-linked to a source of its name in another case" "$R/scripts/LIB.SH"
+  mkdir "$R/scripts/Out" "$R/scripts/out"
+  cp "$R/scripts/lib.sh" "$R/scripts/Out/lib.sh"
+  cp "$R/scripts/lib.sh" "$R/scripts/out/lib.sh"
+  g -C "$R" add scripts/Out/lib.sh
+  rm -r "${R:?}/scripts/Out"
+  ln -s out "$R/scripts/Out"
+  live_taken "a build output whose directory is tracked in another case, as a symlink to it" "$R/scripts/out/lib.sh"
+  g -C "$R" rm -qf --cached scripts/Out/lib.sh
+  rm -r "${R:?}/scripts/Out" "${R:?}/scripts/out" "$R/scripts/LIB.SH"
+fi
+sed 's|/bin/realpath "|/no/such/realpath "|g' "$RAB" >"$TMP/no-realpath.sh"
+chmod +x "$TMP/no-realpath.sh"
+RAB="$TMP/no-realpath.sh" run_rab test-reads.sh "$R/_build/lib.sh"
+if [ "$rc" -eq 125 ] && grep -qF '/bin/realpath cannot resolve' <<<"$out" && ! grep -q '^READS=' <<<"$out"; then
+  ok "with no realpath an absolute path is refused, not let through"
+else
+  ko "no realpath: rc=$rc -- $out"
+fi
+run_rab test-reads.sh --also test-reads.sh --mutants "$BM" "$R/_build/lib.sh"
+if [ "$rc" -eq 1 ] && [ "$(grep -cxF "READS=[$R/_build/lib.sh]" <<<"$out")" -eq 1 ]; then
+  ok "...and in a batch too"
+else
+  ko "a build output in a batch: rc=$rc -- $out"
+fi
+# The boundary: a directory, and a path inside a longer word.
+run_rab --command -- sh -c "[ -d \"\$1\" ] && . '$R/scripts/lib.sh' && add 2 3" sh "$R/scripts"
+if [ "$rc" -eq 0 ] && grep -qxF 5 <<<"$out"; then
+  ok "a directory and a path inside a longer word are not looked at"
+else
+  ko "the boundary of a live path: rc=$rc -- $out"
+fi
+g -C "$R" rm -q --cached scripts/to-build.sh
+rm -rf "${R:?}/_build" "$R/scripts/to-build.sh" "$R/scripts/test-reads.sh" "$TMP/to-source.sh"
+worktrees_clean "after live paths"
 }
 
 # ---- runs at once in one repository do not compete for git's name of the worktree (#2027) --------
@@ -3027,9 +3205,6 @@ echo "ARGC=$# ARGS=[$*]"
 echo "1 passed, 0 failed"
 EOF
 chmod +x "$R/scripts/test-parts.sh"
-arg_mutant() { # NAME [ARGS-LINE]
-  printf '%s\n' '[[mutant]]' "name = \"$1\"" 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "$1 + $2"' 'new = "$1 - $2"' "${2-}"
-}
 {
   arg_mutant "its own" 'args = ["noisy", "a  b", ""]'
   arg_mutant "the command line's"
