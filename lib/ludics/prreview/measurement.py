@@ -40,8 +40,8 @@ WHAT IS READ -- the boundary, a fail-closed allowlist:
     cap. It compares with ``base.sha``, so of a PR that merged a later base in it names the base's files
     too, except one the PR put back as it was: what the base changed from ``base.sha`` to the merge base
     is added, and is UNKNOWN where that is cut or unread. Comparisons from two merge bases are UNKNOWN. Not covered:
-    a base branch that was rewound, and several merge bases where GitHub names one both ways or the
-    stored list stands in.
+    a base branch that was rewound, and several merge bases where GitHub names one both ways or does
+    not answer the PR's own comparison.
     A PR's OWN candidate is dropped: its ``owner_branch`` (the branch the
     measuring task's PR ships, the coordinator's word, from ``wave prep``'s assign base) or its
     ``measured_branch`` (ludics#2379: the task's other branch, which held the measured commit when
@@ -414,7 +414,7 @@ def _read_rows(session: GhSession, repo: str, num: str) -> list[tuple[str, ...]]
 
 def _read_base_renames(session: GhSession, repo: str, head: str, tip: str) -> tuple[dict[str, str], str] | str:
     """The base's renames since the merge base up to ``tip``, old name to new (WHAT IS READ), with that merge
-    base ('' when the answer names none), or why unknown."""
+    base, or why unknown."""
     result = session.retry("read", ["api", f"repos/{repo}/compare/{head}...{tip}", "--jq",
                                     '{n: (.files | length), r: [.files[] | select(.status == "renamed")'
                                     ' | [.previous_filename, .filename]], m: .merge_base_commit.sha}'])
@@ -442,7 +442,7 @@ def _read_base_renames(session: GhSession, repo: str, head: str, tip: str) -> tu
             return "a rename in the base's compare names no file"
         moved[old] = new
     fork = doc.get("m")
-    return moved, fork if isinstance(fork, str) and FULL_SHA.fullmatch(fork) else ""
+    return (moved, fork) if isinstance(fork, str) and FULL_SHA.fullmatch(fork) else "the base's compare names no merge base"
 
 
 def _other_head(pr: dict[str, Any], head: str) -> str:
@@ -474,14 +474,14 @@ def _base_tip(session: GhSession, repo: str, pr: dict[str, Any]) -> str:
     return tip if FULL_SHA.fullmatch(tip) else ""
 
 
-def _own_difference(session: GhSession, repo: str, tip: str, head: str) -> tuple[list[tuple[str, ...]], str] | str:
-    """The files that differ between ``head`` and its merge base with ``tip``, and that merge base ('' when the
-    answer names none), or why they are unknown."""
+def _own_difference(session: GhSession, repo: str, tip: str, head: str) -> tuple[list[tuple[str, ...]] | str, str]:
+    """The files that differ between ``head`` and its merge base with ``tip``, or why they are unknown, and that
+    merge base, of a cut list too ('' when no answer names it)."""
     if not tip:
-        return "the tip of its base could not be read"
+        return "the tip of its base could not be read", ""
     result = session.retry("read", ["api", f"repos/{repo}/compare/{tip}...{head}?per_page=1"])
     if not isinstance(result, GhOk):
-        return "its comparison with the base's tip could not be read"
+        return "its comparison with the base's tip could not be read", ""
     try:
         doc: Any = json.loads(result.stdout)
     except ValueError:
@@ -489,11 +489,12 @@ def _own_difference(session: GhSession, repo: str, tip: str, head: str) -> tuple
     items = cast(dict[str, Any], doc).get("files") if isinstance(doc, dict) else None
     rows = _names(cast(list[Any], items)) if isinstance(items, list) else None
     if rows is None:
-        return "its comparison with the base's tip is not a file list"
+        return "its comparison with the base's tip is not a file list", ""
+    named = cast(dict[str, Any], cast(dict[str, Any], doc).get("merge_base_commit") or {}).get("sha")
+    fork = named if isinstance(named, str) else ""
     if len(rows) >= COMPARE_CAP:
-        return f"its comparison with the base's tip lists {len(rows)} files, where GitHub may cut it"
-    fork = cast(dict[str, Any], cast(dict[str, Any], doc).get("merge_base_commit") or {}).get("sha")
-    return rows, fork if isinstance(fork, str) else ""
+        return f"its comparison with the base's tip lists {len(rows)} files, where GitHub may cut it", fork
+    return rows, fork
 
 
 def refresh_advice(repo: str, num: str) -> str:
@@ -516,14 +517,14 @@ def own_rows(session: GhSession, repo: str, num: str, head: str) -> OwnRows | st
     if why := _other_head(pr, head):
         return why
     tip = _base_tip(session, repo, pr)
-    own = _own_difference(session, repo, tip, head)
+    own, _ = _own_difference(session, repo, tip, head)
     if not isinstance(own, str):
         after = read_pr(session, repo, num)
         if isinstance(after, str):
             return after
         if _identity(after) != _identity(pr) or _base_tip(session, repo, after) != tip:
             return "the PR's head or base, or its base's tip, moved or was not read again while the two were compared"
-        return OwnRows(own[0])
+        return OwnRows(own)
     count = _file_count(pr, head)
     if isinstance(count, str):
         return f"{count}, and {own}. {refresh_advice(repo, num)}"
@@ -565,16 +566,16 @@ def _rows_onto(session: GhSession, repo: str, num: str, head: str, before: dict[
     if isinstance(base, str):
         return base
     moved, fork = base
-    own = _own_difference(session, repo, tip, head)
+    own, seen = _own_difference(session, repo, tip, head)
+    if seen and seen != fork:
+        return ("GitHub compared the PR and its base from two merge bases; merging the base into the PR's branch"
+                " leaves one")
     if isinstance(own, str):
         rows = _stored_rows(session, repo, num, head, before, fork, own)
         if isinstance(rows, str):
             return rows
-    elif own[1] != fork:
-        return ("GitHub compared the PR and its base from two merge bases; merging the base into the PR's branch"
-                " leaves one")
     else:
-        rows = own[0]
+        rows = own
         after = read_pr(session, repo, num)
         if isinstance(after, str):
             return after
@@ -598,11 +599,11 @@ def _stored_rows(session: GhSession, repo: str, num: str, head: str, before: dic
         return "the PR's read names no base SHA"
     since: list[tuple[str, ...]] = []
     if fork != base_sha:
-        changed = _own_difference(session, repo, base_sha, fork) if fork else "no merge base was named"
+        changed = _own_difference(session, repo, base_sha, fork)[0]
         if isinstance(changed, str):
             return (f"{own}, and what its base changed after {base_sha[:8]}, which GitHub's stored list of the PR compares"
                     f" with, could not be established. {refresh_advice(repo, num)}")
-        since = changed[0]
+        since = changed
     return _unmoved(session, repo, num, before, rows, count) or list(dict.fromkeys([*rows, *since]))
 
 

@@ -304,6 +304,8 @@ class Gate(unittest.TestCase):
             "pr unread": Session({PULL: [GhFailed()]}),
             "base compare capped": Session({PULL: [ok(pr())], FILES: [files({"filename": "docs/a"})],
                                             COMPARE: [renamed(n=m.COMPARE_CAP)]}),
+            "base compare names no merge base": Session({PULL: [ok(pr())], FILES: [files({"filename": "docs/a"})],
+                                                         COMPARE: [renamed(fork="")]}),
             "base compare unread": Session({PULL: [ok(pr())], FILES: [files({"filename": "docs/a"})], COMPARE: [GhFailed()]}),
         }
         for name, session in cases.items():
@@ -398,7 +400,7 @@ class AgainstTheLiveBase(unittest.TestCase):
         out, _ = self.read(m.Held, {self.OWN: [self.CUT], self.SINCE: [compared({"filename": "bench/x"})]})
         self.assertEqual(out.holds[0].hits, (("bench/x", "bench/", "bench/x"),))
         for case, answers in {
-            "cut": {self.SINCE: [self.CUT]}, "unread": {self.SINCE: [GhFailed()]}, "no merge base": {self.RENAMES: [renamed(fork="")]},
+            "cut": {self.SINCE: [self.CUT]}, "unread": {self.SINCE: [GhFailed()]},
         }.items():
             with self.subTest(case):
                 out, _ = self.read(m.Unknown, {self.OWN: [self.CUT], **answers})
@@ -435,9 +437,13 @@ class AgainstTheLiveBase(unittest.TestCase):
                 self.assertEqual(session.asked[-1], PULL, "the PR is read again after every comparison")
 
     def test_comparisons_from_two_merge_bases_are_unknown(self) -> None:
-        """One of them can lack a change that the other has and the PR put back."""
-        out, _ = self.read(m.Unknown, {self.OWN: [compared({"filename": "docs/a"})], self.RENAMES: [renamed(fork="f" * 40)]})
-        self.assertIn("two merge bases", out.why)
+        """One of them can lack a change that the other has and the PR put back. A cut list names its merge base
+        too, and the stored list, whole and disjoint here, does not stand in for the disagreement."""
+        for own in (compared({"filename": "docs/a"}), self.CUT):
+            for other in ("f" * 40, BASE):
+                out, asked = self.read(m.Unknown, {self.OWN: [own], self.RENAMES: [renamed(fork=other)]})
+                self.assertIn("two merge bases", out.why)
+                self.assertNotIn(FILES, asked)
 
 
 class OwnRows(unittest.TestCase):
