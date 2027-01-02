@@ -6,6 +6,7 @@ import fcntl
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -370,15 +371,80 @@ class Far(Fixture):
                 shut.rmdir()
                 self.assertEqual(self.close(wt, "_build")[0], "REMOVED")
 
-    def test_a_walk_that_fails_keeps_the_worktree(self) -> None:
+    def find_as(self, script: str) -> dict[str, str]:
+        """The environment in which ``find`` is this sh script."""
         shim = self.tmp / "bin"
-        shim.mkdir()
-        (shim / "find").write_text("#!/bin/sh\nexit 1\n")
+        shim.mkdir(exist_ok=True)
+        (shim / "find").write_text(f"#!/bin/sh\n{script}\n")
         (shim / "find").chmod(0o755)
+        return {"PATH": f"{shim}:{os.environ['PATH']}"}
+
+    def walk_stopped_at(self, wt: Path, *change: str, beside: str = "") -> str:
+        """What the box's own ``find`` is shown to have said when ``change`` is done to the empty directory
+        ``<wt>/stop`` between its visit and its opening, after git has read the tree whole. ``beside``: the
+        reason said before it."""
+        (wt / "stop").mkdir()
+        env = self.find_as(f'top=$1; shift\nexec {shutil.which("find")} "$top" -name stop -exec {shlex.join(change)} {{}} \\; -o "$@"')
+        verdict, why = self.close(wt, env=env)
+        self.assertEqual(verdict, "KEPT", why)
+        self.assertTrue((wt / ".gitignore").exists())
+        self.assertRegex(why, "^" + re.escape(beside) + r"cannot look through all of it for a git repository of its own \(find exit [1-9][0-9]*: '.*'\)$")
+        return why
+
+    def test_a_path_that_vanishes_during_the_walk_keeps_the_worktree_and_is_named(self) -> None:
+        wt = self.worktree("w", build=False)
+        self.assertIn(str(wt / "stop"), self.walk_stopped_at(wt, "rm", "-rf"))
+        self.assertFalse((wt / "stop").exists())
+        self.assertEqual(self.close(wt)[0], "REMOVED")
+
+    def test_a_repository_found_by_a_walk_that_did_not_finish_hides_nothing_find_said(self) -> None:
+        wt = self.worktree("w", build=False)
+        at = self.init(self.tracked(wt, "sub"))
+        self.git(wt, "commit", "-q", "-m", "outer")
+        why = self.walk_stopped_at(wt, "rm", "-rf", beside=f"a git repository of its own is in it: {at}; ")
+        self.assertIn(str(wt / "stop"), why)
+        self.assertTrue((at / ".git").exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every directory")
+    def test_a_directory_the_walk_may_not_read_keeps_the_worktree_and_is_named(self) -> None:
+        wt = self.worktree("w", build=False)
+        try:
+            self.assertIn(str(wt / "stop"), self.walk_stopped_at(wt, "chmod", "0"))
+        finally:
+            (wt / "stop").chmod(0o700)
+
+    def test_a_walk_that_fails_keeps_the_worktree_and_says_what_find_said_quoted_and_bounded(self) -> None:
+        whole = "cannot look through all of it for a git repository of its own (find exit "
+        long = "find: /" + "d" * 300 + ": the reason"
+        cases = [("exit 1", "1)"),
+                 ("echo one >&2; exit 1", "1: 'one')"),
+                 ("printf 'one\\ntwo\\n' >&2; exit 2", "2: 'one', 'two')"),
+                 ("printf 'one\\ntwo\\n3\\n4\\n5\\n' >&2; exit 1", "1: 'one', 'two' and 3 more line(s))"),
+                 # A tab would end the verdict's text, and a byte that is no UTF-8 its reading.
+                 ("printf 'a\\tb\\033[1m\\377\\n' >&2; exit 1", "1: 'a?b?[1m?')"),
+                 (f"echo '{long}' >&2; exit 1", f"1: '{long[:98]}...{long[-99:]}')"),
+                 # What it says is never the walk's own end.
+                 ("echo find=0 >&2; exit 1", "1: 'find=0')")]
         wt = self.worktree("w")
-        self.assertEqual(self.close(wt, "_build", env={"PATH": f"{shim}:{os.environ['PATH']}"}),
-                         ("KEPT", "cannot look through all of it for a git repository of its own (find exit 1)"))
-        self.assertTrue((wt / "_build" / "default" / "o").exists())
+        for script, said in cases:
+            with self.subTest(script=script):
+                self.assertEqual(self.close(wt, "_build", env=self.find_as(script)), ("KEPT", whole + said))
+                self.assertTrue((wt / "_build" / "default" / "o").exists())
+
+    def test_what_find_said_is_one_shell_word_that_expands_to_nothing_else(self) -> None:
+        name = """$(id) `id` $HOME "a" 'b' \\ !! *"""
+        said = self.tmp / "said"
+        said.write_text(name + "\n")
+        why = self.close(self.worktree("w"), "_build", env=self.find_as(f"cat {shlex.quote(str(said))} >&2; exit 1"))[1]
+        word = why.partition("(find exit 1: ")[2].removesuffix(")")
+        self.assertEqual(subprocess.run([BASH, "-c", f"printf '<%s>' {word}"], capture_output=True, text=True).stdout, f"<{name}>")
+
+    def test_what_find_says_as_it_lists_is_no_part_of_a_path(self) -> None:
+        wt = self.worktree("w", build=False)
+        env = self.find_as("printf '%s\\n/HE' \"$1\"; echo said >&2; printf 'AD\\0'")
+        self.assertEqual(self.close(wt, env=env, dry=True)[0], "WOULD-REMOVE")
+        self.init(self.tmp / "w\n", "--bare")
+        self.assertEqual(self.close(wt, env=env), ("KEPT", f"a git repository of its own is in it: $'{wt}\\n'"))
 
     def test_a_worktree_whose_name_is_anothers_and_a_number_is_not_taken_with_it(self) -> None:
         # `w` closes while a run still holds `w.1`, whose name and set-aside trees are not `w`'s.
