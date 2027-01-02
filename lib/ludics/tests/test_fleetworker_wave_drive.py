@@ -2104,9 +2104,8 @@ class DriveConcluded(DriveCase):
                     self.message = f"Both ended.\n{self.result(one)}{self.result(two, '"exit":1,')}\nThe PR cites them.\n{word}_REQUEST 7 {A}\n\n"
                     out = self.once()[1]
                     self.assertEqual(self.verbs(), ["log", "execution conclude", "execution conclude", "bg-run.sh new", "bg-run.sh spawn"])
-                    helper = os.path.join(self.cfg.here, "bg-run.sh")
-                    self.assertEqual(self.calls[-1][4:10], [helper, "start", self.runs, "--", wavedrive.shim(self.cfg), "--lease-status"])
-                    self.assertEqual(self.calls[-1][10:], ["wave", "review", self.path, "t42", "7", A, "--kind", kind, "--issue", "42"])
+                    self.assertEqual(self.calls[-1][2:7], ["--in", self.runs, "--", wavedrive.shim(self.cfg), "--lease-status"])
+                    self.assertEqual(self.calls[-1][7:], ["wave", "review", self.path, "t42", "7", A, "--kind", kind, "--issue", "42"])
                     self.assertEqual(self.ledger()[-2:], [(self.resumes, name, "concluded"), (self.resumes, name, "concluded-reviewing")], out)
                     self.out["bg-run.sh wait"], self.rc["bg-run.sh wait"] = "RUNNING after 1 s of --within 1\n", 3
                     self.assertEqual((self.once()[1], self.verbs()), ("", ["bg-run.sh wait"]))
@@ -2139,7 +2138,7 @@ class DriveConcluded(DriveCase):
                     self.once()
                     self.assertEqual(self.verbs(), [*(["log", "execution conclude", "execution conclude", "bg-run.sh new"] if at == "two" else []),
                                                     "bg-run.sh spawn"])
-                    self.assertEqual(self.calls[-1][6], self.runs, "the directory on record")
+                    self.assertEqual(self.calls[-1][2:4], ["--in", self.runs], "the directory on record")
                     self.assertEqual(self.ledger()[-1], (self.resumes, name, "concluded-reviewing"))
                     self.reviewed(kind, text="the review\n")
                     self.once()
@@ -2170,7 +2169,7 @@ class DriveConcluded(DriveCase):
                         self.kill = ""
                         if ended:
                             open(go, "w").close()
-                            REAL_EXECUTE([helper, "wait", argv[6], "--within", "30"])
+                            REAL_EXECUTE([helper, "wait", argv[3], "--within", "30"])
                         raise self.Killed
                     return got
 

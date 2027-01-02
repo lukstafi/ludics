@@ -64,7 +64,8 @@
 #   - `spawn` returns while its command runs, with the pid already published, printing the
 #     directory `new` would have and nothing else; a wait there reads RUNNING, then the command's
 #     status, its arguments intact in the log, the directory in start's layout; its usage errors
-#     create nothing;
+#     create nothing; `spawn --in` (ludics#2415) runs in the directory `new` printed, where `stop` ends
+#     it, and over one already claimed, live or ended, runs nothing and prints it; it refuses any other;
 #   - the command starts with SIGINT, SIGQUIT, SIGHUP and SIGTERM at their default dispositions
 #     (ludics-lite#524): a spawned command that signals itself dies of it, also when the caller had
 #     all four ignored, and so does one under a `start` launched with `&` (INT and QUIT ignored);
@@ -866,6 +867,24 @@ expect "usage: spawn refuses a relative parent" 2 'absolute' -- "$BG" spawn rel/
 expect "usage: spawn without -- is refused" 2 'usage:' -- "$BG" spawn "$TMP/u5" true
 expect "usage: spawn with no command is refused" 2 'usage:' -- "$BG" spawn "$TMP/u5" --
 [ ! -e "$TMP/u5" ] && ok "...and creates nothing" || ko "a refused spawn created its parent"
+# --in: the run's name is on record first, and a retry over it starts nothing (ludics#2415).
+d=$("$BG" new "$TMP/in")
+expect "spawn --in runs in the directory new printed, and prints it" 0 "$d" -- \
+  "$BG" spawn --in "$d" -- sh -c 'echo first >> "$0"; exec sleep 300' "$TMP/in.ran"
+[ "$out" = "$d" ] && ok "...and nothing else" || ko "spawn --in printed: $out"
+expect "...where a wait reads the run" 3 RUNNING -- "$BG" wait "$d" --within 0
+expect "...a second spawn --in there prints it again" 0 "$d" -- "$BG" spawn --in "$d" -- sh -c 'echo second >> "$0"' "$TMP/in.ran"
+expect "...leaving the live run as it was" 3 RUNNING -- "$BG" wait "$d" --within 0
+expect "...and stop ends it, a group of its own" 0 STOPPED -- "$BG" stop "$d"
+expect "a spawn --in over an ended run prints it too" 0 "$d" -- "$BG" spawn --in "$d" -- sh -c 'echo third >> "$0"' "$TMP/in.ran"
+sleep 1 # a start that wrongly ran would have written its word by now
+[ "$(cat "$TMP/in.ran")" = first ] && ok "...and only the first command ever ran" || ko "spawn --in ran: $(cat "$TMP/in.ran")"
+mkdir "$TMP/in/other"
+expect "spawn --in refuses a directory new did not allocate" 2 'was not allocated by new' -- "$BG" spawn --in "$TMP/in/other" -- true
+expect "...and an absent one" 2 'was not allocated by new' -- "$BG" spawn --in "$TMP/in/absent" -- true
+[ ! -e "$TMP/in/absent" ] && [ -z "$(ls -A "$TMP/in/other")" ] && ok "...writing nothing" || ko "a refused spawn --in wrote: $(ls -A "$TMP/in" "$TMP/in/other")"
+expect "usage: spawn --in refuses a relative directory" 2 'absolute' -- "$BG" spawn --in rel/dir -- true
+expect "usage: spawn --in without -- is refused" 2 'usage:' -- "$BG" spawn --in "$d" true
 : > "$TMP/spawn-file"
 expect "spawn under a parent that is a file is an error, and starts nothing" 2 'cannot create' -- "$BG" spawn "$TMP/spawn-file" -- true
 

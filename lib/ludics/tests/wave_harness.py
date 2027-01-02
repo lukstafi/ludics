@@ -252,7 +252,7 @@ class DriveCase(WaveDirCase):
             return rc, self.message if rc == 0 else "NO RESULT far/w1-42: latest turn ended turn.failed\n", ""
         if key == "bg-run.sh spawn":
             self.review_gated = "--lease-status" in args
-            return rc, self.runs + ("-outer" if "start" in args else "") + "\n", ""
+            return rc, self.runs + "\n", ""
         if key == "bg-run.sh new":
             return rc, self.runs + "\n", ""
         if key == "bg-run.sh wait":

@@ -41,6 +41,12 @@
 # its far side, in an ssh session on another box (ludics-lite#767), and waits for the box to report
 # it inside the grace (THE GRACES, below).
 #
+# `spawn --in <dir> -- <cmd>` is the same in a directory `new` already printed, for a caller that must
+# have the run's name on record before anything runs (`wave drive`, ludics#2415). Called again over a
+# directory a start has claimed, it runs nothing and prints <dir>, whose run is the first one's: the
+# claim (below) makes a retry after a lost answer safe. A directory that `new` did not allocate is
+# refused, exit 2.
+#
 # `stop <dir>` ends a run's whole tree. It reads the run as `wait` does, and a run that is not
 # RUNNING it leaves alone and says so: `NOT RUNNING: <verdict>`, exit 1 -- a run that has
 # finished, one that died, one a stop has already ended, one whose pid the system has since reused for another process (the
@@ -285,6 +291,7 @@ set -u
 
 usage() {
   printf '%s\n' 'usage: bg-run.sh spawn <parent> -- <cmd> [arg...]' \
+    '       bg-run.sh spawn --in <dir> -- <cmd> [arg...]' \
     '       bg-run.sh new <parent>' \
     '       bg-run.sh start <dir> -- <cmd> [arg...]' \
     '       bg-run.sh wait <dir> [--within <seconds>]' \
@@ -494,17 +501,26 @@ cmd_start() {
   exit "$rc"
 }
 
-# spawn <parent> -- <cmd>: `new`, then `start` on the directory it printed, detached (header). The
+# spawn <parent>|--in <dir> -- <cmd>: `new` (or the directory it made before), then `start` on the directory it printed, detached (header). The
 # start is a fresh bash on this file rather than a subshell, because a subshell's $$ is still this
 # process's pid, which `start` publishes as the run's and which is gone the moment `spawn` returns.
 cmd_spawn() {
+  made=
+  if [ "${1:-}" = --in ]; then made=1; shift; fi
   [ $# -ge 3 ] || usage
   parent=$1; shift
   [ "$1" = -- ] || usage
   shift
+  if [ -n "$made" ]; then
+    dir=$parent
+    need_absolute "$dir"
+    # `.new` goes only once `pid` is there (cmd_start), so in this order one of them is always seen.
+    [ -f "$dir/.new" ] || [ -e "$dir/pid" ] \
+      || { say "refused: $(printf '%q' "$dir") was not allocated by new; nothing was run"; exit 2; }
+  fi
   # The start runs detached, its refusals unseen: the input is settled here, and handed to it.
   settle_grace "nothing was allocated or run"
-  dir=$(cmd_new "$parent") || exit 2
+  [ -n "$made" ] || dir=$(cmd_new "$parent") || exit 2
   # A session of its own, so the wrapper leads the run's one process group (header). Without perl
   # the start stays in the caller's group, and `stop` refuses it.
   if command -v perl > /dev/null 2>&1; then

@@ -272,8 +272,8 @@ THE ANSWERS:
               CONCLUDED covers the results already done.
             - all concluded: ``concluded``, with the lines the worker is owed and the review's run directory,
               made (``bg-run.sh new``) and recorded before anything starts in it. The review is started
-              in that directory, which one start alone can claim (bg-run.sh's header): where the stopped
-              driver had started it, the second start runs nothing, and its run is the one collected.
+              in that directory (``spawn --in``), which one start alone can claim: where the stopped
+              driver had started it, the second start runs nothing, and the first run is the one collected.
               Nothing is concluded again.
             - the review started: ``concluded-reviewing``, with the same fields: collected as a review
               alone. ``concluded-review-interrupted`` after exit 6: a ``concluded`` line with a new directory
@@ -2800,15 +2800,13 @@ class Driver:
         runs = self.path("logs", "drive-runs")
         os.makedirs(runs, exist_ok=True)
         helper = os.path.join(self.cfg.here, "bg-run.sh")
-        # THE PAIR's review runs in the directory on record, which ``start`` claims once: started again, it runs nothing.
-        claim = [helper, "start", what.run, "--"] if what.run else []
-        rc, out, _ = execute([helper, "spawn", runs, "--", *claim, *self.gated_shim, "wave", "review", self.wave.path, worker.task, what.pr,
+        # THE PAIR's review runs in the directory on record, which is claimed once: started again, it runs nothing.
+        rc, out, _ = execute([helper, "spawn", *(["--in", what.run] if what.run else [runs]), "--", *self.gated_shim, "wave", "review", self.wave.path, worker.task, what.pr,
                               what.sha, "--kind", kind, *subject, *acceptance, *(["--again"] if again else [])])
         where = substitution(out).splitlines()[-1] if out.strip() else ""
         if rc != 0 or not where.startswith("/"):
             return self.attention(worker, turn, what.kind, f"the review could not be started (bg-run.sh spawn exit {rc})"
                                                            f"{self.untold(what.concluded)}")
-        where = what.run or where
         pair = {"concluded": what.concluded} if what.concluded else {}
         self.note(worker, turn, what.kind, f"{CONCLUDED}-{REVIEWING}" if pair else REVIEWING, f"wave review {kind} of #{what.pr} at {what.sha[:8]} started in {where}",
                   run=where, pr=what.pr, sha=what.sha, **pair)
