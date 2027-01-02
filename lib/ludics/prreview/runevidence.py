@@ -7,6 +7,14 @@ copied these by hand, and one fact left out cost a review round. This prints one
 directory, or for each batch inside its run, to paste, and writes ``MISSING <fact>: <why>`` for each fact the
 directory does not hold. It never fills one in from somewhere else (the checkout, git, GitHub), and it posts nothing.
 
+SEPARATE FORM (ludics#2433). ``run-evidence --carry <tested> <current> [--base <ref>]`` reads only the local
+Git history in the caller's checkout. Resolve the two heads and the base branch tip (default origin/main)
+once, then find each head's own merge base with that tip. Report both pairs and both endpoint diffs,
+including both names of a rename and explicit empty lists. A missing commit, no unique merge base or
+an unreadable diff gives MISSING and exit 1 instead of a partial record. Use a clone with the history
+of both heads and an up-to-date base ref. This reads no run, working tree changes or suite map and makes
+no judgment about the run's inputs or whether its green counts.
+
 THE DIRECTORIES IT READS -- the boundary, a closed list. A bg-run.sh run directory (its files ``log`` and
 ``cpid``, and no ``held``):
 
@@ -98,11 +106,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, cast
 
-from ludics import cli
+from ludics import cli, proc
 from ludics.fleetworker import holdrecord, runfacts
 from ludics.fleetworker.config import DEFAULT_HOSTNAME_MAP, detect_local_box, short_hostname
 from ludics.prreview.core import GhSession, die, parse_ref, shell_quote
 from ludics.shellquote import shell_line
+from ludics.trackedfiles import git_env
 
 SHA = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
 TAIL = 1 << 16  # bytes of a log's end, far over THE CLOSING LINE's length
@@ -466,10 +475,52 @@ def joined(facts: list[str]) -> tuple[str, bool]:
     return "; ".join(facts), not any(fact.startswith(MISSING) for fact in facts)
 
 
+def carry(tested: str, current: str, base: str) -> None:
+    env = {**git_env(), "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+
+    def commit(label: str, ref: str) -> str:
+        done = proc.run_tool("git", ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"], env=env, timeout=30)
+        sha = done.stdout.strip()
+        if done.rc or not re.fullmatch(SHA, sha):
+            cli.exit_with(1, missing(label, f"cannot resolve {shell_line([ref])} to a commit in this clone"))
+        return sha
+
+    def merge_base(head: str) -> str:
+        done = proc.run_tool("git", ["merge-base", "--all", tip, head], env=env, timeout=30)
+        sha = done.stdout.strip()
+        if done.rc or not re.fullmatch(SHA, sha):
+            cli.exit_with(1, missing("merge base", f"cannot establish a unique merge base of {head} and {tip} in this clone"))
+        return sha
+
+    def paths(old: str, new: str) -> str:
+        done = proc.run_tool("git", ["diff", "--name-only", "-z", "--no-renames", "--no-relative", "--no-ext-diff",
+                                    "--no-textconv", "--ignore-submodules=none", old, new, "--"], env=env, timeout=30)
+        *names, tail = done.stdout.split("\0")
+        if done.rc or tail or "" in names:
+            cli.exit_with(1, missing("path list", f"cannot read git diff --name-only --no-renames {old} {new}"))
+        return ", ".join(span(shell_line([name])) for name in names) or "(empty)"
+
+    ran, now = commit("tested head", tested), commit("current head", current)
+    tip = commit("base branch tip", base)
+    old, new = merge_base(ran), merge_base(now)
+    # Both diffs must be readable before either list goes into a PR.
+    heads, bases = paths(ran, now), paths(old, new)
+    cli.say(f"- Tested head {ran}, current head {now}. `git diff --name-only --no-renames` path list: {heads}")
+    cli.say(f"- Old base {old}, new base {new} (merge bases with {span(shell_line([base]))} at {tip}). "
+            f"`git diff --name-only --no-renames` path list: {bases}")
+
+
 def run(session: GhSession, args: list[str]) -> int:
     del session  # it asks GitHub nothing
+    if args and args[0] == "--carry":
+        if len(args) == 3 or (len(args) == 5 and args[3] == "--base"):
+            base = args[4] if len(args) == 5 else "origin/main"
+            if all(ref and not ref.startswith("-") for ref in (args[1], args[2], base)):
+                carry(args[1], args[2], base)
+                return 0
+        die("run-evidence: usage: run-evidence --carry <tested> <current> [--base <ref>]")
     if not args or any(arg.startswith("-") or not arg for arg in args):
-        die("run-evidence: usage: run-evidence <run dir>... (each a bg-run.sh run directory or an `execution hold --record` one; it takes no option)")
+        die("run-evidence: usage: run-evidence <run dir>... or run-evidence --carry <tested> <current> [--base <ref>]")
     whole = True
     for directory in args:
         lines, complete = evidence(directory)

@@ -801,6 +801,58 @@ class Project(Directory):
         self.assertTrue(self.project(held=None, cpid="1\n")[0].startswith(MISSING), "a bg-run.sh directory stays one")
 
 
+class Carry(treestate.Fixture):
+    """The real command in a repository with no suite map or remote."""
+
+    def report(self, *args: str) -> subprocess.CompletedProcess[str]:
+        script = os.path.join(treestate.CHECKOUT, "ship-pr", "scripts", "pr-review.sh")
+        return subprocess.run([script, "run-evidence", "--carry", *args], cwd=self.wt, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL, timeout=30)
+
+    def test_rebased_heads_and_bases_have_different_path_lists(self) -> None:
+        self.git("switch", "-qc", "tested")
+        Path(self.wt, "topic").write_text("topic")
+        self.git("add", "topic")
+        ran = self.commit("topic")
+        self.git("switch", "-qc", "upstream", self.sha)
+        Path(self.wt, "upstream").write_text("upstream")
+        self.git("add", "upstream")
+        base = self.commit("base moved")
+        self.git("switch", "-qc", "current")
+        self.git("mv", "a file", "new\nname")
+        now = self.commit("rename")
+        self.git("config", "diff.relative", "true")
+        done = self.report("tested", "HEAD", "--base", "refs/heads/upstream")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.splitlines(), [
+            f"- Tested head {ran}, current head {now}. `git diff --name-only --no-renames` path list: "
+            "`'a file'`, `$'new\\nname'`, `topic`, `upstream`",
+            f"- Old base {self.sha}, new base {base} (merge bases with `refs/heads/upstream` at {base}). "
+            "`git diff --name-only --no-renames` path list: `upstream`",
+        ])
+
+    def test_same_tree_and_same_base_still_give_both_lists(self) -> None:
+        self.git("update-ref", "refs/remotes/origin/main", self.sha)
+        self.git("commit", "--allow-empty", "-qm", "same tree")
+        now = self.git("rev-parse", "HEAD")
+        done = self.report(self.sha[:12], now)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(f"Tested head {self.sha}, current head {now}", done.stdout)
+        self.assertIn(f"Old base {self.sha}, new base {self.sha}", done.stdout)
+        self.assertEqual(done.stdout.count("path list: (empty)"), 2)
+
+    def test_missing_revision_or_unrelated_history_gives_no_record(self) -> None:
+        other = self.git("commit-tree", "HEAD^{tree}", "-m", "unrelated")
+        for tested, current, base, fact in (("absent", "HEAD", "HEAD", "tested head"),
+                                            ("HEAD", SHA, "HEAD", "current head"),
+                                            ("HEAD", "HEAD", "absent", "base branch tip"),
+                                            ("HEAD", other, "HEAD", "merge base")):
+            with self.subTest(fact=fact):
+                done = self.report(tested, current, "--base", base)
+                self.assertEqual((done.returncode, done.stdout), (1, ""), done.stderr)
+                self.assertIn("MISSING " + fact, done.stderr)
+
+
 class Closed(Directory):
     def command(self, *args: str) -> tuple[int, str]:
         out = io.StringIO()
@@ -861,8 +913,9 @@ class Closed(Directory):
         rc, said = self.command(os.path.join(self.dir, "absent"), self.dir)
         self.assertEqual((rc, said.count("\n- "), said[:11]), (1, 1, "- NOT READ "))
 
-    def test_it_takes_directories_and_no_option(self) -> None:
-        for args in ((), ("--all", self.dir), ("",)):
+    def test_it_takes_directories_or_a_separate_carry_comparison(self) -> None:
+        for args in ((), ("--all", self.dir), ("",), ("--carry", "HEAD"), ("--carry", "HEAD", "HEAD", "--base"),
+                     ("--carry", "HEAD", "--all"), (self.dir, "--carry", "HEAD", "HEAD")):
             with self.subTest(args=args), self.assertRaises(cli.Exit) as caught:
                 self.command(*args)
             self.assertEqual(caught.exception.rc, 2)

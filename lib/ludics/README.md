@@ -110,6 +110,7 @@ prreview/mergeref.py       which merge commit the PR's own CI jobs tested, for l
 prreview/scratchspace.py   whether the merge build's scratch can be written, and what fills its volume or quota (#1751)
 prreview/mergedry.py       merge-build, that build alone as a dry run for two revisions (#751)
 prreview/runevidence.py    run-evidence, the line a PR owes for each run, from its run directory (#2275, #2291, #2365, #2402)
+                           --carry compares heads and their merge bases in any Git checkout (#2433)
 prreview/buildhistory.py   what a repository's merge build has taken on this box, for an overrun's advice (#982), and
                            the candidate a re-armed merge need not build again (#1723)
 prreview/localreview.py    local-review, the local Codex review before a PR opens (#750)

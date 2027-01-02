@@ -56,8 +56,11 @@ to `@@MAIN@@`.
   edit. Run controls last, after the pre-open rebase, at the head the review will read, so that
   they seldom need to carry. The PR body, or for a push after opening a PR comment, names each
   green or control that carried, and each guard's that stands: its run directory or batch log, the
-  SHA it ran at, the head it counts for, the first diff's path list, both bases where the base
-  moved, and why no diff lists its inputs (for a guard, why the project asks no new run).
+  SHA it ran at, the current head, both bases and both path lists, and why no diff lists its
+  inputs (for a guard, why the project asks no new run). From your checkout,
+  `~/.claude/skills/ship-pr/scripts/pr-review.sh run-evidence --carry <tested> HEAD --base refs/remotes/origin/@@MAIN@@`
+  prints the two heads, their merge bases and both lists. Use a clone with both heads and the
+  fetched base. Supply the run and the reason yourself.
 - PR body: what and why, the verification you ran with its evidence (run directories, and each
   leg's box), the decisions you made, and a `Closes @@ISSUE_REPO@@#<N>` line for each issue this PR
   fully resolves, ON ITS OWN LINE, never inside a sentence (GitHub binds a closing keyword to every
