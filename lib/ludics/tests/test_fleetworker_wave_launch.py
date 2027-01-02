@@ -801,6 +801,13 @@ class MixedWave(WaveDirCase):
                     self.assertIsNotNone(st)
                     assert st is not None
                     self.assertEqual(st["outcome"], want)
+            # What codex said of its login is launch's own field, copied from a status that reads (ludics#2446).
+            for host, login in (("far", "ended"), ("other", None)):
+                self.launch_status = {"exit": 6, "host": host, "worker": "w1-42", "outcome": "pre-start", "codex_login": "ended"}
+                self.start("t42", "--status", status_file, "--launch-id", "wv-t42-3")
+                st = wavelaunch.read_wave_launch_status(status_file, 6, "wv", "t42", "far", "wv-t42-3")
+                assert st is not None
+                self.assertEqual(st.get("codex_login"), login)
             # Only wave launch's own usage errors leave --status untouched.
             untouched = os.path.join(self.wavedir, "untouched.json")
             link = os.path.join(self.wavedir, "link.json")

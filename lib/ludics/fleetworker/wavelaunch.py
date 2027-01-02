@@ -88,6 +88,7 @@ Steps 1-3 write ``pre-start``; steps 5-7 (after worker startup) always write ``s
 including on a post-start lease loss (exit 6). A write failure prints a ``WAVE LAUNCH STATUS NOTE``
 on stderr and leaves the exit status unchanged. A running driver can be older than this file (ludics#2032):
 it ignores a field it does not know, so a new fact gets a new field and none of these changes its meaning.
+``codex_login`` is such a field: ``launch``'s own, copied from a status that read (ludics#2446).
 The file is under THE OUTPUT RULE (outputs.py), read
 against what this verb reads or keeps: the wave file, the task's manifest, lock and brief, and any place in
 ``reserve/``, since only the manifest, read under the lock, names the legs' payloads there.
@@ -285,11 +286,13 @@ def read_manifest(path: str, task: str) -> tuple[dict[str, Any], Record, list[st
     return manifest, record, [str(step) for step in cast(list[Any], steps)]
 
 
-def write_wave_launch_status(path: str, rc: int, wave_name: str, task: str, host: str, launch_id: str, outcome: str) -> None:
+def write_wave_launch_status(path: str, rc: int, wave_name: str, task: str, host: str, launch_id: str, outcome: str,
+                             codex_login: str = "") -> None:
     """THE STATUS (the header): replaced whole; a write failure is a NOTE and never changes the exit."""
     write_status_file(
         path,
-        {"exit": rc, "wave": wave_name, "task": task, "host": host, "launch_id": launch_id, "outcome": outcome},
+        {"exit": rc, "wave": wave_name, "task": task, "host": host, "launch_id": launch_id, "outcome": outcome,
+         **({"codex_login": codex_login} if codex_login else {})},
         f"WAVE LAUNCH STATUS NOTE {task}",
     )
 
@@ -311,15 +314,16 @@ def launched(cfg: Config, path: str, task: str, *, status_file: str = "", launch
                                     (wave.path, manifest_path, lock_path, brief_path(wave, task)),
                                     trees=(os.path.join(wave.directory, "reserve"),))
     status_host = [""]
+    codex_login = [""]
 
     def finish(rc: int, outcome: str, host: str = "") -> int:
         if status_file:
-            write_wave_launch_status(status_file, rc, wave.wave, task, host or status_host[0], launch_id, outcome)
+            write_wave_launch_status(status_file, rc, wave.wave, task, host or status_host[0], launch_id, outcome, codex_login[0])
         return rc
 
     try:
         with task_lock(wave.directory, task, "WAVE LAUNCH"):
-            return launched_locked(cfg, wave, path, task, finish, status_host, plan_only)
+            return launched_locked(cfg, wave, path, task, finish, status_host, codex_login, plan_only)
     except Stop as stop:
         cli.say(stop.line)
         return finish(stop.rc, "pre-start")
@@ -433,6 +437,7 @@ def launched_locked(
     task: str,
     finish: Callable[[int, str, str], int],
     status_host: list[str],
+    codex_login: list[str],
     plan_only: bool,
 ) -> int:
     prepared = read_task(wave, path, task, status_host, plan_only)
@@ -443,8 +448,9 @@ def launched_locked(
         launch_status_path = os.path.join(result_dir, "status.json")
         started = run([*cfg.shim_command(), "launch", *launch_words(wave, prepared, result_path, launch_status_path, plan_only)], capture=True)
         cli.emit(substitution(started.out))
+        child = read_launch_status(launch_status_path, started.rc, record.host, record.worker)
+        codex_login[0] = str(child.get("codex_login", "")) if child is not None else ""
         if started.rc != 0:
-            child = read_launch_status(launch_status_path, started.rc, record.host, record.worker)
             outcome = str(child["outcome"]) if child is not None else "uncertain"
             if started.rc == 2:
                 # The driver can retry exit 1, so require proof that no worker or reservation remains.

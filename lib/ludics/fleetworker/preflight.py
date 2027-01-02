@@ -30,6 +30,27 @@ A GITHUB TOKEN IN THE ENVIRONMENT (ludics#588) refuses, in the session or in the
 worker would start in. ``farside.PREFLIGHT``'s THE TOKEN IN THE ENVIRONMENT states the boundary, a
 token set for one call and a CI runner's included.
 
+CODEX FOR THE LOCAL REVIEW (ludics#2446). Every kind of worker is asked for a local Codex review before
+its PR opens, so the preflight of a Claude or Gemini CLI worker asks the box's codex whether its login
+still works. It never refuses: the worker can go on, and its PR has its other reviews.
+  - THE ASK (``farside.CODEX_ASK``) is ``account/rateLimits/read`` of ``codex app-server``: an authenticated
+    read, under a second, that costs no model turn. ``codex login status`` cannot stand in for it, nor can
+    ``codex doctor``: with an invalid token in a throwaway CODEX_HOME both exit 0, the first saying "Logged
+    in using ChatGPT" (codex-cli 0.180.0), where this read answers 401.
+  - A 401 alone is not taken for an ended login, since a turn may still renew the token. It is followed by
+    one short ``codex exec`` turn, and only codex's own "could not be refreshed" or "sign in again" there is
+    ENDED. So a model turn is spent only where a 401 was the token's alone.
+  - The answer is a word on a line of its own after the OK line (farside.py's THE CODEX LINE). ``launch`` repeats
+    its text on stderr where codex does not simply work, and puts the word in ``--status``, where ``wave drive``
+    makes ENDED attention. Codex missing, no ChatGPT login, over its limit and no answer in 30 s are notes alone.
+  - It is asked last, once the checkout's lock is released: no launch or ``refresh`` waits for a slow codex.
+  - Every launch asks afresh and no answer is kept, so none can be old.
+  - NOT ASKED: a Codex worker's box (its live turn refuses already), the ``--native-*`` modes and
+    ``--no-probe``. An API-key login cannot be asked this way and reads as no ChatGPT login.
+  - It is asked where the live Claude probe runs (``tmux_run``), not in a tmux session. A CODEX_HOME that only
+    the tmux server or a shell's startup file sets names another login, which this does not see.
+  - Codex's own words are never printed.
+
 COORDINATOR CHECK. ``preflight <box> --planner <wave.json> [--mode none|paired|paired+critique]
 [--model <m>] [--effort <e>] [--critic-model <m>] [--critic-effort <e>]`` runs in the coordinator's own session on the wave's agent host.
 It probes the wave's reviewers and, for paired modes, requires a planner for each worker kind.
@@ -153,7 +174,7 @@ def preflight_args(cfg: Config, box: str, codex: str, probe: str, cross: str, cl
 def run_preflight(
     cfg: Config, box: str, codex: str, probe: str, cross: str, *, capture: bool = False, cli_args: list[str] | None = None
 ) -> Done:
-    """The far-side preflight on the box: exit 0 with a PREFLIGHT OK line, 1 with the refusal."""
+    """The far-side preflight on the box: exit 0 with a PREFLIGHT OK line and THE CODEX LINE, 1 with the refusal."""
     words = preflight_args(cfg, box, codex, probe, cross, cli_args or [])
     return run_on(cfg, box, preflight_script(cfg, box), words, capture=capture)
 

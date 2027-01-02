@@ -6,10 +6,11 @@ A second reviewer, another model than yours, reads your PR for the coordinator. 
 checkpoint, and a second when the first is blocking — or, when task acceptance mode is
 `measurement`, whenever a newer commit is pushed past the last clearing checkpoint.
 
-1. **Right after you open the PR** (rebased, pushed, the PR body written — and when task acceptance
-   mode is `measurement`, with the measurement evidence already published in the PR body
-   or comments), and before you start
-   the review watch, end your turn. The LAST line of your final message is
+1. **Right after you open the PR** (rebased, pushed, the PR body written with the records that item 3
+   and the project section ask for, and on a measurement-accepted task item 5's evidence on the PR),
+   and before you start the review watch, run the `merge-build` of *Requests* with `--plan-only` in
+   place of `--recheck-only`: each `evidence owed` line is a run to make or request. Then end your
+   turn. The LAST line of your final message is
    `REVIEW_REQUEST <PR number> <head sha>`, with the full 40-character SHA and nothing after it.
    You are resumed with `REVIEW_POSTED <PR number> <head sha>`, then the review's verdict line, its
    URL and whether it is blocking.
@@ -40,11 +41,12 @@ checkpoint, and a second when the first is blocking — or, when task acceptance
 
    Before every `CONFIRM_REQUEST`, here and in the items below, fetch @@MAIN@@ and run the
    `merge-build --recheck-only` of *Requests* on the head you will name, and send the request only on
-   its exit 0. It runs the project's merge guard on the merged tree, where `merge` could otherwise
-   refuse a head already cleared: two changes can each fit a limit and exceed it together. The
-   reviewer does not see your turn: before the request, put on the PR what
+   its exit 0. Two changes can each fit a limit and exceed it together, and `merge` would then refuse
+   a cleared head. The reviewer does not see your turn: before the request, put on the PR what
    `~/.claude/skills/ship-pr/scripts/pr-review.sh run-evidence <run dir>...` prints for that check and
-   for each run the PR cites, and supply every fact it names as `MISSING`.
+   for each run the PR cites, and supply every fact it names as `MISSING`. Add each record the project
+   section asks for, and quote any later message that changed this brief, such as one that places a
+   run on a box it does not list.
 
    `pr-review.sh merge` reads the checkpoint's posts on the PR and refuses a head no confirm has
    cleared, naming this step.

@@ -1341,6 +1341,32 @@ class Queue(DriveCase):
             self.clock += wavedrive.RETRY
             self.assertTrue(told("t50", "2 local changes"), "...as after one that started a worker and left a NOTE")
 
+    def test_an_ended_codex_login_is_attention_once_for_its_box_and_stops_no_launch(self) -> None:
+        """ludics#2446, each tick a driver of its own: what was told is read from the attention records."""
+        def launch(task: str, box: str, login: str, rc: int = 0, said: str = "") -> list[str]:
+            """The attention one launch of ``task`` on ``box`` raised about a login."""
+            self.queue({"task": task, "profile": "sol", "host": box}, capacity={"far": 5, "mac": 5})
+            self.rows, before = [], len(self.attention())
+            self.rc = {"wave launch": rc}
+            self.launch_status = {"host": box, "outcome": "pre-start" if rc else "started", **({"codex_login": login} if login else {})}
+            self.out = {"wave launch": f"WAVE LAUNCH {task}: launched\n" if rc == 0 else f"LAUNCH REFUSED {box}/w1: a halt\n",
+                        "wave launch stderr": said}
+            self.once()
+            self.assertEqual(self.ledger()[-1], (-1, "launch", "answered" if rc == 0 else "retry"))
+            return [line for line in self.attention()[before:] if "CODEX LOGIN ENDED" in line]
+
+        quoted = ("preflight note for far/w1: (changes outside the served tree, ignored: .claude/draft\n"
+                  f"{wavedrive.CODEX_ENDED.format(box='far')} )\n")
+        with self.world():
+            self.assertEqual(launch("t49", "far", "ok", said=quoted), [], "nothing launch prints is read for it")
+            self.assertEqual(launch("t48", "far", "", said=quoted), [], "nor where the status says nothing of a login")
+            [line] = launch("t50", "far", "ended")
+            self.assertIn(wavedrive.CODEX_ENDED.format(box="far"), line)
+            self.assertEqual(launch("t51", "far", "ended"), [], "once for the box, not at every launch")
+            self.assertEqual(len(launch("t52", "mac", "ended")), 1, "another box is told")
+            self.assertEqual(launch("t53", "far", "unknown"), [])
+            self.assertEqual(launch("t54", "far", "ended", rc=1), [], "no later answer re-arms it")
+
     def test_an_own_checkout_refusal_names_the_whole_checkout_whatever_the_workers_name(self) -> None:
         self.queue({"task": "t50", "profile": "sol"})
         checkout = "/srv/" + "deep/" * 80 + "ludics"

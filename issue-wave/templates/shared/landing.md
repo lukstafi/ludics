@@ -12,8 +12,9 @@ to `@@MAIN@@`.
   origin/@@MAIN@@` from your worktree, as ship-pr's *Open* says (it finds the merge base itself,
   refuses with nothing launched when it cannot, and carries the no-tests line in the review's own
   prompt), as a long run (*Blocking rule*; it can take several minutes). Fix each finding or rebut it, and
-  list them in a "Local Codex review" section of the PR body. Never run it while a batch of yours is
-  in flight.
+  list them in a "Local Codex review" section of the PR body. Where it fails because the login
+  it runs under has ended on that box, go on without it, leave the login alone, and say in that section that
+  it did not run and why. Never run it while a batch of yours is in flight.
 - Before opening, run `gh pr list --repo @@REPO@@ --state open` and search for your issue numbers or
   topic. On a hit, adopt that PR instead of opening a competitor, and say so in your report.
 - **Landing an already reviewed PR** (a parked PR your task names, or one you adopt): its review

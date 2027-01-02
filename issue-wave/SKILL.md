@@ -529,7 +529,8 @@ Preflight refuses on:
   ludics-lite#374). `launch` and `unstick` repeat that probe just before they create the session.
 
 A GitHub that does not answer (no reply within `FLEET_GH_TIMEOUT`, 30 s per call; a connection
-error; an HTTP 5xx) is noted on the OK line, not refused, as a sleeping sibling is. A refusal names
+error; an HTTP 5xx) is noted on the OK line, not refused, as a sleeping sibling is. So is, on
+the next line, an ended Codex login where a Claude or Gemini worker launches: renew it there. A refusal names
 its reason: surface it rather than launching stale, and never reset a dirty checkout silently - a
 divergent local edit may be a fix worth keeping. Every launch, not just the first: upstream main
 advances mid-wave and the deployed skills are symlinks into that checkout, so a stale checkout runs

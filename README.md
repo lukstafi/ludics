@@ -451,7 +451,9 @@ the suite path, in any order (ludics-lite#501), or before it (#1449); the first 
 the suite path, and everything after it, is the suite's. There is no `--` separator in suite mode
 (`--` belongs in `--command [options] -- <program> [args...]`): passing a bare `--` as any
 suite's first suite argument is refused with 125 and prints the corrected command without `--`,
-plus the `--command` form to pass a literal `--` or a helper option name verbatim (#1296, #1338):
+plus the `--command` form to pass a literal `--` or a helper option name verbatim (#1296, #1338).
+An argument that is an absolute path to a tracked file of the checkout is refused too, in every mode,
+with the spelling from the root: it would read the live file (#2431; the header has the closed boundary):
 - `--also <path>` (repeatable) carries a working-tree file the suite changed with — a fixture
   library — into the base too; everything not named stays the base's.
 - `--mutate <file> <sed-expr>` (repeatable) is the control for a change the base cannot
