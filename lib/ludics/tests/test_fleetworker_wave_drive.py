@@ -1491,18 +1491,32 @@ class Drive(DriveCase):
             self.assertEqual(self.ledger()[-1], (1, "review", "answered"))
 
     def test_an_interrupted_review_of_an_older_driver_is_replayed_as_it_was(self) -> None:
-        """Its ledger line names no time, and this driver has none to give: no flag is a plain replay."""
+        """It kept no time of the request, and this driver has none to give: no flag is a plain replay."""
         self.message = f"CONFIRM_REQUEST 7 {A}\n"
         with self.world():
             self.once()
             first, path = self.calls[-1], os.path.join(self.wavedir, "logs", "drive.jsonl")
             with open(path) as f:
                 line = json.loads(f.read())
-            self.assertEqual(line.pop("asked"), ASKED[1])
+            os.remove(os.path.join(self.wavedir, "msgs", "t42.w1-42.0199-a.0.asked"))
             with open(path, "w") as f:
                 f.write(json.dumps({**line, "status": "review-interrupted"}) + "\n")
             self.once()
             self.assertEqual(self.calls, [first[:-2]])
+
+    def test_a_request_is_dated_by_a_line_that_shows_its_turn_returned_and_its_quiet_time(self) -> None:
+        """Any other line is the next tick's: nothing is started on a time it does not say."""
+        self.results, self.message, self.rows = 1, f"CONFIRM_REQUEST 7 {A}\n", [row("t42", kind="claude")]
+        good = self.status_line()
+        with self.world():
+            for bad in (good.replace("3s quiet", "?s quiet"), good.replace("IDLE", "RUNNING").replace("EXITED(0)", "RUNNING"),
+                        self.status_line(results=2), good.replace("0199-a", "0199-b"), "ssh: no route\n"):
+                with self.subTest(bad):
+                    self.statuses = [good, good, bad]  # the tick's, its message's, the date's
+                    self.assertEqual((self.once()[1], [c[0] for c in self.calls]), ("", ["log"]))
+            self.statuses = [good.replace("3s quiet", "900s quiet"), good]  # the first line's is the turn's before
+            self.once()
+            self.assertEqual(self.calls[1][-2:], ASKED)
 
     def test_no_pr_handback_uses_only_absolute_run_lines(self) -> None:
         with self.world():

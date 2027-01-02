@@ -256,9 +256,10 @@ THE ANSWERS:
             if already posted. Every other unsuccessful end is attention. ``--asked`` names when the
             turn ended, by which ``wave review`` tells a new request at a reviewed head, which is a new
             round, from this request taken up again, which replays (wavereview.py, A NEW ROUND). It is
-            read off the status line (this box's clock less the stream's quiet time, so the two boxes'
-            clocks are never compared) and not off this ledger, which knows nothing of a review the
-            coordinator made by hand (ludics#2406); ``wave turn`` is the same. A link to a pull
+            not read off this ledger, which knows nothing of a review the coordinator made by hand
+            (ludics#2406), but off a status line (``dated``), and kept in ``msgs/<turn's name>.asked``
+            before the review is started, so every restart names the same time. ``wave turn`` is the
+            same. A link to a pull
             request outside the wave's ``repository`` (compared as GitHub does, without case) is
             attention, naming both repositories: ``wave review`` would read the number in the wave's.
   handback  the PR is the row's ``pr``, else the first ``/pull/<n>`` outside the excluded blocks. The message
@@ -962,6 +963,7 @@ from ludics.fleetworker.boardstore import LAUNCH_ID
 from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_cpu_on_tokens, box_gpu_tokens
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS
+from ludics.fleetworker.loopstatement import utc
 from ludics.fleetworker.preflight import OWN_CHECKOUT
 from ludics.fleetworker.registry import (ASSIGN_ACTION_REQUIRED, as_object, box_key, displaced_workers, endpoint_boxes,
                                         RETRIED, holder_facts, inputs_problem, one_line, pending_facts)
@@ -1689,17 +1691,6 @@ def status_of(worker: Worker, out: str) -> tuple[str, str, int | None, re.Match[
     return state, read.group(2), int(counter) if counter is not None and counter.isdigit() else None, read
 
 
-def asked_at(read: re.Match[str] | None, polled: float) -> str:
-    """When a returned turn ended, for ``--asked`` (THE ANSWERS, review): ``polled``, this box's clock
-    before the status read, less the stream's quiet time. The read's own delay makes that early rather
-    than late, so a review of this request does not look older than it. With no quiet time it is ``polled``:
-    that may buy a review, where no time at all could pass an old verdict off as this request's.
-    BOUNDARY: a review begun in the last moments of the turn, within that delay, is taken as this request's; and
-    THE BURIED MARKER's request is dated by the later turn, so one made by hand between the two is made again."""
-    stream = STREAM.search(read.string) if read is not None else None
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(polled - (int(stream.group(2)) if stream is not None else 0)))
-
-
 def stall_mark(session: str, turn: int, line: str) -> dict[str, Any] | None:
     """A STALL's MARK (the header) of a status line, or None for a line whose stream or worktree does
     not read."""
@@ -1988,7 +1979,6 @@ class Driver:
         return status_of(worker, done.out)
 
     def tick(self, worker: Worker) -> None:
-        polled = now()
         got = self.reading(worker, tree=True)
         if got is None:
             return  # the box did not answer: next tick
@@ -2106,7 +2096,8 @@ class Driver:
                 self.attention(worker, turn, what.kind, f"the {what.kind} marker links pull request {what.pr} of {what.repository},"
                                                         f" and this wave's repository is {self.wave.repository}: no review started", message)
             case "review" | "confirm":
-                self.review(worker, turn, what, asked_at(read, polled))
+                if asked := self.asked(worker, turn) or self.dated(worker, turn):
+                    self.review(worker, turn, what, asked)
             case "handback":
                 self.handback(worker, turn, message, what)
             case "plan":
@@ -2350,11 +2341,35 @@ class Driver:
         read_log = self.call("log", worker.box, worker.name, which)
         if read_log.rc == 4:
             return None
+        return read_log if self.reread(worker, turn) is not None else None
+
+    def reread(self, worker: Worker, turn: int) -> str | None:
+        """THE RE-READ's status line (the header), or None when it does not show this turn returned."""
         again = self.reading(worker)
         if again is None or again[1] != worker.session or again[2] != turn or not RETURNED.fullmatch(again[0]) or (
                 again[0] == "IDLE" and not self.replied(again[3])):
             return None
-        return read_log
+        return again[3].string if again[3] is not None else None
+
+    def asked(self, worker: Worker, turn: int) -> str:
+        """The turn's kept request time (``dated``), "" without one."""
+        return read_text(self.turn_file(worker, turn, "asked")).strip()
+
+    def dated(self, worker: Worker, turn: int) -> str:
+        """When a returned turn asked for its review, kept for every later try of it; "" leaves it to the next
+        tick, as any status line this driver cannot read. It is this box's clock before the read, less the
+        stream's quiet time, so the two boxes' clocks are never compared. The line is one begun after another
+        had shown this turn ended: a line's quiet time is read before its count, so the first line to show a
+        count may carry the quiet time of the turn before. BOUNDARY: a review begun in the turn's last moments,
+        within the read's delay, is taken as this request's; and THE BURIED MARKER's request is dated by the
+        later turn, so a review made by hand between the two is made again."""
+        polled = now()
+        stream = STREAM.search(self.reread(worker, turn) or "")
+        if stream is None:
+            return ""
+        asked = utc(polled - int(stream.group(2)))
+        write_atomically(self.turn_file(worker, turn, "asked"), asked + "\n")
+        return asked
 
     def buried(self, worker: Worker, turn: int, message: str) -> tuple[int, str] | None:
         """THE BURIED MARKER (the header): the earlier turn to answer in this one's place and its message,
@@ -2733,15 +2748,15 @@ class Driver:
         if rc != 0 or not where.startswith("/"):
             return self.attention(worker, turn, what.kind, f"the review could not be started (bg-run.sh spawn exit {rc})")
         self.note(worker, turn, what.kind, "reviewing", f"wave review {kind} of #{what.pr} at {what.sha[:8]} started in {where}",
-                  run=where, pr=what.pr, sha=what.sha, asked=asked)
+                  run=where, pr=what.pr, sha=what.sha)
 
     def collect(self, worker: Worker, turn: int, last: dict[str, Any]) -> None:
         if last.get("status") in OPEN_PLAN:
             return self.collect_plan(worker, turn, last)
         where, kind = str(last.get("run", "")), str(last.get("kind"))
         if last.get("status") == "review-interrupted":
-            # The recorded time, since the worker may have moved on. A line with none is an older driver's: a plain replay.
-            return self.review(worker, turn, Turn(kind, pr=last["pr"], sha=last["sha"]), str(last.get("asked", "")))
+            # A turn with no kept time is an older driver's: a plain replay.
+            return self.review(worker, turn, Turn(kind, pr=last["pr"], sha=last["sha"]), self.asked(worker, turn))
         rc, out, _ = execute([os.path.join(self.cfg.here, "bg-run.sh"), "wait", where, "--within", "1"])
         line = substitution(out).splitlines()[-1] if out.strip() else ""
         verdict = bgrun.parse(line, rc)
@@ -2750,8 +2765,7 @@ class Driver:
         log = os.path.join(where, "log")
         if verdict is not None and verdict.status == LEASE_LOST_STATUS:
             reason = f"wave review exit {verdict.status}, log {log}"
-            self.note(worker, turn, kind, "review-interrupted", reason, run=where, pr=last["pr"], sha=last["sha"],
-                      asked=last.get("asked", ""))
+            self.note(worker, turn, kind, "review-interrupted", reason, run=where, pr=last["pr"], sha=last["sha"])
             raise LeaseLost(reason)
         said: re.Match[str] | None = None
         if verdict is not None and verdict.word is bgrun.Word.RC and verdict.status == 0:

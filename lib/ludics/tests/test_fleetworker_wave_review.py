@@ -94,6 +94,7 @@ class Review(WaveDirCase):
         self.checks, self.runs = self.check_runs(), self.workflow_runs()  # the head's, a confirm's RED CHECKS read
         self.advisory = Answer(stdout="^macos \n")  # the repository's advisory list
         self.ended = 0.0  # when the driven worker's turn ended
+        self.quiets: list[str] = []  # its status lines' quiet times answered first, one a read
         self.registry = Done(0, "[]")  # the execution registry MEASURED INPUTS reads, never this box's
 
     @staticmethod
@@ -171,7 +172,8 @@ class Review(WaveDirCase):
         def execute(argv: list[str], _timeout: float | None = None) -> tuple[int, str, str]:
             match argv[1:]:
                 case ["status", *_]:
-                    return 0, (f"EXITED(0) far/w1-42 kind=codex session=0199-a stream: 9 events, {int(clock.now - self.ended)}s quiet,"
+                    quiet = self.quiets.pop(0) if self.quiets else str(int(clock.now - self.ended))
+                    return 0, (f"EXITED(0) far/w1-42 kind=codex session=0199-a stream: 9 events, {quiet}s quiet,"
                                " last=x | head=abc | resumes=1 stderr=0B\n"), ""
                 case ["attach", *_]:
                     return 0, "DONE far/w1-42 exit=0 turn.completed | x\n", ""
@@ -715,12 +717,15 @@ class Review(WaveDirCase):
                     self.assertIn("decision=findings", self.review(kind="confirm")[1])
                 clock.now += 900  # the worker adds its evidence, pushes nothing and asks again
                 self.ended = clock.now
+                shutil.rmtree(os.path.join(self.wavedir, "msgs"), ignore_errors=True)
                 with self.world(verdict="VERDICT: clean"):
                     clock.now += 30
+                    self.quiets = ["930"]  # the first line's quiet time is still the turn's before, read before its count
                     self.assertIn("decision=cleared", drive(verb))
                     self.assertEqual(len(self.claude.calls()), 1, "the earlier verdict is no answer to this request")
                     clock.now += 600
                     os.remove(ledger)  # as if the driver was killed before its line of the review was written
+                    self.quiets = ["?", "?"]
                     self.assertIn("decision=cleared", drive(verb))
                     self.assertEqual(len(self.claude.calls()), 1, "the same request buys no second review")
 

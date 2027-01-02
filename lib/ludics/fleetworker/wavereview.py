@@ -247,6 +247,7 @@ from ludics.fleetworker.execution import field, listing, records_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.inputs import DIFF, FETCH_TIMEOUT, FILES
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate
+from ludics.fleetworker.loopstatement import is_utc
 from ludics.fleetworker.takeover import gh_json
 from ludics.fleetworker.transport import run, substitution
 from ludics.fleetworker.wave import REVIEW_NAME, USAGE, Review, Wave, load_wave, utc_now
@@ -275,7 +276,6 @@ PART_NAMES = REVIEW_PART_NAMES
 # The confirm round from which a blocking confirm's message steers a recurring invariant to a simpler enforcement,
 # a stuck parser to accepting less (ludics#1447).
 STEER_ROUND = 3
-ASKED = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")  # utc_now's form, which sorts as it reads
 LISTING_TIMEOUT = 60.0  # the registry's read for MEASURED INPUTS
 SHOWN_PATHS = 60  # a MEASURED INPUTS line names this many paths of a list, and counts the rest
 PR_NUMBER = re.compile(r"[1-9][0-9]*")
@@ -542,7 +542,7 @@ def parse(args: list[str]) -> Call:
         die("wave review: --again starts a new round, to be reviewed and posted; it takes no --dry-run and no --posted")
     if opts["--asked"] and (again or dry_run or opts["--posted"]):
         die("wave review: --asked decides itself whether the request is a new round; it takes no --again, no --dry-run and no --posted")
-    if opts["--asked"] and not ASKED.fullmatch(opts["--asked"]):
+    if opts["--asked"] and not is_utc(opts["--asked"]):
         die(f"wave review: --asked is a UTC time as YYYY-MM-DDThh:mm:ssZ, not {opts['--asked']!r}")
     launch, task_section, manifest_acceptance, owed = task_manifest(wave, task)
     worker_kind = launch.kind if launch is not None else wave.kind
