@@ -701,13 +701,13 @@ ln -s ../_build/lib.sh "$R/scripts/to-build.sh"
 g -C "$R" add scripts/to-build.sh
 printf '%s\n' 'lib.sh s/+/-/' >"$BM"
 arg_mutant a >"$TMP/m.toml"
-live_refused() { # LABEL SPELLED ARGS...: refused with that spelling, and nothing ran
+live_refused() { # LABEL SPELLED ARGS...: refused with that spelling, and nothing ran. By bytes: %q may split a letter.
   local label=$1 spelled=$2
   shift 2
   run_rab "$@"
-  if [ "$rc" -eq 125 ] && grep -qF "is a tracked file of this checkout ($R)" <<<"$out" \
-    && grep -qF "spell it from the root of the checkout: $spelled (where the working tree's version is meant, --also $R/${spelled#*=} carries" <<<"$out" \
-    && ! grep -qE '^READS=|batch: \[' <<<"$out"; then
+  if [ "$rc" -eq 125 ] && LC_ALL=C grep -qF "is a tracked file of this checkout ($R)" <<<"$out" \
+    && LC_ALL=C grep -qF "spell it from the root of the checkout: $(printf '%q' "$spelled") (where the working tree's version is meant, --also $(printf '%q' "$R/${spelled#*=}") carries" <<<"$out" \
+    && ! LC_ALL=C grep -qE '^READS=|batch: \[' <<<"$out"; then
     ok "$label is refused with the relative spelling, and nothing runs"
   else
     ko "$label: rc=$rc -- $out"
@@ -725,10 +725,21 @@ live_refused "<name>=<live path> in the command form" DATA=scripts/lib.sh --comm
 live_refused "a live path spelled through .." scripts/lib.sh test-reads.sh "$R/_build/../scripts/lib.sh"
 live_refused "a symlink outside the checkout to a live file" scripts/lib.sh test-reads.sh "$TMP/to-source.sh"
 live_refused "a symlink among the build outputs to a live file" scripts/lib.sh test-reads.sh "$R/_build/source.sh"
+# Another case is the same file on one file system, and another file on the other. Each kind has its own cases,
+# and CI has both: macOS the first, Ubuntu the second.
+upper=$(printf 'scripts/\303\234bung.sh') lower=$(printf 'scripts/\303\274bung.sh')
+decomposed=$(printf 'scripts/mu\314\210de.sh') composed=$(printf 'scripts/m\303\274de.sh')
 if [ -e "$R/SCRIPTS/LIB.SH" ]; then
   live_refused "a live path in another case" scripts/lib.sh test-reads.sh "$R/SCRIPTS/LIB.SH"
-else
-  ok "a live path in another case names no file here: this file system tells case apart"
+  cp "$R/scripts/lib.sh" "$R/$lower"
+  cp "$R/scripts/lib.sh" "$R/$decomposed"
+  g -C "$R" -c core.precomposeunicode=true add "$lower" "$decomposed"
+  live_refused "a live path in another case of a letter beyond ASCII" "$lower" test-reads.sh "$R/$upper"
+  g -C "$R" config core.precomposeunicode true
+  live_refused "a live path whose name git keeps in another Unicode form" "$composed" test-reads.sh "$R/$decomposed"
+  g -C "$R" rm -qf --cached "$lower" "$composed"
+  g -C "$R" config --unset core.precomposeunicode
+  rm "$R/$lower" "$R/$decomposed"
 fi
 # A mutant's own list, after one that is fine, whose run with no mutant must not be made either.
 {
@@ -780,6 +791,28 @@ g -C "$R" rm -qf --cached scripts/was-dir/lib.sh
 rm "$R/scripts/was-dir"
 ln "$R/scripts/lib.sh" "$R/_build/linked.sh"
 live_taken "a build output hard-linked to a source" "$R/_build/linked.sh"
+if [ ! -e "$R/SCRIPTS/LIB.SH" ]; then
+  # The two ways to one file above, by names that differ in case alone.
+  ln "$R/scripts/lib.sh" "$R/scripts/LIB.SH"
+  live_taken "a build output hard-linked to a source of its name in another case" "$R/scripts/LIB.SH"
+  mkdir "$R/scripts/Out" "$R/scripts/out"
+  cp "$R/scripts/lib.sh" "$R/scripts/Out/lib.sh"
+  cp "$R/scripts/lib.sh" "$R/scripts/out/lib.sh"
+  g -C "$R" add scripts/Out/lib.sh
+  rm -r "${R:?}/scripts/Out"
+  ln -s out "$R/scripts/Out"
+  live_taken "a build output whose directory is tracked in another case, as a symlink to it" "$R/scripts/out/lib.sh"
+  g -C "$R" rm -qf --cached scripts/Out/lib.sh
+  rm -r "${R:?}/scripts/Out" "${R:?}/scripts/out" "$R/scripts/LIB.SH"
+fi
+sed 's|/bin/realpath "|/no/such/realpath "|g' "$RAB" >"$TMP/no-realpath.sh"
+chmod +x "$TMP/no-realpath.sh"
+RAB="$TMP/no-realpath.sh" run_rab test-reads.sh "$R/_build/lib.sh"
+if [ "$rc" -eq 125 ] && grep -qF '/bin/realpath cannot resolve' <<<"$out" && ! grep -q '^READS=' <<<"$out"; then
+  ok "with no realpath an absolute path is refused, not let through"
+else
+  ko "no realpath: rc=$rc -- $out"
+fi
 run_rab test-reads.sh --also test-reads.sh --mutants "$BM" "$R/_build/lib.sh"
 if [ "$rc" -eq 1 ] && [ "$(grep -cxF "READS=[$R/_build/lib.sh]" <<<"$out")" -eq 1 ]; then
   ok "...and in a batch too"
