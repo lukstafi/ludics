@@ -723,11 +723,13 @@ class Review(WaveDirCase):
                     self.quiets = ["930"]  # the first line's quiet time is still the turn's before, read before its count
                     self.assertIn("decision=cleared", drive(verb))
                     self.assertEqual(len(self.claude.calls()), 1, "the earlier verdict is no answer to this request")
-                    clock.now += 600
-                    os.remove(ledger)  # as if the driver was killed before its line of the review was written
-                    self.quiets = ["?", "?"]
-                    self.assertIn("decision=cleared", drive(verb))
-                    self.assertEqual(len(self.claude.calls()), 1, "the same request buys no second review")
+                    for quiet in ("?", "0"):  # a stream that does not read, and one written to since the request
+                        clock.now += 600
+                        os.remove(ledger)  # as if the driver was killed before its line of the review was written
+                        self.quiets = [quiet] * 4
+                        self.assertIn("decision=cleared", drive(verb))
+                        self.assertEqual(len(self.claude.calls()), 1, "the same request buys no second review")
+                        self.quiets = []
 
     def test_a_review_by_hand_of_the_request_itself_is_the_drivers_answer(self) -> None:
         """The coordinator answers a turn while no driver runs, and a driver started then reads the same turn."""
