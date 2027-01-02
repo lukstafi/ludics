@@ -3332,6 +3332,69 @@ slot.run_command(slot.SLOT_PREFIX, "testbox", sys.argv[1:], None, "", None)
                 self.fail("the reader's child outlived the judge's bound")
 
 
+class AdmissionLookup(unittest.TestCase):
+    """THE LOOKUP RETRY (slot.py, ludics#2432) through a leg's own slot entry and its probe."""
+
+    REFUSED = "EXECUTION LEG REFUSED: cannot read the registry at slot admission"
+
+    def started(self, root: Path, fails: int, patch: str) -> subprocess.Popen[str]:
+        """The leg's slot around ``echo ran``, its first ``fails`` registry reads failing at the lookup."""
+        fw, script = root / "fw", root / "judge"
+        fw.write_text(f"""#!/bin/sh
+echo read >> {shlex.quote(str(root / "reads"))}
+if [ "$(grep -c read {shlex.quote(str(root / "reads"))})" -le {fails} ]; then
+  echo 'EXECUTION UNREACHABLE hub: outcome unknown'; echo '{execution.LOOKUP_FAILED} hub: no address'; exit 4
+fi
+printf '%s\\n' '{json.dumps([running()])}'
+""")
+        fw.chmod(0o755)
+        script.write_text(f"from ludics.fleetworker import slot\n{patch}\n{leg.GATE_PY}")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("FLEET_", "ISSUE_WAVE_")) and k != "BG_RUN_DIR"}
+        env.update(FLEET_LOCAL_BOX="testbox", FLEET_BOXES="testbox", FLEET_ANCHOR="hub",
+                   FLEET_SLOT_STATE=str(root / "slots"), ISSUE_WAVE_STATE=str(root / "state"))
+        return subprocess.Popen([PY, str(script), "verdict", str(fw), "it", "", "testbox", "correctness", "/h/wt", "25", "0.1",
+                                 str(fw), "execution", "slot", "--wait", "5", "--", "echo", "ran"],
+                                cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def ended(self, fails: int, patch: str) -> tuple[int, str, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = self.started(Path(tmp), fails, patch)
+            out, err = proc.communicate(timeout=60)
+            return proc.returncode, out, err
+
+    def test_a_failed_lookup_is_asked_again_and_the_leg_runs(self) -> None:
+        status, out, err = self.ended(2, "slot.LOOKUP_POLL = .1")
+        self.assertEqual((status, out), (0, "ran\n"), err)
+        self.assertIn("asking again for up to 60s", err)
+
+    def test_one_that_goes_on_failing_is_refused_in_the_same_words_with_how_long_it_tried(self) -> None:
+        status, out, err = self.ended(1000, "slot.LOOKUP_POLL, slot.LOOKUP_WAIT = .1, .5")
+        said = out.splitlines()
+        self.assertEqual((status, said[0], len(said)), (4, self.REFUSED, 2), err)
+        self.assertRegex(said[1], r"^EXECUTION SLOT testbox: tried for \d+s \(\d+ reads?\), since no address was found")
+
+    def test_a_box_whose_slot_cannot_ask_again_refuses_at_once(self) -> None:
+        older = "del slot.past_lookup\nslot.cmd_slot = lambda cfg, args, *, leg_read: leg_read(None)"
+        status, out, err = self.ended(1000, older)
+        self.assertEqual((status, out), (4, ""))
+        self.assertIn(self.REFUSED, err)
+
+    def test_a_stop_ends_the_wait_with_nothing_held(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proc = self.started(root, 1000, "slot.LOOKUP_POLL = 60.")
+            try:
+                assert proc.stderr is not None
+                self.assertIn("asking again", proc.stderr.readline())
+                self.assertFalse((root / "slots").exists(), "a slot or a queue record is held")
+                proc.terminate()
+                proc.communicate(timeout=10)
+            finally:
+                proc.kill()
+                proc.communicate()
+            self.assertEqual(proc.returncode, -signal.SIGTERM)
+
+
 def running_pid(pid: int) -> bool:
     """A process that exists and is no zombie: a container's PID 1 may never reap an orphan."""
     try:

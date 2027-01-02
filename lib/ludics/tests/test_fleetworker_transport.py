@@ -515,7 +515,7 @@ esac
         with open(source, "w") as f:
             f.write("x")
         done, err = self.far("unnamed")
-        self.assertEqual((done, err), (Done(255, "", unresolved=self.WHY), f"ssh: {self.WHY}\n"))
+        self.assertEqual((done, err), (Done(255, "", unresolved=self.WHY, lookup_failed=True), f"ssh: {self.WHY}\n"))
         self.assertEqual(put_file(self.cfg, "unnamed", source, "$HOME/x").unresolved, self.WHY)
         sent: list[bytes] = []
         self.assertEqual(put_file(self.cfg, "asleep", source, "$HOME/x", sent.append), self.far("asleep")[0])
@@ -528,7 +528,7 @@ esac
                                ("mid", False, "Connection closed by UNKNOWN port 65535")):
             with self.subTest(box=box):
                 done, err = self.far(box)
-                self.assertEqual((done, err), (Done(255, "", past_name=past), f"{why}\n"))
+                self.assertEqual((done, err), (Done(255, "", past_name=past, lookup_failed=box == "tempdns"), f"{why}\n"))
                 self.assertEqual(sshlog.not_reached(done, "V", box, ": x"), f"V UNREACHABLE {box}: x")
                 self.assertEqual(sshlog.no_answer(done, box, "; x"), f"{box} did not answer; x")
         # The far side's own stderr is no evidence, whatever it says: a relay could not tell it from ssh's.
@@ -542,16 +542,20 @@ esac
         for why in sshlog.PERMANENT:
             for log in (f"ssh: {said}{why}\r\n", f"ssh: {said}{why}", f"warning\nssh: {said}{why}\n\n"):
                 with self.subTest(log=log):
-                    self.assertEqual(sshlog.said_of(255, log), {"unresolved": said + why, "past_name": False})
+                    self.assertEqual(sshlog.said_of(255, log),
+                                     {"unresolved": said + why, "past_name": False, "lookup_failed": True})
         known = f"ssh: {said}{sshlog.PERMANENT[0]}"
         for rc, log in (
             (1, known), (0, known), (-15, known), (255, ""), (255, f"{known}\ndebug: a line\n"),
-            (255, f"{known}\nssh: another line\n"), (255, f"x {known}"), (255, f"{known}."),
-            *((255, f"ssh: {said}{why}") for why in
-              ("Temporary failure in name resolution", "Non-recoverable failure in name resolution")),
+            (255, f"{known}\nssh: another line\n"), (255, f"x {known}"),
         ):
             with self.subTest(rc=rc, log=log):
-                self.assertEqual(sshlog.said_of(rc, log), {"unresolved": "", "past_name": False})
+                self.assertEqual(sshlog.said_of(rc, log), {"unresolved": "", "past_name": False, "lookup_failed": False})
+        for why in ("Temporary failure in name resolution", "Non-recoverable failure in name resolution",
+                    f"{sshlog.PERMANENT[0]}."):
+            with self.subTest(why=why):
+                self.assertEqual(sshlog.said_of(255, f"ssh: {said}{why}\r\n"),
+                                 {"unresolved": "", "past_name": False, "lookup_failed": True})
 
     def test_the_preflights_far_side_reads_a_refusal_as_said_of_does(self) -> None:
         said = "ssh: Could not resolve hostname a.b: "

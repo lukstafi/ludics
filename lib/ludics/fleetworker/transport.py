@@ -50,12 +50,14 @@ UNREACHABLE = 255
 class Done:
     """A finished far-side run: its status, its stdout when it was captured (else empty), and where ssh
     itself failed, of its own log (sshlog.py, which has said why): its sentence when it refused the box's
-    name before connecting (else empty), and whether it shows ssh got past the name (PAST THE NAME)."""
+    name before connecting (else empty), whether it shows ssh got past the name (PAST THE NAME), and whether
+    its lookup of the name failed (THE FAILED LOOKUP)."""
 
     rc: int
     out: str
     unresolved: str = field(default="", kw_only=True)
     past_name: bool = field(default=False, kw_only=True)
+    lookup_failed: bool = field(default=False, kw_only=True)
 
     @property
     def unreachable(self) -> bool:
