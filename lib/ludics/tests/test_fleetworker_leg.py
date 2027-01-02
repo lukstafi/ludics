@@ -3366,7 +3366,7 @@ fi
     def test_a_failed_lookup_is_asked_again_and_the_leg_runs(self) -> None:
         status, out, err = self.ended(2, "slot.LOOKUP_POLL = .1")
         self.assertEqual((status, out), (0, "ran\n"), err)
-        self.assertIn("asking again for up to 60s", err)
+        self.assertIn("asking again for up to 25s", err)
 
     def test_one_that_goes_on_failing_is_refused_in_the_same_words_with_how_long_it_tried(self) -> None:
         status, out, err = self.ended(1000, "slot.LOOKUP_POLL, slot.LOOKUP_WAIT = .1, .5")
