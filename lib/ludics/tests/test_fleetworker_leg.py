@@ -3337,15 +3337,16 @@ class AdmissionLookup(unittest.TestCase):
 
     REFUSED = "EXECUTION LEG REFUSED: cannot read the registry at slot admission"
 
-    def started(self, root: Path, fails: int, patch: str) -> subprocess.Popen[str]:
-        """The leg's slot around ``echo ran``, its first ``fails`` registry reads failing at the lookup."""
+    def started(self, root: Path, fails: int, patch: str, answer: str = "") -> subprocess.Popen[str]:
+        """The leg's slot around ``echo ran``, its first ``fails`` registry reads failing at the lookup, and
+        the later ones answered with ``answer``."""
         fw, script = root / "fw", root / "judge"
         fw.write_text(f"""#!/bin/sh
 echo read >> {shlex.quote(str(root / "reads"))}
 if [ "$(grep -c read {shlex.quote(str(root / "reads"))})" -le {fails} ]; then
   echo 'EXECUTION UNREACHABLE hub: outcome unknown'; echo '{execution.LOOKUP_FAILED} hub: no address'; exit 4
 fi
-printf '%s\\n' '{json.dumps([running()])}'
+{answer or f"printf '%s{chr(92)}n' '{json.dumps([running()])}'"}
 """)
         fw.chmod(0o755)
         script.write_text(f"from ludics.fleetworker import slot\n{patch}\n{leg.GATE_PY}")
@@ -3356,9 +3357,9 @@ printf '%s\\n' '{json.dumps([running()])}'
                                  str(fw), "execution", "slot", "--wait", "5", "--", "echo", "ran"],
                                 cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
-    def ended(self, fails: int, patch: str) -> tuple[int, str, str]:
+    def ended(self, fails: int, patch: str, answer: str = "") -> tuple[int, str, str]:
         with tempfile.TemporaryDirectory() as tmp:
-            proc = self.started(Path(tmp), fails, patch)
+            proc = self.started(Path(tmp), fails, patch, answer)
             out, err = proc.communicate(timeout=60)
             return proc.returncode, out, err
 
@@ -3372,6 +3373,15 @@ printf '%s\\n' '{json.dumps([running()])}'
         said = out.splitlines()
         self.assertEqual((status, said[0], len(said)), (4, self.REFUSED, 2), err)
         self.assertRegex(said[1], r"^EXECUTION SLOT testbox: tried for \d+s \(\d+ reads?\), since no address was found")
+
+    def test_an_answer_about_anything_else_refuses_at_once_with_its_status(self) -> None:
+        for answer, status in (("echo 'EXECUTION UNREACHABLE hub: outcome unknown'; exit 4", 4), ("echo torn; exit 1", 1)):
+            for fails in (0, 1):
+                with self.subTest(answer=answer, fails=fails):
+                    got, out, err = self.ended(fails, "slot.LOOKUP_POLL = .1", answer)
+                    said = out.splitlines()
+                    self.assertEqual((got, said[0], len(said)), (status, self.REFUSED, 1 + fails), err)
+                    self.assertEqual("(2 reads)" in out, fails == 1)
 
     def test_a_box_whose_slot_cannot_ask_again_refuses_at_once(self) -> None:
         older = "del slot.past_lookup\nslot.cmd_slot = lambda cfg, args, *, leg_read: leg_read(None)"

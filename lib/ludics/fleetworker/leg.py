@@ -1482,13 +1482,12 @@ def slot_entry(poll, args):
                     return []
                 unread = "EXECUTION LEG REFUSED: cannot read the registry at slot admission"
                 unreached = isinstance(outcome, group.Exited) and outcome.code == 4
-                if unreached and hasattr(slot, "past_lookup"):
-                    # The slot asks again after a failed lookup; an older one is refused below.
-                    from ludics.fleetworker.execution import LOOKUP_FAILED
-                    listing.seek(0)
-                    if any(line.startswith(LOOKUP_FAILED.encode() + b" ") for line in listing):
-                        return slot.Unread(4, (unread,), "the anchor's name was not found", lookup_failed=True)
-                raise cli.Exit(4 if unreached else 1, unread)
+                if not hasattr(slot, "past_lookup"):  # an older slot, which cannot ask again
+                    raise cli.Exit(4 if unreached else 1, unread)
+                from ludics.fleetworker.execution import LOOKUP_FAILED
+                listing.seek(0)
+                failed = unreached and any(line.startswith(LOOKUP_FAILED.encode() + b" ") for line in listing)
+                return slot.Unread(4 if unreached else 1, (unread,), "the leg's probe read no registry", lookup_failed=failed)
         word, why = judge(records)
         if word != "go":
             publish(word, why)

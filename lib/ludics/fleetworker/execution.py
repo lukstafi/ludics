@@ -2628,7 +2628,7 @@ def cmd_execution(cfg: Config, args: list[str]) -> int:
     cli.emit(out)
     if done.unreachable:
         cli.say(not_reached(done, "EXECUTION", cfg.anchor, ": outcome unknown; reconcile before retrying dispatch"))
-        if action == "list" and done.lookup_failed:
+        if action == "list" and getattr(done, "lookup_failed", False):  # an older transport's has none
             cli.say(f"{LOOKUP_FAILED} {cfg.anchor}: no address was found for its name, so it was not asked")
         return 4
     if done.rc == 0 and resolution:

@@ -1332,7 +1332,7 @@ def short_expired(box: str, bound: int | None) -> str:
 # A leg supplies its shipped judge. None requests the admission listing, later
 # calls receive the remaining queue time and can end the wait before a slot frees.
 # Zero requests the final, bounded check at timeout (THE HOLDER'S FACTS).
-# An admission listing whose lookup of the anchor failed is an Unread (THE LOOKUP RETRY).
+# An admission listing that could not be read is an Unread, for THE LOOKUP RETRY to judge.
 type LegRead = Callable[[float | None], "list[dict[str, Any]] | Unread"]
 
 

@@ -161,6 +161,10 @@ class Conclusions(unittest.TestCase):
                     mock.patch.object(execution, "run_on", return_value=Done(255, "", lookup_failed=failed)):
                 self.assertEqual(execution.cmd_execution(cfg, ["list"]), 4)
                 self.assertEqual(out.getvalue(), unknown + added)
+        older = mock.Mock(spec=["rc", "out", "unreachable"], rc=255, out="", unreachable=True)
+        with contextlib.redirect_stdout(io.StringIO()) as out, mock.patch.object(execution, "run_on", return_value=older):
+            self.assertEqual(execution.cmd_execution(cfg, ["list"]), 4, "a Done of a transport without the field")
+        self.assertEqual(out.getvalue(), unknown)
 
     def test_an_owned_listing_ends_what_its_transport_left_running(self) -> None:
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")
