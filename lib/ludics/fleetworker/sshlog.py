@@ -30,6 +30,12 @@ connection to the box, and not that the box is up. A caller therefore keeps exit
 about an unknown outcome (``Done.unreachable`` holds for both), and changes the word, UNRESOLVED for
 UNREACHABLE, and the advice: waking a box, or asking it again, mends no name.
 
+THE FAILED LOOKUP (``Done.lookup_failed``), what a slot's admission asks again on (slot.py's THE LOOKUP
+RETRY): ssh exited 255 and THE REASON is ``ssh: Could not resolve hostname <h>: <why>``, whatever
+``<why>`` is. So it holds for every ``unresolved`` too: which wording a resolver out of reach for a moment
+gives is the system's, and a name refused then may resolve a minute later (a freshly woken box's).
+It changes no caller's word; ``unresolved`` alone does.
+
 THE CREDENTIAL REFUSALS (closed): CREDENTIAL_REFUSALS, for the two probes that ask only whether a box lets
 us in, ``execution assign``'s and the preflight's of its siblings (ludics#2180). Read off ssh's last
 message alone, whole: the server took no key, or its host key is not the one known. Everything else is
@@ -76,6 +82,7 @@ PERMANENT = (
     "Name has no usable address",  # musl
 )
 _REFUSAL = re.compile(r"ssh: (?P<said>Could not resolve hostname .*: (?:" + "|".join(map(re.escape, PERMANENT)) + "))")
+_LOOKUP_FAILED = re.compile(r"ssh: Could not resolve hostname .*: .+")
 
 # Shell-pattern spelling, `*` its one special character, since the preflight's far side matches these too
 # (farside.SSH_REFUSED). The identity and the method list are opaque: a login name may hold a space, and
@@ -96,6 +103,7 @@ class Said(TypedDict):
 
     unresolved: str
     past_name: bool
+    lookup_failed: bool
 
 
 def _lines(log: str) -> list[str]:
@@ -106,7 +114,8 @@ def said_of(rc: int, log: str) -> Said:
     """What the log of an ssh that exited ``rc`` says: only a 255 is ssh's own failure."""
     lines = _lines(log) if rc == SSH_FAILED else []
     found = _REFUSAL.fullmatch(lines[-1]) if lines else None
-    return Said(unresolved=found["said"] if found else "", past_name=any(map(_PAST_NAME.fullmatch, lines)))
+    return Said(unresolved=found["said"] if found else "", past_name=any(map(_PAST_NAME.fullmatch, lines)),
+                lookup_failed=bool(lines and _LOOKUP_FAILED.fullmatch(lines[-1])))
 
 
 def credential_refusal(last: str) -> bool:

@@ -76,6 +76,18 @@ brief:
 - A correctness leg's outer slots (leg.py, THE WINDOW AT THE BOX) take a private registry
   reader at admission and on queue passes. It can yield the worktree to a measurement while
   the box is drained. Only the caller waits out that measurement, under the remaining bound.
+- THE LOOKUP RETRY (ludics#2432): a batch's admission read that fails because this box found no address for
+  the anchor's name is made again every ``LOOKUP_POLL`` seconds before the batch is refused; the last line of
+  that refusal says how long it tried. The bound is ``LOOKUP_WAIT`` seconds from the first read's start, over
+  the pauses and the reads made again, each of which gets what is left of it; a leg's slot, which reads through
+  its own probe, has that probe's bound where it is shorter. Nothing else is asked again: an anchor that was
+  looked up and does not answer, or answers with a failure, refuses at once. It is this read alone, made
+  before the batch holds or queues for anything and ended by any signal that ends the batch, and never that of
+  a batch inside a measurement's hold, whose locks would be held meanwhile. The one exception is a leg's lock
+  on its own worktree, kept for those ``LOOKUP_WAIT`` seconds at most (leg.py, THE WINDOW AT THE BOX). The
+  other reads repeat by themselves (the window wait's, the queue's) or run under a bound of seconds, with the
+  slot in hand or the wait spent; ``--idle-leg`` is a query, and a ``hold`` goes on without the registry, or
+  refuses at once with ``--exclusive``.
 - THE LONG WAIT (ludics#1715): a bare ``--wait-window`` is refused at once, exit 1 (``LONG WINDOW``),
   when a measurement on the box still needs longer than the batch's ``--wait``: the batch would sit
   out hours another box could run it in. A 5 h window held four workers so. It is judged on every
@@ -236,7 +248,7 @@ with any of them itself, so the line tells, not the number):
 - 3: a leg's slot, given up while it queued: a measurement holds the box, or the leg's record no longer
   admits it (leg.py);
 - 4: the anchor's registry is unread (ludics#2105): the anchor did not answer, or it answered and the read
-  failed or did not parse. At admission, or at the end of a ``--wait-window`` whose last read failed. A leg
+  failed or did not parse. At admission (after THE LOOKUP RETRY), or at the end of a ``--wait-window`` whose last read failed. A leg
   makes these reads itself, and only an anchor that did not answer is 4 there. Also THE CHECK BEFORE THE
   HOLD's last read, its slot given back;
 - 5: THE OWN MEASUREMENT;
@@ -460,7 +472,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal, NamedTuple, NoReturn, assert_never, cast
 
@@ -1323,7 +1335,9 @@ def short_expired(box: str, bound: int | None) -> str:
 # A leg supplies its shipped judge. None requests the admission listing, later
 # calls receive the remaining queue time and can end the wait before a slot frees.
 # Zero requests the final, bounded check at timeout (THE HOLDER'S FACTS).
-type LegRead = Callable[[float | None], list[dict[str, Any]]]
+# An admission listing that could not be read is an Unread, for THE LOOKUP RETRY to judge, whose
+# reads give a second argument, their bound.
+type LegRead = Callable[..., "list[dict[str, Any]] | Unread"]
 
 
 def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: int, inhibitor: Guard | None,
@@ -1857,6 +1871,7 @@ class Unread:
     rc: int
     lines: tuple[str, ...]
     reason: str  # bounded admission diagnostic, separate from refusal advice
+    retry_for: float = 0.0  # THE LOOKUP RETRY's bound where this box found no address for the anchor's name, else 0
 
 
 # wake-lab.sh's anchor allowlist (its `--wait` check of WAKE_LAB_ANCHOR), restated as the boundary
@@ -1888,7 +1903,8 @@ def read_registry(cfg: Config, box: str, voice: Voice = SLOT_VOICE,
                   owned: bool = False) -> list[dict[str, Any]] | Unread:
     done = listing(cfg, waiter, timeout=timeout, owned=owned)
     if done.unreachable:
-        # Refused at once, never retried here: later in a box's uptime an anchor that does not
+        # Refused at once, never retried here (a batch's admission alone asks again, and only after a
+        # failed lookup: THE LOOKUP RETRY): later in a box's uptime an anchor that does not
         # answer is the answer. The first minute after a wake is the exception (ludics-lite#617):
         # the box's sshd answers before its own ssh to the anchor does, so the second line tells
         # the caller that a retry may be all it needs, and -- for an anchor wake-lab accepts, on a
@@ -1897,7 +1913,8 @@ def read_registry(cfg: Config, box: str, voice: Voice = SLOT_VOICE,
         # (mac-studio) is FLEET_ANCHOR's default, not whatever this one is. The box it names is this
         # host, whose ssh failed: a leg's ``box`` is its execution host, which made no read here.
         return Unread(4, unreachable_lines(cfg.anchor, cfg.local_box, voice, done),
-                      f"anchor {shlex.quote(cfg.anchor)} {'unresolved' if done.unresolved else 'unreachable'}")
+                      f"anchor {shlex.quote(cfg.anchor)} {'unresolved' if done.unresolved else 'unreachable'}",
+                      retry_for=LOOKUP_WAIT if getattr(done, "lookup_failed", False) else 0.0)  # an older transport's has none
     if done.rc != 0:
         return Unread(voice.unread, (substitution(done.out), f"{voice.prefix} REFUSED {box}: the anchor's registry could not be read"),
                       f"registry read failed (exit {done.rc})")
@@ -1906,6 +1923,32 @@ def read_registry(cfg: Config, box: str, voice: Voice = SLOT_VOICE,
         return Unread(voice.unread, (f"{voice.prefix} REFUSED {box}: the anchor's registry did not parse",),
                       "registry data did not parse")
     return records
+
+
+LOOKUP_WAIT = 60.0
+LOOKUP_POLL = 10.0
+
+
+def past_lookup(cfg: Config, box: str, read: Callable[[float | None], list[dict[str, Any]] | Unread]) -> list[dict[str, Any]] | Unread:
+    """THE LOOKUP RETRY (the header) over ``read``, an admission read given its bound in seconds (None: its own)."""
+    start, reads, left = time.monotonic(), 0, None
+    while True:
+        got, reads = read(left), reads + 1
+        if not isinstance(got, Unread) or (reads == 1 and not got.retry_for):
+            return got
+        spent = time.monotonic() - start
+        pause = min(LOOKUP_POLL, got.retry_for / 6)  # a bound of a few seconds is asked within too
+        if spent + pause < got.retry_for:
+            if reads == 1:
+                errline(f"{SLOT_PREFIX} {box}: no address was found for the name of the anchor {shlex.quote(cfg.anchor)};"
+                        f" asking again for up to {int(got.retry_for)}s")
+            time.sleep(pause)
+            spent = time.monotonic() - start  # read again: a sleep may end late, past the bound
+            if (left := got.retry_for - spent) > 0:
+                continue
+        tried = (f"{SLOT_PREFIX} {box}: tried for {int(spent)}s ({reads} read{'s' if reads > 1 else ''}), since no address"
+                 f" was found for the name of the anchor {shlex.quote(cfg.anchor)}")
+        return replace(got, lines=(*got.lines, tried))
 
 
 def describe_measurement(box: str, record: dict[str, Any], prefix: str = SLOT_PREFIX) -> str:
@@ -2669,10 +2712,17 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
     # batch could still write its heartbeat, and hold a window's drain for a batch that is gone.
     window_wait = parsed.window_wait if not marker_measure else None
     waiter = waiter_of(cfg, command, box=box) if window_wait is not None else None
-    records = read_registry(cfg, box, waiter=waiter, owned=waiter is not None) if leg_read is None else leg_read(None)
+
+    def admission(left: float | None) -> list[dict[str, Any]] | Unread:
+        if leg_read is not None:
+            return leg_read(None) if left is None else leg_read(None, left)
+        return read_registry(cfg, box, waiter=waiter, timeout=left, owned=waiter is not None or left is not None)
+
+    records = admission(None) if marker_measure else past_lookup(cfg, box, admission)
     if isinstance(records, Unread):
         for line in records.lines:
-            cli.say(line)
+            # A leg's goes to stderr: its slot plan's stdout is a file that a refusal removes unread.
+            (cli.say if leg_read is None else errline)(line)
         return records.rc
     measuring = outstanding_measurements(records, box, window_only=False)
     window = outstanding_measurements(records, box, window_only=True)

@@ -2402,6 +2402,104 @@ class RegistryUnread(unittest.TestCase):
         self.assertIn("wake-lab.sh --wait 'a b' waits", unreachable_lines("hub", "a b")[1])
         self.assertIn("wake-lab.sh --wait <box> waits", unreachable_lines("hub", "")[1])
 
+    TEMPORARY = Done(UNREACHABLE, "", lookup_failed=True)  # "Temporary failure in name resolution"
+    DOWN = "EXECUTION SLOT UNREACHABLE hub: registry unread, no slot taken"
+
+    def admitted(self, answers: Callable[[int], Done], *flags: str, late: float = 0, **env: str) -> tuple[int, list[str], str, list[float]]:
+        """A batch whose admission read number n gets ``answers(n)``, each read taking a second of a clock
+        that its sleeps move, each ``late`` (a stalled read, 124, takes all it may): its status (0: it went on to a slot), its stdout's lines, its stderr, its sleeps."""
+        now, reads, slept = [1000.0], [0], list[float]()
+        with tempfile.TemporaryDirectory() as state:
+            cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {
+                "FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox", "FLEET_ANCHOR": "hub", "FLEET_SLOT_STATE": state},
+                host="testbox")
+
+            def listing(*_: Any, timeout: float | None = None, owned: bool = False) -> Done:
+                reads[0] += 1
+                answer = answers(reads[0])
+                took = 1.0 if answer.rc != 124 else timeout or self.fail("a stalled read has no bound")
+                self.assertEqual(timeout, None if reads[0] == 1 else 1060 - now[0], "what is left of the minute")
+                self.assertTrue(owned or timeout is None, "a read under a bound is this process's to end")
+                now[0] += took
+                return answer
+
+            def sleep(seconds: float) -> None:
+                self.assertEqual(os.listdir(state), [], "nothing is held or queued for meanwhile")
+                slept.append(seconds)
+                now[0] += seconds + late
+
+            out, err = io.StringIO(), io.StringIO()
+            # The graces are settled by a child process, whose timed wait may call the same ``time.sleep``.
+            outside = {k: v for k, v in os.environ.items() if k not in ("FLEET_SLOT_HELD", "FLEET_MEASUREMENT_HELD")} | env
+            with mock.patch.dict(os.environ, outside, clear=True), mock.patch.object(slot, "listing", listing), mock.patch.object(slot, "registry_source"), \
+                    mock.patch.object(slot, "release_waiter"), \
+                    mock.patch.object(slot, "settle_graces"), \
+                    mock.patch.object(slot, "take_slot", side_effect=cli.Exit(0)), \
+                    mock.patch.object(slot.time, "sleep", sleep), mock.patch.object(slot.time, "monotonic", lambda: now[0]), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    status = slot.cmd_slot(cfg, [*flags, "--", "true"])
+                except cli.Exit as exc:
+                    status = exc.rc
+        if not late:
+            self.assertEqual(len(slept), reads[0] - 1)
+        return status, out.getvalue().splitlines(), err.getvalue(), slept
+
+    def test_a_failed_lookup_is_asked_again_and_the_batch_goes_on(self) -> None:
+        refused = Done(UNREACHABLE, "", unresolved="Could not resolve hostname hub: why", lookup_failed=True)
+        for failed in (self.TEMPORARY, refused):
+            for flags in ((), ("--wait-window",)):
+                with self.subTest(failed=failed, flags=flags):
+                    status, out, err, slept = self.admitted(lambda n: failed if n < 3 else Done(0, "[]"), *flags)
+                    self.assertEqual((status, out, slept), (0, [], [slot.LOOKUP_POLL] * 2))
+                    self.assertEqual(err, "EXECUTION SLOT testbox: no address was found for the name of the anchor hub;"
+                                          " asking again for up to 60s\n")
+
+    def test_a_lookup_that_goes_on_failing_is_refused_as_before_and_says_how_long_it_tried(self) -> None:
+        status, out, _, slept = self.admitted(lambda _: self.TEMPORARY)
+        self.assertEqual((status, out[0], len(out)), (4, self.DOWN, 3))
+        self.assertEqual(out[2], "EXECUTION SLOT testbox: tried for 56s (6 reads), since no address was found for the name"
+                                 " of the anchor hub")
+        self.assertEqual(slept, [slot.LOOKUP_POLL] * 5)
+
+    def test_a_read_that_stalls_after_a_failed_lookup_ends_with_the_minute(self) -> None:
+        status, out, _, slept = self.admitted(lambda n: self.TEMPORARY if n == 1 else Done(124, "timed out"))
+        self.assertEqual((status, slept), (4, [slot.LOOKUP_POLL]))
+        self.assertIn("tried for 60s (2 reads)", out[-1])
+
+    def test_a_pause_that_ends_late_leaves_the_next_read_what_is_left_and_none_past_the_bound(self) -> None:
+        # The first read and the pause take 11 s. Woken at the bound or past it: no read. A sixteenth before it: that.
+        for late, reads, tried in ((49, 1, "tried for 60s (1 read)"), (60, 1, "tried for 71s (1 read)"),
+                                   (48.9375, 2, "tried for 60s (2 reads)")):
+            with self.subTest(late=late):
+                asked: list[int] = []
+
+                def answer(n: int) -> Done:
+                    asked.append(n)
+                    return self.TEMPORARY if n == 1 else Done(124, "timed out")
+
+                status, out, _, slept = self.admitted(answer, late=late)
+                self.assertEqual((status, len(asked), slept), (4, reads, [slot.LOOKUP_POLL]))
+                self.assertIn(tried, out[-1])
+
+    def test_inside_a_measurements_hold_it_is_asked_once(self) -> None:
+        status, out, err, slept = self.admitted(lambda _: self.TEMPORARY, FLEET_MEASUREMENT_HELD="testbox m1")
+        self.assertEqual((status, out[0], len(out), err, slept), (4, self.DOWN, 2, "", []))
+
+    def test_an_answer_about_anything_else_ends_the_retry_at_once(self) -> None:
+        down, failed = Done(UNREACHABLE, "", past_name=True), Done(1, "registry error")
+        refusal = "EXECUTION SLOT REFUSED testbox: the anchor's registry could not be read"
+        for answer, last in ((down, None), (failed, refusal)):
+            with self.subTest(answer=answer):
+                status, out, err, slept = self.admitted(lambda _: answer)
+                self.assertEqual((status, err, slept), (4, "", []))
+                self.assertNotIn("tried for", "".join(out))
+                status, again, _, slept = self.admitted(lambda n: self.TEMPORARY if n == 1 else answer)
+                self.assertEqual((status, slept), (4, [slot.LOOKUP_POLL]))
+                self.assertEqual(again[:-1], out)
+                self.assertIn("tried for 12s (2 reads)", again[-1])
+                self.assertEqual(out[-1] if last else out[0], last or self.DOWN)
+
     def test_a_far_side_failure_is_not_given_the_wake_hint(self) -> None:
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
                           {"FLEET_LOCAL_BOX": "testbox", "FLEET_ANCHOR": "far-anchor"}, host="testbox")

@@ -149,7 +149,22 @@ class Conclusions(unittest.TestCase):
                     ("release", execution.release_leg(cfg, "r", "rog", 60, spawn=subprocess.Popen)),
                 ):
                     with self.subTest(name):
-                        self.assertEqual(done, Done(255, "", unresolved=why))
+                        self.assertEqual(done, Done(255, "", unresolved=why, lookup_failed=True))
+
+    def test_a_list_says_when_the_lookup_of_the_anchors_name_failed(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox", "FLEET_ANCHOR": "hub"},
+                          host="testbox")
+        unknown = "EXECUTION UNREACHABLE hub: outcome unknown; reconcile before retrying dispatch\n"
+        for failed, added in ((True, "EXECUTION LOOKUP FAILED hub: no address was found for its name, so it was not asked\n"),
+                              (False, "")):
+            with self.subTest(failed=failed), contextlib.redirect_stdout(io.StringIO()) as out, \
+                    mock.patch.object(execution, "run_on", return_value=Done(255, "", lookup_failed=failed)):
+                self.assertEqual(execution.cmd_execution(cfg, ["list"]), 4)
+                self.assertEqual(out.getvalue(), unknown + added)
+        older = mock.Mock(spec=["rc", "out", "unreachable"], rc=255, out="", unreachable=True)
+        with contextlib.redirect_stdout(io.StringIO()) as out, mock.patch.object(execution, "run_on", return_value=older):
+            self.assertEqual(execution.cmd_execution(cfg, ["list"]), 4, "a Done of a transport without the field")
+        self.assertEqual(out.getvalue(), unknown)
 
     def test_an_owned_listing_ends_what_its_transport_left_running(self) -> None:
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")
