@@ -1120,16 +1120,18 @@ class Queue(DriveCase):
             for name, before, entries, ledger, box in (
                     ("launched", held["launched"], [{"task": "t50", "profile": "sol"}], [], None),
                     ("prepared", held["prepared"], [{"task": "t50", "profile": "sol", "after": ["t49"]}], [], None),
-                    ("launched by the driver, its entry gone", held["launched"], [], ["answered"], None),
+                    ("launched by the driver, its entry gone", held["launched"], [], [{"status": "answered"}], None),
+                    ("a launch in doubt, its entry gone", held["launched"], [], [{"status": "attention", "holds": "far"}], None),
+                    ("cued or its prep refused, its entry gone, launched by hand", held["launched"], [], [{"status": "attention"}], "far"),
                     ("named", held["launched"], [{"task": "t50", "profile": "sol", "hosts": ["far"]}], [], "far"),
                     ("launched by hand, no entry", held["launched"], [], [], "far"),
-                    ("done", row("t50", state="merged #7"), [{"task": "t50", "profile": "sol"}], ["answered"], "far")):
+                    ("done", row("t50", state="merged #7"), [{"task": "t50", "profile": "sol"}], [{"status": "answered"}], "far")):
                 with self.subTest(name):
                     shutil.rmtree(os.path.join(self.wavedir, "logs"), ignore_errors=True)
                     os.makedirs(os.path.join(self.wavedir, "logs"))
                     with open(os.path.join(self.wavedir, "logs", "drive.jsonl"), "w") as f:
                         f.writelines(json.dumps({"task": "t50", "worker": "", "session": "", "turn": wavedrive.LAUNCH, "kind": "launch",
-                                                 "status": status, "note": ""}) + "\n" for status in ledger)
+                                                 "note": "", **end}) + "\n" for end in ledger)
                     self.rows = [before, row("t49", agent_host="mac")]
                     self.state = "RUNNING"
                     self.queue(*entries, later, capacity={"far": 3, "mac": 1})
@@ -1138,12 +1140,49 @@ class Queue(DriveCase):
 
     def test_a_task_prepared_and_refused_its_launch_keeps_its_cpu_place_for_the_pass(self) -> None:
         self.site()
-        self.rc["wave launch"], self.out["wave launch"] = 1, "WAVE LAUNCH REFUSED t50: unit\n"
         self.queue({"task": "t50", "profile": "sol"}, {"task": "t51", "profile": "sol"}, {"task": "t52", "profile": "sol", "host": "far"},
                    capacity={"far": 3})
+        self.manifest("t50", "far", B)  # what its prep leaves
         with self.world():
+            self.rc["wave launch"], self.out["wave launch"] = 1, "WAVE LAUNCH REFUSED t50: unit\n"
             self.once()
             self.assertEqual(self.started(), [("t50", "far"), ("t52", "far")], "t50 stands prepared on far, whose one CPU place it has")
+
+    def test_a_task_whose_prep_was_refused_leaves_its_cpu_place_in_the_same_pass(self) -> None:
+        self.site()
+        self.queue({"task": "t50", "profile": "sol"}, {"task": "t51", "profile": "sol"}, capacity={"far": 3})
+        self.rc["wave prep"], self.out["wave prep"] = 1, "WAVE PREP REFUSED t50: a rival PR\n"
+        with self.world():
+            self.once()
+            self.assertEqual(self.started(), [("t50", "far"), ("t51", "far")], "nothing of t50 stands on far")
+
+    def test_the_box_with_the_most_places_free_to_the_task_is_chosen(self) -> None:
+        """THE CHOICE: far has a capacity of 3 and one CPU place, so mac's two places come first."""
+        self.site()
+        self.queue(*({"task": f"t5{n}", "profile": "sol"} for n in range(4)), capacity={"far": 3, "mac": 2})
+        with self.world():
+            self.once()
+            self.assertEqual(self.started(), [("t50", "mac"), ("t51", "far"), ("t52", "mac")])
+
+    def test_a_box_with_two_ordinary_cpu_slots_takes_two_unnamed_tasks(self) -> None:
+        self.site(slots="far=4")
+        self.queue(*({"task": f"t5{n}", "profile": "sol"} for n in range(4)), capacity={"far": 4})
+        with self.world():
+            self.once()
+            self.assertEqual(self.started(), [("t50", "far"), ("t51", "far")], "slots 2 and 4: 1 is the token, 3 the --short lane")
+
+    def test_the_cpu_places_follow_the_registry_read_within_one_pass(self) -> None:
+        """A loop can take or free its slot between two starts of a pass, and each placement goes by its own read."""
+        self.site(gpu_tokens="far=2")
+        self.queue({"task": "t50", "profile": "sol", "host": "far"}, {"task": "t51", "profile": "sol"}, capacity={"far": 3})
+        for name, before, after, started in (("taken", "", "far", ["t50"]), ("freed", "far", "", ["t50", "t51"])):
+            def listing(*_args: object, before: str = before, after: str = after, **_options: object) -> Done:
+                return self.listed(after if any(c[1] == "launch" for c in self.launched()) else before)()
+
+            with self.subTest(name), self.world(), mock.patch.object(wavedrive, "listing", side_effect=listing):
+                shutil.rmtree(os.path.join(self.wavedir, "logs"), ignore_errors=True)
+                self.once()
+                self.assertEqual([task for task, _ in self.started()], started)
 
     def test_a_task_prepared_on_a_drained_box_is_told_that_its_only_other_box_has_no_cpu_place(self) -> None:
         self.site(gpu_tokens="far=2")
@@ -1155,6 +1194,27 @@ class Queue(DriveCase):
                     self.queue({"task": "t50", "profile": "sol"}, capacity={"far": 3, "mac": mac})
                     out = self.once()[1]
                     self.assertEqual(out.count("DRIVE ATTENTION t50 launch: far takes no task that names no box"), told, out)
+                    self.assertEqual(out.count("name far in its hosts, beside mac, where it is prepared"), told, "a host alone would contradict the prep")
+
+    def test_a_task_prepared_on_a_shut_box_is_told_that_its_only_other_box_has_no_cpu_place(self) -> None:
+        """A shut home opens A MOVE as a drained one does, whether this pass found it shut or the ledger kept it."""
+        self.site(slots="mac=3", gpu_tokens="mac=2")
+        self.manifest("t50", "far", B)
+        self.rows = [row("t50", state="pending")]
+        self.queue({"task": "t50", "profile": "sol"}, capacity={"far": 1, "mac": 3})
+        kept = {"task": "t50", "worker": "", "session": "", "turn": wavedrive.LAUNCH, "kind": "launch", "status": "retry", "note": "",
+                "shut": "far", "next": self.clock + 100}
+        with self.world(), mock.patch.object(wavedrive, "listing", side_effect=self.listed("mac")):
+            for name, ledger, refresh in (("found by the probe", [], 1), ("kept in the ledger", [kept], 0)):
+                with self.subTest(name):
+                    shutil.rmtree(os.path.join(self.wavedir, "logs"), ignore_errors=True)
+                    os.makedirs(os.path.join(self.wavedir, "logs"))
+                    with open(os.path.join(self.wavedir, "logs", "drive.jsonl"), "w") as f:
+                        f.writelines(json.dumps(line) + "\n" for line in ledger)
+                    self.rc["refresh"] = refresh
+                    out = self.once()[1]
+                    self.assertEqual(out.count("DRIVE ATTENTION t50 launch: mac takes no task that names no box"), 1, out)
+                    self.assertEqual(self.launched(), [])
 
     def test_a_box_with_no_cpu_place_is_told_once_and_refuses_no_queue(self) -> None:
         """THE CPU PLACES: two tokens of three slots, the third a loop's reservation: an ordinary --cpu batch has no slot there."""

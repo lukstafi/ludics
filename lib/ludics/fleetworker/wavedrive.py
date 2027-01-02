@@ -741,19 +741,21 @@ by hand past the capacities put 8 workers on a box of 4.
               config.py) and its CPU batches may not take the tokens (FLEET_BOX_CPU_ON_TOKENS), they
               are the slots an ordinary ``--cpu`` batch may take (slot.py's ``slot_order``): those
               past the tokens, less a ``--short`` lane there and less the slot a loop's reservation
-              holds on the box now (an unread registry: none). More such tasks would queue their
+              holds on the box, by the registry read its placement goes by (WINDOWS; unread: none). More such tasks would queue their
               batches behind each other (wave-20261216-ocannl's rog-nv-linux: eight moved by hand).
               With three slots and one token that is one. On every other box the capacity alone
               bounds. A spec that does not read refuses the queue.
               COUNTED: the wave's CLI tasks on the box, a prepared one included, and A SLOT HELD's
               launches, whose entry names neither ``host`` nor ``hosts``; and one this driver
-              launched whose entry has left the queue, since nothing says what it named.
+              launched (its launch answered, or may have started a worker) whose entry has left the
+              queue, since nothing says what it named.
               NOT COUNTED: a task whose entry names the box, or one launched by hand with no entry.
               Its CPU batches may hold the same slots, and the others then wait for them: the
               coordinator who named the box chose that, and ``capacity`` bounds them all.
               A box with none takes only the entries that name it. The coordinator is told once per
-              box (non-final, in memory) when an entry that could go there waits, and the entry
-              waits for another box: the queue is not refused, since a reservation can end.
+              box (non-final, in memory) by the first due entry that could go there, as a fresh
+              placement or as A MOVE, and the entry waits for another box: the queue is not refused,
+              since a reservation can end.
   A BOX ADDED SINCE (ludics#2349): THE BOXES are read off the copy of the wave file this driver
               started with (THE DRIVER'S CONFIG). Where that copy refuses a ``hosts`` box, or
               opens none to an entry that names none, and the file as it stands does not, the
@@ -3216,17 +3218,14 @@ class Driver:
         hosted = hosts_of(wave or self.wave)
         return [box for box in capacity if box in hosted]
 
-    def cpu_places(self, boxes: list[str]) -> dict[str, int]:
-        """THE CPU PLACES (the header) of each of ``boxes`` that its GPU tokens bound; a box left out has no such bound."""
-        places: dict[str, int] = {}
-        for box in boxes:
-            # Every spec is read whatever one says: a slot refuses under one that does not read.
-            shared, tokens, cap = box_cpu_on_tokens(self.cfg, box), box_gpu_tokens(self.cfg, box), box_correctness_slots(self.cfg, box)
-            if shared or tokens >= cap:
-                continue
-            reservation = Reservation(cap, "", False) if slot_reservations(self.outstanding() or [], box) else None
-            places[box] = len(slot_order(cap, tokens, True, reservation, lane_slot(cap, tokens, reservation), False))
-        return places
+    def cpu_places(self, box: str) -> int | None:
+        """THE CPU PLACES (the header) of ``box`` by the registry as last read (``snapshot``), or None where its tokens do not bound it."""
+        # Every spec is read whatever one says: a slot refuses under one that does not read.
+        shared, tokens, cap = box_cpu_on_tokens(self.cfg, box), box_gpu_tokens(self.cfg, box), box_correctness_slots(self.cfg, box)
+        if shared or tokens >= cap:
+            return None
+        reservation = Reservation(cap, "", False) if slot_reservations(self.outstanding() or [], box) else None
+        return len(slot_order(cap, tokens, True, reservation, lane_slot(cap, tokens, reservation), False))
 
     @staticmethod
     def unnamed_on(tasks: list[Queued], rows: dict[str, dict[str, str]], ends: dict[str, dict[str, Any]]) -> dict[str, set[str]]:
@@ -3234,32 +3233,26 @@ class Driver:
         named = {q.task: q.names_box for q in tasks}
         found: dict[str, set[str]] = {}
         for task in {*rows, *ends}:
-            row = rows.get(task)
+            row, end = rows.get(task), ends.get(task, {})
             if row is None:
-                box = str(ends[task].get("holds") or "")
+                box = str(end.get("holds") or "")
             else:
                 live = row.get("transport") == "cli" and state_word(row.get("state", "")) not in DONE_STATES
                 box = row.get("agent_host", "") if live else ""
-            if box and not named.get(task, task not in ends):
+            launched = end.get("status") == "answered" or bool(end.get("holds"))  # a cue or a refused prep launched nothing
+            if box and not named.get(task, not launched):
                 found.setdefault(box, set()).add(task)
         return found
 
-    def tell_closed(self, waiting: list[Queued], rows: dict[str, dict[str, str]], open_boxes: list[str], alternatives: dict[str, list[str]],
-                    places: dict[str, int], capacity: dict[str, int]) -> None:
-        """THE CPU PLACES (the header): a box with capacity and none of them, once, while an entry could go there but for that."""
-        def wanted(queued: Queued) -> list[str]:
-            home = rows.get(queued.task, {}).get("agent_host", "")
-            if not home:
-                return self.boxes_of(queued, open_boxes)
-            return alternatives.get(queued.task, []) if capacity[home] == 0 else []  # A MOVE: prepared, it leaves only a drained box
-
-        for box in (box for box, n in places.items() if n == 0 and capacity[box] > 0 and box not in self.closed_told):
-            held = next((q for q in waiting if not q.names_box and box in wanted(q)), None)
-            if held is not None:
-                self.tell(Worker(held.task, "", box, {}), LAUNCH,
-                          f"{box} takes no task that names no box: its GPU tokens and the loop's reserved slot leave an ordinary --cpu batch"
-                          " no slot there. Such a task goes to another box, or waits; to start one there, name the box in its host or hosts")
-                self.closed_told.add(box)
+    def tell_closed(self, queued: Queued, box: str, home: str) -> None:
+        """THE CPU PLACES (the header): once per box, that it has none for a due task that could go there but for that."""
+        if box in self.closed_told:
+            return
+        how = f"in its hosts, beside {home}, where it is prepared" if home else "in its host or hosts"
+        self.tell(Worker(queued.task, "", box, {}), LAUNCH,
+                  f"{box} takes no task that names no box: its GPU tokens and the loop's reserved slot leave an ordinary --cpu batch"
+                  f" no slot there. Such a task goes to another box, or waits; to start this one there, name {box} {how}")
+        self.closed_told.add(box)
 
     def opened_since(self, capacity: dict[str, int]) -> list[str]:
         """A BOX ADDED SINCE (the header): the open boxes by the file as it stands."""
@@ -3469,7 +3462,6 @@ class Driver:
         waiting: list[Queued] = []  # the CLI tasks not yet launched (A DRAINED BOX, the header)
         held: list[Queued] = []  # A HELD ENTRY (the header): those not yet launched
         open_boxes: list[str] = []  # THE PLACEMENT AT LAUNCH: where an entry that names no box may go
-        cpu_places: dict[str, int] = {}  # ...and how many of them a box its tokens bound takes
         if isinstance(queue, tuple):
             ahead = [q for q in queue[1]
                      if not past_launch(self.last(Worker(q.task, "", q.host, {}), LAUNCH), rows.get(q.task), BEGUN)]
@@ -3477,7 +3469,8 @@ class Driver:
             held = [q for q in ahead if q.unknown]
             try:
                 open_boxes = self.open_boxes(queue[0]) if any(not q.names_box for q in waiting) else []
-                cpu_places = self.cpu_places(open_boxes)
+                for box in open_boxes:
+                    self.cpu_places(box)  # a spec that does not read refuses the queue here
                 queue = self.unplaced(queue[0], waiting, open_boxes, rows) or queue
             except SpecError as exc:
                 queue = f"{self.path('queue.json')}: a task that names no host cannot be placed: {exc}"
@@ -3504,7 +3497,6 @@ class Driver:
         taken, doubted = issue_names(wave_now(self.wave), waiting, rows)
         self.tell_names({**taken, **doubted})
         self.tell_drained(capacity, [q for q in waiting if q.task not in taken], rows, open_boxes, alternatives)
-        self.tell_closed([q for q in waiting if q.task not in taken], rows, open_boxes, alternatives, cpu_places, capacity)
         live = slots_held(doc)
         # A SLOT HELD (the header): a launch that may have started a worker whose row does not say so yet.
         launch_ends: dict[str, dict[str, Any]] = {}
@@ -3525,10 +3517,12 @@ class Driver:
 
         def free(queued: Queued, box: str) -> int:
             """FREE (the header). A prepared task's own box is asked for its capacity alone: it has its CPU place."""
-            places = capacity[box] - live.get(box, 0)
-            if queued.names_box or box not in cpu_places or box == rows.get(queued.task, {}).get("agent_host"):
+            places, home = capacity[box] - live.get(box, 0), rows.get(queued.task, {}).get("agent_host", "")
+            if queued.names_box or box == home or (cpu := self.cpu_places(box)) is None:
                 return places
-            return min(places, cpu_places[box] - len(unnamed.get(box, ())))
+            if cpu == 0 and capacity[box] > 0:
+                self.tell_closed(queued, box, home)
+            return min(places, cpu - len(unnamed.get(box, ())))
 
         def ranked(queued: Queued, boxes: list[str]) -> list[str]:
             """Most free places first, retaining queue order on ties."""
@@ -3692,7 +3686,8 @@ class Driver:
                 self.unprepare(slot, f"{home} is shut or drained and {host} has room", away=home, drained=capacity[home] == 0)
             else:
                 self.start(queued, slot, row, record, last, host)
-                take_cpu(queued, host)  # even where its launch was refused: it may stand prepared there
+                if self.prep_manifest(queued.task):
+                    take_cpu(queued, host)  # it stands prepared there, even where its launch was refused
             if unread := self.unread.get(queued.task):
                 take(queued, unread)
                 continue  # THE FILL (the header): the task waits on its box, whose place it keeps
