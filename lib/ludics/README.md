@@ -1201,6 +1201,7 @@ fleetworker/farside.py fleetworker/farargs.py
     scripts/test-py.sh
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_runevidence.py
     lib/ludics/tests/test_fleetworker_farsideclose.py
     lib/ludics/tests/test_fleetworker_leg.py
     lib/ludics/tests/test_fleetworker_stalltree.py

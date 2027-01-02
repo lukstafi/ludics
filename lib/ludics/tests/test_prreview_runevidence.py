@@ -24,7 +24,7 @@ from typing import Any
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
-from ludics import cli
+from ludics import cli, proc
 from ludics.fleetworker import holdrecord, runfacts
 from ludics.fleetworker.treestate import tracked as git_tracks
 from ludics.prreview import runevidence
@@ -851,6 +851,15 @@ class Carry(treestate.Fixture):
         done = self.report("same", "HEAD", "--base", "HEAD")
         self.assertEqual((done.returncode, done.stdout), (1, ""), done.stderr)
         self.assertIn("MISSING tested head", done.stderr)
+
+    def test_refusal_includes_only_the_first_git_diagnostic(self) -> None:
+        for rc, reason in ((127, "git: command not found"), (0, "warning: unreadable config")):
+            result = proc.Completed(rc, SHA if not rc else "", reason + "\nsecond line\n")
+            with self.subTest(rc=rc), unittest.mock.patch.object(proc, "run_tool", return_value=result), self.assertRaises(cli.Exit) as caught:
+                runevidence.carry("tested", "HEAD", "main")
+            self.assertEqual(caught.exception.rc, 1)
+            self.assertIn(reason, caught.exception.message)
+            self.assertNotIn("second line", caught.exception.message)
 
     def test_shallow_even_when_git_finds_a_merge_base(self) -> None:
         Path(self.wt, ".git", "shallow").write_text(self.sha + "\n")

@@ -105,7 +105,7 @@ import shlex
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
 from ludics import cli, proc
 from ludics.fleetworker import holdrecord, runfacts
@@ -477,10 +477,16 @@ def joined(facts: list[str]) -> tuple[str, bool]:
 
 
 def carry(tested: str, current: str, base: str) -> None:
+    # Read this clone's history without replacement refs or the caller's graft and shallow files.
+    # Deny transports too, for Git versions that ignore GIT_NO_LAZY_FETCH in a partial clone.
     env = {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
     clear_git_repo_vars(env)
     env.pop("GIT_SHALLOW_FILE", None)
     env.pop("GIT_GRAFT_FILE", None)
+
+    def refuse(fact: str, why: str, done: proc.Completed) -> NoReturn:
+        reason = done.stderr.partition("\n")[0]
+        cli.exit_with(1, missing(fact, f"{why} ({reason})" if reason else why))
 
     def commit(label: str, ref: str) -> str:
         # Git can pick a tag over a branch and still exit 0. Require a quiet resolution even in
@@ -489,16 +495,16 @@ def carry(tested: str, current: str, base: str) -> None:
                                      ref + "^{commit}"], env=env, timeout=30)
         sha = done.stdout.strip()
         if done.rc or not re.fullmatch(SHA, sha):
-            cli.exit_with(1, missing(label, f"cannot resolve {shell_line([ref])} to a commit in this clone"))
+            refuse(label, f"cannot resolve {shell_line([ref])} to a commit in this clone", done)
         if done.stderr:
-            cli.exit_with(1, missing(label, f"git warned resolving {shell_line([ref])}, use an unambiguous full ref or SHA"))
+            refuse(label, f"git warned resolving {shell_line([ref])}, use a full ref or SHA if ambiguous", done)
         return sha
 
     def merge_base(head: str) -> str:
         done = proc.run_tool("git", ["merge-base", "--all", tip, head], env=env, timeout=30)
         sha = done.stdout.strip()
         if done.rc or not re.fullmatch(SHA, sha):
-            cli.exit_with(1, missing("merge base", f"cannot establish a unique merge base of {head} and {tip} in this clone"))
+            refuse("merge base", f"cannot establish a unique merge base of {head} and {tip} in this clone", done)
         return sha
 
     def paths(old: str, new: str) -> str:
@@ -506,7 +512,7 @@ def carry(tested: str, current: str, base: str) -> None:
                                     "--no-textconv", "--ignore-submodules=none", old, new, "--"], env=env, timeout=30)
         *names, tail = done.stdout.split("\0")
         if done.rc or tail or "" in names:
-            cli.exit_with(1, missing("path list", f"cannot read git diff --name-only --no-renames {old} {new}"))
+            refuse("path list", f"cannot read git diff --name-only --no-renames {old} {new}", done)
         return ", ".join(span(shell_line([name])) for name in names) or "(empty)"
 
     ran, now = commit("tested head", tested), commit("current head", current)
@@ -514,7 +520,7 @@ def carry(tested: str, current: str, base: str) -> None:
     # A shallow boundary can hide a closer common ancestor even when merge-base succeeds.
     depth = proc.run_tool("git", ["rev-parse", "--is-shallow-repository"], env=env, timeout=30)
     if depth.rc or depth.stdout.strip() != "false":
-        cli.exit_with(1, missing("merge bases", "use a non-shallow clone with both heads and the base history"))
+        refuse("merge bases", "use a non-shallow clone with both heads and the base history", depth)
     old, new = merge_base(ran), merge_base(now)
     # Both diffs must be readable before either list goes into a PR.
     heads, bases = paths(ran, now), paths(old, new)
