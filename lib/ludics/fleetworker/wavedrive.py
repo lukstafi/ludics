@@ -778,8 +778,8 @@ by hand past the capacities put 8 workers on a box of 4.
               free place the task waits.
   PREPARED    prefer the recorded box even when a fresh placement would not choose it. A pending
               row still requires capacity there, and holds its one of THE CPU PLACES already. An
-              approved re-prep (ledger ``reassignment``)
-              goes back to its approved box when that is one of THE BOXES.
+              approved re-prep (ledger ``reassignment``) goes back to its approved box when that is
+              one of THE BOXES.
   THE PROBE   ask before prep or a prepared launch for an entry that names no ``host`` unless it
               is the agent host: ``refresh <box>``, the freshness check a launch's preflight
               begins with. Any exit but 0 (4: asleep or off the network; 1: a checkout the
@@ -3244,10 +3244,17 @@ class Driver:
                 found.setdefault(box, set()).add(task)
         return found
 
-    def tell_closed(self, waiting: list[Queued], open_boxes: list[str], places: dict[str, int], capacity: dict[str, int]) -> None:
+    def tell_closed(self, waiting: list[Queued], rows: dict[str, dict[str, str]], open_boxes: list[str], alternatives: dict[str, list[str]],
+                    places: dict[str, int], capacity: dict[str, int]) -> None:
         """THE CPU PLACES (the header): a box with capacity and none of them, once, while an entry could go there but for that."""
+        def wanted(queued: Queued) -> list[str]:
+            home = rows.get(queued.task, {}).get("agent_host", "")
+            if not home:
+                return self.boxes_of(queued, open_boxes)
+            return alternatives.get(queued.task, []) if capacity[home] == 0 else []  # A MOVE: prepared, it leaves only a drained box
+
         for box in (box for box, n in places.items() if n == 0 and capacity[box] > 0 and box not in self.closed_told):
-            held = next((q for q in waiting if not q.names_box and box in self.boxes_of(q, open_boxes)), None)
+            held = next((q for q in waiting if not q.names_box and box in wanted(q)), None)
             if held is not None:
                 self.tell(Worker(held.task, "", box, {}), LAUNCH,
                           f"{box} takes no task that names no box: its GPU tokens and the loop's reserved slot leave an ordinary --cpu batch"
@@ -3497,7 +3504,7 @@ class Driver:
         taken, doubted = issue_names(wave_now(self.wave), waiting, rows)
         self.tell_names({**taken, **doubted})
         self.tell_drained(capacity, [q for q in waiting if q.task not in taken], rows, open_boxes, alternatives)
-        self.tell_closed([q for q in waiting if q.task not in taken and q.task not in rows], open_boxes, cpu_places, capacity)
+        self.tell_closed([q for q in waiting if q.task not in taken], rows, open_boxes, alternatives, cpu_places, capacity)
         live = slots_held(doc)
         # A SLOT HELD (the header): a launch that may have started a worker whose row does not say so yet.
         launch_ends: dict[str, dict[str, Any]] = {}
@@ -3527,10 +3534,13 @@ class Driver:
             """Most free places first, retaining queue order on ties."""
             return sorted((box for box in boxes if free(queued, box) > 0), key=lambda box: -free(queued, box))
 
-        def take(queued: Queued, box: str) -> None:
-            live[box] = live.get(box, 0) + 1
+        def take_cpu(queued: Queued, box: str) -> None:
             if not queued.names_box:
                 unnamed.setdefault(box, set()).add(queued.task)
+
+        def take(queued: Queued, box: str) -> None:
+            live[box] = live.get(box, 0) + 1
+            take_cpu(queued, box)
 
         for queued in tasks:
             slot = Worker(queued.task, "", queued.host, {})
@@ -3682,6 +3692,7 @@ class Driver:
                 self.unprepare(slot, f"{home} is shut or drained and {host} has room", away=home, drained=capacity[home] == 0)
             else:
                 self.start(queued, slot, row, record, last, host)
+                take_cpu(queued, host)  # even where its launch was refused: it may stand prepared there
             if unread := self.unread.get(queued.task):
                 take(queued, unread)
                 continue  # THE FILL (the header): the task waits on its box, whose place it keeps

@@ -1136,6 +1136,26 @@ class Queue(DriveCase):
                     self.once()
                     self.assertEqual(self.started(), [("t51", box)] if box else [], "mac is full")
 
+    def test_a_task_prepared_and_refused_its_launch_keeps_its_cpu_place_for_the_pass(self) -> None:
+        self.site()
+        self.rc["wave launch"], self.out["wave launch"] = 1, "WAVE LAUNCH REFUSED t50: unit\n"
+        self.queue({"task": "t50", "profile": "sol"}, {"task": "t51", "profile": "sol"}, {"task": "t52", "profile": "sol", "host": "far"},
+                   capacity={"far": 3})
+        with self.world():
+            self.once()
+            self.assertEqual(self.started(), [("t50", "far"), ("t52", "far")], "t50 stands prepared on far, whose one CPU place it has")
+
+    def test_a_task_prepared_on_a_drained_box_is_told_that_its_only_other_box_has_no_cpu_place(self) -> None:
+        self.site(gpu_tokens="far=2")
+        self.manifest("t50", "mac", B)
+        self.rows = [row("t50", state="pending", agent_host="mac")]
+        with self.world(), mock.patch.object(wavedrive, "listing", side_effect=self.listed("far")):
+            for mac, told in ((0, 1), (1, 0)):
+                with self.subTest(mac=mac):
+                    self.queue({"task": "t50", "profile": "sol"}, capacity={"far": 3, "mac": mac})
+                    out = self.once()[1]
+                    self.assertEqual(out.count("DRIVE ATTENTION t50 launch: far takes no task that names no box"), told, out)
+
     def test_a_box_with_no_cpu_place_is_told_once_and_refuses_no_queue(self) -> None:
         """THE CPU PLACES: two tokens of three slots, the third a loop's reservation: an ordinary --cpu batch has no slot there."""
         self.site(gpu_tokens="far=2")
