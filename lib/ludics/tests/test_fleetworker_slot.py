@@ -2405,19 +2405,23 @@ class RegistryUnread(unittest.TestCase):
     TEMPORARY = Done(UNREACHABLE, "", lookup_failed=True)  # "Temporary failure in name resolution"
     DOWN = "EXECUTION SLOT UNREACHABLE hub: registry unread, no slot taken"
 
-    def admitted(self, answers: Callable[[int], Done], *flags: str) -> tuple[int, list[str], str, list[float]]:
+    def admitted(self, answers: Callable[[int], Done], *flags: str, **env: str) -> tuple[int, list[str], str, list[float]]:
         """A batch whose admission read number n gets ``answers(n)``, each read taking a second of a clock
-        that its sleeps move: its status (0: it went on to a slot), its stdout's lines, its stderr, its sleeps."""
+        that its sleeps move (a stalled one, 124, all it may): its status (0: it went on to a slot), its stdout's lines, its stderr, its sleeps."""
         now, reads, slept = [1000.0], [0], list[float]()
         with tempfile.TemporaryDirectory() as state:
             cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {
                 "FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox", "FLEET_ANCHOR": "hub", "FLEET_SLOT_STATE": state},
                 host="testbox")
 
-            def listing(*_: Any, **__: Any) -> Done:
-                now[0] += 1
+            def listing(*_: Any, timeout: float | None = None, owned: bool = False) -> Done:
                 reads[0] += 1
-                return answers(reads[0])
+                answer = answers(reads[0])
+                took = 1.0 if answer.rc != 124 else timeout or self.fail("a stalled read has no bound")
+                self.assertEqual(timeout, None if reads[0] == 1 else 1060 - now[0], "what is left of the minute")
+                self.assertTrue(owned or timeout is None, "a read under a bound is this process's to end")
+                now[0] += took
+                return answer
 
             def sleep(seconds: float) -> None:
                 self.assertEqual(os.listdir(state), [], "nothing is held or queued for meanwhile")
@@ -2425,7 +2429,7 @@ class RegistryUnread(unittest.TestCase):
                 now[0] += seconds
 
             out, err = io.StringIO(), io.StringIO()
-            outside = {k: v for k, v in os.environ.items() if k not in ("FLEET_SLOT_HELD", "FLEET_MEASUREMENT_HELD")}
+            outside = {k: v for k, v in os.environ.items() if k not in ("FLEET_SLOT_HELD", "FLEET_MEASUREMENT_HELD")} | env
             with mock.patch.dict(os.environ, outside, clear=True), mock.patch.object(slot, "listing", listing), mock.patch.object(slot, "registry_source"), \
                     mock.patch.object(slot, "release_waiter"), \
                     mock.patch.object(slot, "take_slot", side_effect=cli.Exit(0)), \
@@ -2451,9 +2455,18 @@ class RegistryUnread(unittest.TestCase):
     def test_a_lookup_that_goes_on_failing_is_refused_as_before_and_says_how_long_it_tried(self) -> None:
         status, out, _, slept = self.admitted(lambda _: self.TEMPORARY)
         self.assertEqual((status, out[0], len(out)), (4, self.DOWN, 3))
-        self.assertEqual(out[2], "EXECUTION SLOT testbox: tried for 61s (7 reads), since no address was found for the name"
+        self.assertEqual(out[2], "EXECUTION SLOT testbox: tried for 56s (6 reads), since no address was found for the name"
                                  " of the anchor hub")
-        self.assertEqual(sum(slept), 61 - 7, "the last read starts within the minute")
+        self.assertEqual(slept, [slot.LOOKUP_POLL] * 5)
+
+    def test_a_read_that_stalls_after_a_failed_lookup_ends_with_the_minute(self) -> None:
+        status, out, _, slept = self.admitted(lambda n: self.TEMPORARY if n == 1 else Done(124, "timed out"))
+        self.assertEqual((status, slept), (4, [slot.LOOKUP_POLL]))
+        self.assertIn("tried for 60s (2 reads)", out[-1])
+
+    def test_inside_a_measurements_hold_it_is_asked_once(self) -> None:
+        status, out, err, slept = self.admitted(lambda _: self.TEMPORARY, FLEET_MEASUREMENT_HELD="testbox m1")
+        self.assertEqual((status, out[0], len(out), err, slept), (4, self.DOWN, 2, "", []))
 
     def test_an_answer_about_anything_else_ends_the_retry_at_once(self) -> None:
         down, failed = Done(UNREACHABLE, "", past_name=True), Done(1, "registry error")

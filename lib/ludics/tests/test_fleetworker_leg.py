@@ -3337,7 +3337,7 @@ class AdmissionLookup(unittest.TestCase):
 
     REFUSED = "EXECUTION LEG REFUSED: cannot read the registry at slot admission"
 
-    def started(self, root: Path, fails: int, patch: str, answer: str = "") -> subprocess.Popen[str]:
+    def started(self, root: Path, fails: int, patch: str, answer: str = "", bound: str = "25") -> subprocess.Popen[str]:
         """The leg's slot around ``echo ran``, its first ``fails`` registry reads failing at the lookup, and
         the later ones answered with ``answer``."""
         fw, script = root / "fw", root / "judge"
@@ -3353,13 +3353,13 @@ fi
         env = {k: v for k, v in os.environ.items() if not k.startswith(("FLEET_", "ISSUE_WAVE_")) and k != "BG_RUN_DIR"}
         env.update(FLEET_LOCAL_BOX="testbox", FLEET_BOXES="testbox", FLEET_ANCHOR="hub",
                    FLEET_SLOT_STATE=str(root / "slots"), ISSUE_WAVE_STATE=str(root / "state"))
-        return subprocess.Popen([PY, str(script), "verdict", str(fw), "it", "", "testbox", "correctness", "/h/wt", "25", "0.1",
+        return subprocess.Popen([PY, str(script), "verdict", str(fw), "it", "", "testbox", "correctness", "/h/wt", bound, "0.1",
                                  str(fw), "execution", "slot", "--wait", "5", "--", "echo", "ran"],
                                 cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
-    def ended(self, fails: int, patch: str, answer: str = "") -> tuple[int, str, str]:
+    def ended(self, fails: int, patch: str, answer: str = "", bound: str = "25") -> tuple[int, str, str]:
         with tempfile.TemporaryDirectory() as tmp:
-            proc = self.started(Path(tmp), fails, patch, answer)
+            proc = self.started(Path(tmp), fails, patch, answer, bound)
             out, err = proc.communicate(timeout=60)
             return proc.returncode, out, err
 
@@ -3370,18 +3370,27 @@ fi
 
     def test_one_that_goes_on_failing_is_refused_in_the_same_words_with_how_long_it_tried(self) -> None:
         status, out, err = self.ended(1000, "slot.LOOKUP_POLL, slot.LOOKUP_WAIT = .1, .5")
-        said = out.splitlines()
-        self.assertEqual((status, said[0], len(said)), (4, self.REFUSED, 2), err)
-        self.assertRegex(said[1], r"^EXECUTION SLOT testbox: tried for \d+s \(\d+ reads?\), since no address was found")
+        said = err.splitlines()
+        self.assertEqual((status, out, said[1], len(said)), (4, "", self.REFUSED, 3), err)
+        self.assertRegex(said[2], r"^EXECUTION SLOT testbox: tried for \d+s \(\d+ reads?\), since no address was found")
 
     def test_an_answer_about_anything_else_refuses_at_once_with_its_status(self) -> None:
         for answer, status in (("echo 'EXECUTION UNREACHABLE hub: outcome unknown'; exit 4", 4), ("echo torn; exit 1", 1)):
             for fails in (0, 1):
                 with self.subTest(answer=answer, fails=fails):
                     got, out, err = self.ended(fails, "slot.LOOKUP_POLL = .1", answer)
-                    said = out.splitlines()
-                    self.assertEqual((got, said[0], len(said)), (status, self.REFUSED, 1 + fails), err)
-                    self.assertEqual("(2 reads)" in out, fails == 1)
+                    self.assertEqual((got, out, err.splitlines()[fails], len(err.splitlines())),
+                                     (status, "", self.REFUSED, 1 + 2 * fails), err)
+                    self.assertEqual("(2 reads)" in err, fails == 1)
+
+    def test_the_legs_own_read_bound_holds_over_the_retry(self) -> None:
+        # FLEET_FETCH_TIMEOUT 3: the lookup fails once, and the read made again stalls.
+        start = time.monotonic()
+        status, _, err = self.ended(1, "", "exec sleep 60", "3")
+        self.assertLess(time.monotonic() - start, 15)
+        self.assertEqual(status, 1, err)
+        self.assertIn("asking again for up to 3s", err)
+        self.assertRegex(err.splitlines()[-1], r"tried for [23]s \(2 reads\)")
 
     def test_a_box_whose_slot_cannot_ask_again_refuses_at_once(self) -> None:
         older = "del slot.past_lookup\nslot.cmd_slot = lambda cfg, args, *, leg_read: leg_read(None)"

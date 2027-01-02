@@ -157,8 +157,10 @@ owns it. The shipped judge checks the admission listing and polls while queued (
 window poll, at queue passes). It runs synchronously in each outer slot wrapper, plan and main.
 A held verdict ends that wrapper before its command, even on a leg with no retry. The final
 gate still decides after acquisition. Unread queue probes cannot grant a yield or start a run.
-An admission read whose lookup of the anchor's name failed is made again (slot.py's THE LOOKUP RETRY):
-no slot is held meanwhile, and the worktree is, as in the queue.
+An admission read whose lookup of the anchor's name failed is made again (slot.py's THE LOOKUP RETRY),
+for a minute at most. No slot is held meanwhile. The worktree is, as it is for the whole ``--wait`` of the
+queue that follows: another leg for it waits that much longer (THE WORKTREE WAIT), and the record is judged
+on the read that succeeds.
 
 The read is a guarded command group. Only its stdout goes to a fresh anonymous regular file
 (TemporaryFile, no destination path accepted). The existing private gate file carries the verdict.
@@ -1438,12 +1440,13 @@ def slot_entry(poll, args):
     class Stopped(Exception):
         pass
 
-    def probe(left):
+    def probe(left, bound=None):
         nonlocal next_poll
         if left and time.monotonic() < next_poll:
             return []
         # Leave the queue record time to refresh before it goes stale.
-        budget = int(timeout) if left is None else min(int(timeout), left or slot.WINDOW_OPEN_CHECK, slot.QUEUE_STALE / 2)
+        # ``bound``: an admission read that is made again gets what is left of THE LOOKUP RETRY (slot.py).
+        budget = min(int(timeout), bound or int(timeout)) if left is None else min(int(timeout), left or slot.WINDOW_OPEN_CHECK, slot.QUEUE_STALE / 2)
         if budget <= 0:
             return []
         # group.run forwards all inheritable descriptors and merges the two
@@ -1487,7 +1490,8 @@ def slot_entry(poll, args):
                 from ludics.fleetworker.execution import LOOKUP_FAILED
                 listing.seek(0)
                 failed = unreached and any(line.startswith(LOOKUP_FAILED.encode() + b" ") for line in listing)
-                return slot.Unread(4 if unreached else 1, (unread,), "the leg's probe read no registry", lookup_failed=failed)
+                return slot.Unread(4 if unreached else 1, (unread,), "the leg's probe read no registry",
+                                   retry_for=min(slot.LOOKUP_WAIT, int(timeout)) if failed else 0)
         word, why = judge(records)
         if word != "go":
             publish(word, why)

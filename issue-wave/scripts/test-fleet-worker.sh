@@ -8963,6 +8963,21 @@ setup_step "reserve busy plan" "${FWL[@]}" execution run "$TMP/leg-plan-busy.jso
 fill_box
 expect "a busy plan never falls through to the main slot" 1 "the slot plan's slot never let its gate pass" -- \
   leg --request leg-plan-busy --rev planned-gate --checkout "$lco" --worktree "$ywt" --wait 0 --wait-window -- tools/check.sh
+# A box whose lookup of the anchor's name fails at the plan's slot admission (ludics#2432): asked again within
+# the leg's own read bound, and the refusal, with how long it tried, outlives the plan's output.
+lookup_box="$TMP/lookup-box"
+cp -R "$TMP/dispatcher" "$lookup_box" && mv "$lookup_box/issue-wave/scripts/fleet-worker.sh" "$lookup_box/issue-wave/scripts/asked.sh" &&
+  cat > "$lookup_box/issue-wave/scripts/fleet-worker.sh" <<'LOOKUP' && chmod +x "$lookup_box/issue-wave/scripts/fleet-worker.sh" || ko "could not build the lookup box (setup)"
+#!/usr/bin/env bash
+[ "$1 $2" != "execution list" ] || { echo "EXECUTION LOOKUP FAILED hub: no address"; exit 4; }
+exec "${BASH_SOURCE[0]%/*}/asked.sh" "$@"
+LOOKUP
+n=$(marks)
+expect "a failed lookup at the slot plan's admission refuses the leg in its own words" 1 "^EXECUTION LEG REFUSED: cannot read the registry at slot admission$" -- \
+  env FLEET_SKILLS_REPO="$lookup_box" FLEET_FETCH_TIMEOUT=6 "${FWL_ENV[@]}" "$FW" execution leg --request leg-plan-busy --rev planned-gate \
+  --checkout "$lco" --worktree "$ywt" --wait 5 -- tools/check.sh
+grep -Eq "^EXECUTION SLOT testbox: tried for [0-9]+s \\([0-9]+ reads\\), since no address was found" <<<"$out" && [ "$(marks)" = "$n" ] &&
+  ok "...saying how long it tried, nothing run" || ko "the plan's refusal lost how long it tried: $out"
 fixture_done leg-plan-busy
 # The final gate still decides after a slot has been taken between probes.
 jq '.request_id = "leg-y2" | .worker = "leg-y2"' "$TMP/leg-y.json" > "$TMP/leg-y2.json"
@@ -10743,6 +10758,10 @@ grep -q "^x$" <<<"$out" && ko "the batch ran over an unread registry: $out" || o
 grep -q "^EXECUTION SLOT UNREACHABLE far-anchor: a box woken in the last few minutes may only need its ssh to far-anchor to come up; retry.* wake-lab.sh --wait testbox waits" <<<"$out" \
   && ok "...and its refusal says a box woken minutes ago may only need its anchor leg, so retry, and names that box" \
   || ko "the unreachable refusal gives no retry hint for a freshly woken box: $out"
+# ludics#2432: a failed lookup is asked again, but never inside a measurement's hold, which holds every slot.
+expect "a slot inside a measurement's hold refuses a failed lookup at once" 4 "^EXECUTION SLOT UNRESOLVED far-anchor: registry unread, no slot taken" -- \
+  "${FWS[@]}" execution hold --request no-such-measurement -- env FLEET_ANCHOR=far-anchor SHIM_SSH_UNRESOLVED=far-anchor "$FW" execution slot --wait 0 -- echo x
+grep -q "asking again" <<<"$out" && ko "the nested slot waited with the box held: $out" || ok "...asking once"
 expect "execution hold --why needs its text" 2 "execution hold: expected text for --why" -- "${FWS[@]}" execution hold --why "" -- true
 expect "execution slot --cpu and --gpu together are refused whatever their order" 2 "--cpu and --gpu are exclusive" -- "${FWS[@]}" execution slot --gpu --cpu -- true
 expect "...while repeating one is not" 0 "slot 1 of 1" -- "${FWS[@]}" execution slot --wait 0 --cpu --cpu -- true
