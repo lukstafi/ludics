@@ -748,7 +748,9 @@ by hand past the capacities put 8 workers on a box of 4.
               COUNTED: the wave's CLI tasks on the box, a prepared one included, and A SLOT HELD's
               launches, whose entry names neither ``host`` nor ``hosts``; and one this driver
               launched (its launch answered, or may have started a worker) whose entry has left the
-              queue, since nothing says what it named.
+              queue, since nothing says what it named. Within a pass a start takes one once its
+              launch was attempted (its ``launching`` line), refused or not; a prep that failed
+              takes none, whatever it left behind.
               NOT COUNTED: a task whose entry names the box, or one launched by hand with no entry.
               Its CPU batches may hold the same slots, and the others then wait for them: the
               coordinator who named the box chose that, and ``capacity`` bounds them all.
@@ -3686,8 +3688,8 @@ class Driver:
                 self.unprepare(slot, f"{home} is shut or drained and {host} has room", away=home, drained=capacity[home] == 0)
             else:
                 self.start(queued, slot, row, record, last, host)
-                if self.prep_manifest(queued.task):
-                    take_cpu(queued, host)  # it stands prepared there, even where its launch was refused
+                if any(e.get("status") == "launching" for e in self.ledger[lines:]):
+                    take_cpu(queued, host)  # its launch was attempted, so it stands prepared there even where that was refused
             if unread := self.unread.get(queued.task):
                 take(queued, unread)
                 continue  # THE FILL (the header): the task waits on its box, whose place it keeps

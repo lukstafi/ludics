@@ -1142,19 +1142,38 @@ class Queue(DriveCase):
         self.site()
         self.queue({"task": "t50", "profile": "sol"}, {"task": "t51", "profile": "sol"}, {"task": "t52", "profile": "sol", "host": "far"},
                    capacity={"far": 3})
-        self.manifest("t50", "far", B)  # what its prep leaves
         with self.world():
             self.rc["wave launch"], self.out["wave launch"] = 1, "WAVE LAUNCH REFUSED t50: unit\n"
             self.once()
             self.assertEqual(self.started(), [("t50", "far"), ("t52", "far")], "t50 stands prepared on far, whose one CPU place it has")
 
-    def test_a_task_whose_prep_was_refused_leaves_its_cpu_place_in_the_same_pass(self) -> None:
+    def test_a_task_whose_prep_failed_leaves_its_cpu_place_in_the_same_pass(self) -> None:
         self.site()
         self.queue({"task": "t50", "profile": "sol"}, {"task": "t51", "profile": "sol"}, capacity={"far": 3})
-        self.rc["wave prep"], self.out["wave prep"] = 1, "WAVE PREP REFUSED t50: a rival PR\n"
+        self.rc["wave prep"], self.out["wave prep"] = 1, "WAVE PREP REFUSED t50: unit\n"
+        for left in ("nothing", "a partial manifest"):
+            with self.subTest(left), self.world():
+                shutil.rmtree(os.path.join(self.wavedir, "logs"), ignore_errors=True)
+                if left != "nothing":
+                    self.manifest("t50", "far", B)  # with no row: the prep stopped between the two
+                self.once()
+                self.assertEqual(self.started(), [("t50", "far"), ("t51", "far")], "no launch of t50 was attempted")
+
+    def test_an_interrupted_un_prepare_takes_no_cpu_place_on_another_box_than_its_own(self) -> None:
+        """Its row is gone, so a fresh placement picks far; what it waits on is mac, which its manifest names."""
+        self.site()
+        self.manifest("t50", "mac", B)
+        path = os.path.join(self.wavedir, "prep", "t50.json")
+        with open(path, encoding="utf-8") as f:
+            manifest = json.load(f)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({**manifest, "done": ["ready", waveunprep.FENCE]}, f)
+        self.rc["wave unprep"] = waveunprep.HOST_UNREAD
+        self.queue({"task": "t50", "profile": "sol"}, {"task": "t51", "profile": "sol"}, capacity={"far": 3, "mac": 1})
         with self.world():
             self.once()
-            self.assertEqual(self.started(), [("t50", "far"), ("t51", "far")], "nothing of t50 stands on far")
+            self.assertEqual([c[1] for c in self.launched() if c[3] == "t50"], ["unprep"])
+            self.assertEqual(self.started(), [("t51", "far")])
 
     def test_the_box_with_the_most_places_free_to_the_task_is_chosen(self) -> None:
         """THE CHOICE: far has a capacity of 3 and one CPU place, so mac's two places come first."""
