@@ -103,11 +103,11 @@ THE GATES, in order; the first that fails keeps the worktree, and says why.
     worktrees kept. Looked for by a walk of the whole tree, ignored directories included, but not in the
     ``--regenerable`` directories the gate above matched, from either source: the project declared those
     rebuildable, and dune writes a ``.git`` of its own into every ``_build``. A tree the walk could not read
-    whole is kept, with what ``find`` said (ludics#2445): its first two lines and the count of the rest, each
-    line in double quotes, its middle cut out past 200 bytes (the path comes first, the reason last), a byte
-    that is no printable ASCII shown as ``?``. No message is interpreted (each system words its own), and the
-    walk is not tried again: a path that vanished under it is the one sign here of a process still at work in
-    the tree, which a second walk could pass over.
+    whole is kept, with what ``find`` said (ludics#2445), beside a repository it did find too: its first two
+    lines and the count of the rest, each line one single-quoted shell word, its middle cut out past 200 bytes
+    (the path comes first, the reason last), a byte that is no printable ASCII shown as ``?``. No message is
+    interpreted (each system words its own), and the walk is not tried again: a path that vanished under it is
+    the one sign here of a process still at work in the tree, which a second walk could pass over.
   - HEAD exactly matches a concluded record's observed_sha for this wave and row's nonempty
     worker, execution host and exact checkout (trailing slash ignored), or is on a remote branch.
     Only full lowercase object IDs qualify. Requested/resolved revisions express intent, not an
@@ -409,7 +409,7 @@ done
 quoted() {
   local line="$1"
   [ "${#line}" -le 200 ] || line="${line:0:98}...${line:$((${#line} - 99))}"
-  printf '"%s"' "$(printf '%s\n' "$line" | sed 's/[\\"]/\\&/g')"
+  printf "'%s'" "$(printf '%s\n' "$line" | sed "s/'/'\\\\''/g")"
 }
 nested="" walked="" told=""
 while IFS= read -r -d '' e; do
@@ -422,7 +422,7 @@ while IFS= read -r -d '' e; do
   esac
 done < <({ told=$(LC_ALL=C find "$wt" ${skip[@]+"${skip[@]}"} \( -iname .git -o -name HEAD \) -print0 2>&1 1>&3 3>&-); walked=$?; } 3>&1
   printf 'said=%s\0find=%s\0' "$told" "$walked")
-[ -z "$nested" ] || kept "a git repository of its own is in it: $(printf '%q' "$nested")"
+unread=""
 if [ "$walked" != 0 ]; then
   why="" n=0
   [ -z "$told" ] || while IFS= read -r e; do
@@ -430,8 +430,10 @@ if [ "$walked" != 0 ]; then
     [ "$n" -gt 2 ] || why="$why${why:+, }$(quoted "$e")"
   done < <(printf '%s\n' "$told" | LC_ALL=C tr -c ' -~\n' '?')
   [ "$n" -le 2 ] || why="$why and $((n - 2)) more line(s)"
-  kept "cannot look through all of it for a git repository of its own (find exit ${walked:-none}${why:+: $why})"
+  unread="cannot look through all of it for a git repository of its own (find exit ${walked:-none}${why:+: $why})"
 fi
+[ -z "$nested" ] || kept "a git repository of its own is in it: $(printf '%q' "$nested")${unread:+; $unread}"
+[ -z "$unread" ] || kept "$unread"
 [ "${#other[@]}" -eq 0 ] || kept "ignored data that --regenerable does not name: ${other[*]:0:3}$([ "${#other[@]}" -le 3 ] || printf ' and %s more' "$((${#other[@]} - 3))")"
 head=$(git -C "$wt" rev-parse --verify -q 'HEAD^{commit}') || kept "cannot read HEAD"
 # Exact registry evidence is sufficient even after a rebase removed the old remote branch tip.
