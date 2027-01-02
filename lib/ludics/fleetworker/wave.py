@@ -24,7 +24,7 @@ loop orphaning its run. The kit is those four, project-neutral, so a wave direct
   wave decisions <wave.json>                                                               wavedecide.py
   wave defaults --project <core>                                                           wavedefaults.py
   wave review <wave.json> <task> <pr> <sha> --kind at-open|confirm                         wavereview.py
-              [--issue <N> | --source <N>] [--acceptance measurement] [--dry-run | --posted <url> | --again]
+              [--issue <N> | --source <N>] [--acceptance measurement] [--dry-run | --posted <url> | --again | --asked <UTC>]
   wave ab <wave.json>... [--json] [--no-github]                                            waveab.py
   wave ab judge <claude|codex|gemini> --pairs <dir> --out <dir> --checkout <dir>           waveabjudge.py
                 --model <model> [--effort <e>] [--repository <owner/name>] [--pair <P..>]...
@@ -362,7 +362,7 @@ USAGE = (
     " [--posted <url>] | wave decisions <wave.json> | "
     "wave defaults --project <core> | "
     "wave review <wave.json> <task> <pr> <sha> --kind at-open|confirm [--issue <N> | --source <N>]"
-    " [--acceptance measurement] [--dry-run | --posted <url> | --again] | "
+    " [--acceptance measurement] [--dry-run | --posted <url> | --again | --asked <UTC>] | "
     "wave ab <wave.json>... [--json] [--no-github] | "
     "wave ab judge <claude|codex|gemini> --pairs <dir> --out <dir> --checkout <dir> --model <model> [--effort <effort>]"
     " [--repository <owner/name>] [--pair <P..>]... [--timeout <seconds>] | "

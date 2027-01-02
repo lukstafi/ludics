@@ -252,10 +252,14 @@ THE ANSWERS:
             ``bg-run.sh wait``. Finished with exit 0, its line names the message file the worker is
             resumed with; ``decision=unreadable`` is attention besides (the worker is resumed, the
             review is the coordinator's to read). Exit 6 marks the round interrupted and stops
-            the driver. On restart the same round runs without ``--again``, recovering its saved reply
-            if already posted. Every other unsuccessful end is attention. ``--again`` is passed
-            when the ledger holds an answered review of the same PR, kind and head in an earlier
-            turn: a new request from the worker is a new round (wavereview.py). A link to a pull
+            the driver. On restart the same round runs with the same ``--asked``, recovering its saved reply
+            if already posted. Every other unsuccessful end is attention. ``--asked`` names when the
+            turn ended, by which ``wave review`` tells a new request at a reviewed head, which is a new
+            round, from this request taken up again, which replays (wavereview.py, A NEW ROUND). It is
+            not read off this ledger, which knows nothing of a review the coordinator made by hand
+            (ludics#2406), but off a status line (``dated``), and kept in ``msgs/<turn's name>.asked``
+            before the review is started, so every restart names the same time. ``wave turn`` is the
+            same. A link to a pull
             request outside the wave's ``repository`` (compared as GitHub does, without case) is
             attention, naming both repositories: ``wave review`` would read the number in the wave's.
   handback  the PR is the row's ``pr``, else the first ``/pull/<n>`` outside the excluded blocks. The message
@@ -965,6 +969,7 @@ from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, 
 from ludics.fleetworker.farside import CODEX_ENDED
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS
+from ludics.fleetworker.loopstatement import utc
 from ludics.fleetworker.preflight import OWN_CHECKOUT
 from ludics.fleetworker.registry import (ASSIGN_ACTION_REQUIRED, as_object, box_key, displaced_workers, endpoint_boxes,
                                         RETRIED, holder_facts, inputs_problem, one_line, pending_facts)
@@ -2098,7 +2103,8 @@ class Driver:
                 self.attention(worker, turn, what.kind, f"the {what.kind} marker links pull request {what.pr} of {what.repository},"
                                                         f" and this wave's repository is {self.wave.repository}: no review started", message)
             case "review" | "confirm":
-                self.review(worker, turn, what)
+                if asked := self.asked(worker, turn) or self.dated(worker, turn):
+                    self.review(worker, turn, what, asked)
             case "handback":
                 self.handback(worker, turn, message, what)
             case "plan":
@@ -2342,11 +2348,35 @@ class Driver:
         read_log = self.call("log", worker.box, worker.name, which)
         if read_log.rc == 4:
             return None
+        return read_log if self.reread(worker, turn) is not None else None
+
+    def reread(self, worker: Worker, turn: int) -> str | None:
+        """THE RE-READ's status line (the header), or None when it does not show this turn returned."""
         again = self.reading(worker)
         if again is None or again[1] != worker.session or again[2] != turn or not RETURNED.fullmatch(again[0]) or (
                 again[0] == "IDLE" and not self.replied(again[3])):
             return None
-        return read_log
+        return again[3].string if again[3] is not None else None
+
+    def asked(self, worker: Worker, turn: int) -> str:
+        """The turn's kept request time (``dated``), "" without one."""
+        return read_text(self.turn_file(worker, turn, "asked")).strip()
+
+    def dated(self, worker: Worker, turn: int) -> str:
+        """When a returned turn asked for its review, kept for every later try of it; "" leaves it to the next
+        tick, as any status line this driver cannot read. It is this box's clock before the read, less the
+        stream's quiet time, so the two boxes' clocks are never compared. The line is one begun after another
+        had shown this turn ended: a line's quiet time is read before its count, so the first line to show a
+        count may carry the quiet time of the turn before. BOUNDARY: a review begun in the turn's last moments,
+        within the read's delay, is taken as this request's; and THE BURIED MARKER's request is dated by the
+        later turn, so a review made by hand between the two is made again."""
+        polled = now()
+        stream = STREAM.search(self.reread(worker, turn) or "")
+        if stream is None:
+            return ""
+        asked = utc(polled - int(stream.group(2)))
+        write_atomically(self.turn_file(worker, turn, "asked"), asked + "\n")
+        return asked
 
     def buried(self, worker: Worker, turn: int, message: str) -> tuple[int, str] | None:
         """THE BURIED MARKER (the header): the earlier turn to answer in this one's place and its message,
@@ -2708,11 +2738,7 @@ class Driver:
         write_atomically(out, "\n".join(lines) + again + "\n\nContinue with your task.\n")
         self.resume(worker, turn, "result", out, "; ".join(lines))
 
-    def review(self, worker: Worker, turn: int, what: Turn, *, replay: bool = False) -> None:
-        mine = (worker.name, worker.session, turn, worker.count)
-        again = not replay and any(e.get("task") == worker.task and (e.get("worker"), e.get("session"), e.get("turn"), e.get("count", "resumes")) != mine
-                    and e.get("status") == "answered" and e.get("kind") == what.kind and e.get("pr") == what.pr
-                    and e.get("sha") == what.sha for e in self.ledger)
+    def review(self, worker: Worker, turn: int, what: Turn, asked: str) -> None:
         subject: list[str] = []
         for key, flag in (("issue", "--issue"), ("source", "--source")):
             ref = REF.fullmatch(worker.fields.get(key, ""))
@@ -2724,7 +2750,7 @@ class Driver:
         os.makedirs(runs, exist_ok=True)
         helper = os.path.join(self.cfg.here, "bg-run.sh")
         rc, out, _ = execute([helper, "spawn", runs, "--", *self.gated_shim, "wave", "review", self.wave.path, worker.task, what.pr,
-                              what.sha, "--kind", kind, *subject, *acceptance, *(["--again"] if again else [])])
+                              what.sha, "--kind", kind, *subject, *acceptance, *(["--asked", asked] if asked else [])])
         where = substitution(out).splitlines()[-1] if out.strip() else ""
         if rc != 0 or not where.startswith("/"):
             return self.attention(worker, turn, what.kind, f"the review could not be started (bg-run.sh spawn exit {rc})")
@@ -2736,7 +2762,8 @@ class Driver:
             return self.collect_plan(worker, turn, last)
         where, kind = str(last.get("run", "")), str(last.get("kind"))
         if last.get("status") == "review-interrupted":
-            return self.review(worker, turn, Turn(kind, pr=last["pr"], sha=last["sha"]), replay=True)
+            # A turn with no kept time is an older driver's: a plain replay.
+            return self.review(worker, turn, Turn(kind, pr=last["pr"], sha=last["sha"]), self.asked(worker, turn))
         rc, out, _ = execute([os.path.join(self.cfg.here, "bg-run.sh"), "wait", where, "--within", "1"])
         line = substitution(out).splitlines()[-1] if out.strip() else ""
         verdict = bgrun.parse(line, rc)
@@ -2763,7 +2790,7 @@ class Driver:
             # Told before the worker is resumed and the turn made final, so no crash in between loses it.
             self.tell(worker, turn, "the review ended on no verdict line: the worker is told to ask for a confirm; the review"
                                     " is yours to read", message)
-        # pr and sha on the answered line are what a later turn's --again reads.
+        # pr and sha on the answered line are what the --again of a driver started before --asked reads.
         self.resume(worker, turn, kind, message, f"decision={decision}, resumed with {message}", pr=last.get("pr"), sha=last.get("sha"))
 
     # --- PAIRED PLANNING (the header) ---------------------------------------------------------------

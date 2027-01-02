@@ -9,7 +9,7 @@ matched inside ``blocking (1 blocking, 2 suggestions)``, and five blocking verdi
 merge. This verb is those steps, the verdict parsed:
 
     wave review <wave.json> <task> <pr> <sha> --kind at-open|confirm [--issue <N> | --source <N>]
-                [--acceptance measurement] [--dry-run | --posted <url> | --again]
+                [--acceptance measurement] [--dry-run | --posted <url> | --again | --asked <UTC>]
 
 WHAT IT DOES, in this order:
 
@@ -119,8 +119,8 @@ WHAT IT DOES, in this order:
    quoted, and a ``findings.md`` of the wave that does not quote them refuses. So a finding that lands meanwhile stays open, and so does one by an author outside
    ``TRUSTED``, which is never put in a prompt: the message says the coordinator answers it. A confirm
    after a blocking one since the at-open, its post unresolved or not, always runs the reviewer. A posted confirm of
-   this head is replayed, not reopened: a finding after it needs ``--again``, which the driver passes
-   for a second request. Comments that do not read refuse the review (exit 4).
+   this head is replayed, not reopened: a finding after it needs a new round (A NEW ROUND). Comments
+   that do not read refuse the review (exit 4).
 7. The reviewer, headless, the prompt on its stdin (``reviewer_call``). Its final message is the
    review. READ-ONLY is enforced by the CLI, not only the prompt's word, in one of two forms:
 
@@ -206,7 +206,13 @@ was lost; nothing here can tell the two apart, and the second must not buy a rev
 call replays its record, and ``--again`` starts the new round: it needs a posted record of this
 PR, kind and head, moves that record's files aside as ``<stem>.r<n>.*`` (the comment stays on the
 PR), and reviews as a first call does. Whoever resumes the worker knows which it is: a new request
-from the worker is a new round. A confirm with no record at all takes ``--again`` as a first call:
+from the worker is a new round. ``--asked <YYYY-MM-DDThh:mm:ssZ>``, the driver's form, says when the
+request was made, and the call decides under its lock: a record whose review began before then
+(``began``; ``at`` in a record without it) answered an earlier request, whoever made it, and is set
+aside for a new round; one begun since is this request's, and replays (ludics#2406). So an unposted
+review older than the request, a ``--dry-run``'s included, is not posted as its answer, and one whose
+post is ambiguous refuses until it is resolved. By hand, where no time is given, the same call
+replays and ``--again`` is yours to add. A confirm with no record at all takes ``--again`` as a first call:
 the request before it was answered with its OPEN THREADS or RED CHECKS, which its caller cannot tell
 from a review.
 
@@ -426,6 +432,8 @@ class Call:
     comments_file: str = ""  # a codex reviewer's snapshotted PR inline comments JSON (for confirm)
     answer_file: str = ""  # fresh per-invocation codex -o path (set by run_reviewer)
     model: str = ""  # the id the post is signed with, "" for the label (WHO SIGNS)
+    asked: str = ""  # --asked: when the request was made, which decides ``again`` (A NEW ROUND)
+    began: str = ""  # when the recorded review began
     confirm_round: int = 0  # a confirm's round on this PR (``confirm_round``, set by reviewed, ludics#1447)
 
     def path(self, *parts: str) -> str:
@@ -491,7 +499,7 @@ def parse(args: list[str]) -> Call:
     if len(args) < 4 or any(word.startswith("--") for word in args[:4]):
         die(f"wave review: name the wave file, the task, the PR and its head; usage: {USAGE}")
     path, task, pr, sha = args[:4]
-    opts = {"--kind": "", "--issue": "", "--source": "", "--posted": ""}
+    opts = {"--kind": "", "--issue": "", "--source": "", "--posted": "", "--asked": ""}
     acceptance_opt: str | None = None
     dry_run = again = False
     rest = args[4:]
@@ -531,6 +539,11 @@ def parse(args: list[str]) -> Call:
         die("wave review: --posted records a comment a real call left; it takes no --dry-run")
     if again and (dry_run or opts["--posted"]):
         die("wave review: --again starts a new round, to be reviewed and posted; it takes no --dry-run and no --posted")
+    if opts["--asked"] and (again or dry_run or opts["--posted"]):
+        die("wave review: --asked decides itself whether the request is a new round; it takes no --again, no --dry-run and no --posted")
+    from ludics.fleetworker.loopstatement import is_utc  # here: every fleet verb imports this module as it starts
+    if opts["--asked"] and not is_utc(opts["--asked"]):
+        die(f"wave review: --asked is a UTC time as YYYY-MM-DDThh:mm:ssZ, not {opts['--asked']!r}")
     launch, task_section, manifest_acceptance, owed = task_manifest(wave, task)
     worker_kind = launch.kind if launch is not None else wave.kind
     selected = wave.review_for(worker_kind)
@@ -543,7 +556,8 @@ def parse(args: list[str]) -> Call:
         die(f"wave review: the subject {issue_ref or source_ref!r} differs from prep for {task!r}; review the prepared subject")
     acceptance = manifest_acceptance or (acceptance_opt or "")
     return Call(wave, selected, task, pr.lstrip("#"), sha, opts["--kind"], issue_ref, source_ref, number, dry_run,
-                opts["--posted"], again, task_section, acceptance, launch.worker if launch is not None else "", owed)
+                opts["--posted"], again, task_section, acceptance, launch.worker if launch is not None else "", owed,
+                asked=opts["--asked"])
 
 
 # --- the record -----------------------------------------------------------------------------------
@@ -614,11 +628,12 @@ def write_record(
     outside = {"outside": list(call.outside)} if call.outside else {}
     rnd = {"confirm_round": call.confirm_round} if call.confirm_round else {}
     model = {"model": call.model} if call.model else {}
+    began = {"began": call.began} if call.began else {}
     write_atomically(call.stem + ".json", json.dumps({
         "task": call.task, "pr": call.pr, "kind": call.kind, "sha": call.sha, "at": utc_now(),
         "verdict": {"word": verdict.word, "blocking": verdict.blocking, "suggestions": verdict.suggestions, "line": verdict.line},
         "decision": decision_of(call.kind, verdict), "review": call.stem + ".md", "message": call.stem + ".message.md",
-        "comment": comment, "dry_run": dry_run, **acceptance, **synth, **reviewed, **attempted, **owed, **outside, **rnd, **model}, indent=1) + "\n")
+        "comment": comment, "dry_run": dry_run, **acceptance, **synth, **reviewed, **attempted, **owed, **outside, **rnd, **model, **began}, indent=1) + "\n")
 
 
 def confirm_records(call: Call) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -1458,6 +1473,13 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
         for key, expected in (("task", call.task), ("pr", call.pr), ("kind", call.kind), ("sha", call.sha)):
             if key in record and str(record[key]) != expected:
                 raise call.refused(f"existing review record {call.stem}.json belongs to {key}={record[key]!r}, not {expected!r}")
+        call.began = str(record.get("began") or record.get("at") or "")
+        if call.asked and call.began < call.asked:
+            if not record.get("comment") and record.get("post_attempted"):
+                raise call.refused(f"existing review record {call.stem}.json, made before this request, has an ambiguous"
+                                   " publication (post_attempted=true); resolve it with --posted <URL>, or remove the record"
+                                   " if nothing was posted on GitHub, then review this request")
+            call.again = True
         if call.acceptance == "measurement" and rec_acc != "measurement" and not call.again:
             raise call.refused(f"existing review record {call.stem}.json was recorded without measurement acceptance;"
                                " pass --again (if posted) or remove the unposted record to run a measurement review")
@@ -1467,13 +1489,13 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
     if call.posted and record is None:
         raise call.refused(f"--posted names a comment, and no review of this head is recorded ({call.stem}.json)")
     if (record is not None and call.kind == "at-open" and not comment and not call.posted
-            and record.get("evidence", []) != list(call.owed)):
+            and not call.again and record.get("evidence", []) != list(call.owed)):
         raise call.refused(f"existing review record {call.stem}.json declares other owed evidence than the prep manifest;"
                            " remove the unposted record to review again")
     if call.again and record is None and call.kind == "confirm":
         call.again = False  # A NEW ROUND: the request before this one was answered with its OPEN THREADS or RED CHECKS
     if call.again:
-        if not comment:
+        if not comment and not call.asked:
             raise call.refused("--again starts a new round after a posted review, and this head has none posted"
                                f" ({call.stem}.json); run the call without it")
         try:
@@ -1522,6 +1544,7 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
         call.model = str(record.get("model") or "")
         call.outside = tuple(record.get("outside") or ())
     else:
+        call.began = utc_now()
         check_head(cfg, call)
         fetch_head(call)
         earlier = at_open_record(call, posted_only=not call.dry_run) if call.kind == "confirm" else None
