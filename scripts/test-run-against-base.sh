@@ -2802,11 +2802,18 @@ long=$(printf '%09000d' 0)
 # shellcheck disable=SC2016 # expanded by the inner bash
 out=$(cd "$R/scripts" && BG_RUN_DIR="$D" RUN_AGAINST_BASE_DIR="$HTMP" bash -c 'echo "$$" >"$BG_RUN_DIR/cpid"; set -m
   for c in a b c d; do "$1" --command -- sh -c "exit 0" "$c${2//0/$c}" & done; wait' - "$RAB" "$long" 2>&1)
-whole=0
+files=("$D"/against.*)
+whole=
 for c in a b c d; do
-  ! left | grep '^run-against-base: ran: .*; exit 0$' | grep -qF " $c${long//0/$c}; on commit $base_sha (base origin/main)$at; exit 0" || whole=$((whole + 1))
+  for file in "${files[@]}"; do
+    [[ $(cat "$file") != "run-against-base: ran: "*" $c${long//0/$c}; on commit $base_sha (base origin/main)$at; exit 0" ]] || whole="$whole$c"
+  done
 done
-if [ "$whole" -eq 4 ] && [ "$(left | grep -c .)" -eq 4 ]; then ok "helpers side by side each leave their whole line"; else ko "side by side: $whole whole of $(left | grep -c .) -- $(cut -c1-300 <<<"$out")"; fi
+if [ "$whole" = abcd ] && [ "${#files[@]}" -eq 4 ]; then ok "helpers side by side each leave their whole line"; else ko "side by side: [$whole] whole in ${#files[@]} files -- $(cut -c1-300 <<<"$out")"; fi
+rm "$D"/against.* "$D/cpid"
+# shellcheck disable=SC2016 # expanded by the inner sh
+out=$(cd "$R/scripts" && BG_RUN_DIR="$D" RUN_AGAINST_BASE_DIR="$HTMP" sh -c 'echo "$$" >"$BG_RUN_DIR/cpid"; "$@"; exit "$?"' sh "$BASH" -C "$RAB" --command -- true 2>&1)
+if [ -n "$(left)" ] && [ "$(left)" = "$(tail -n 1 <<<"$out")" ]; then ok "...and so does one under noclobber"; else ko "under noclobber: [$(left)] -- $out"; fi
 rm "$D"/against.* "$D/cpid"
 sleep 300 &
 echo "$!" >"$D/cpid"

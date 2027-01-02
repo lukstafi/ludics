@@ -311,18 +311,22 @@ def another_tree(words: Sequence[str], own_tree: object = None, told: bool = Fal
                                                              " in the log name; the commit of this line is only the worktree's")]
 
 
-def against_lines(directory: str, where: str) -> list[tuple[str, bool]]:
-    """A line for each run of run-against-base.sh that ``AGAINST`` states, and one for what of it cannot be read."""
-    paths = [os.path.join(directory, name) for name in os.listdir(directory) if AGAINST.fullmatch(name)]
-    # The helper makes no link, so one there leads to another run's line, or to the log.
-    files = sorted((os.stat(path).st_mtime_ns, path) for path in paths if os.path.isfile(path) and not os.path.islink(path))
+def against_lines(directory: str, where: str) -> tuple[list[tuple[str, bool]], int]:
+    """A line for each run of run-against-base.sh that ``AGAINST`` states and one for what of it cannot be read, and how
+    many files of that name there are."""
+    try:
+        paths = [os.path.join(directory, name) for name in os.listdir(directory) if AGAINST.fullmatch(name)]
+        # The helper makes no link, so one there leads to another run's line, or to the log.
+        files = sorted((os.stat(path).st_mtime_ns, path) for path in paths if os.path.isfile(path) and not os.path.islink(path))
+    except OSError as exc:
+        return [joined([missing("whether run-against-base.sh ran", f"the run directory's files cannot be listed ({exc.strerror})"), where])], 0
     read = [found for _, path in files if (found := _AGAINST.fullmatch(text_of(directory, os.path.basename(path)) or ""))]
     told = [joined([span(found["command"]), found["exit"], plain(found["commit"]),
                     missing("the working tree its suite came from", found["tree"]) if re.search("HEAD none|unreadable$", found["tree"]) else
                     f"working tree at {found['tree']}", "as run-against-base.sh recorded its own run", where]) for found in read]
     if unread := len(files) - len(read):
         told.append(joined([missing("a run of run-against-base.sh", f"{unread} of the run directory's files `against.*` cannot be read"), where]))
-    return told
+    return told, len(files)
 
 
 def commit_facts(batch: Mapping[str, Any], why: str, told: bool) -> list[str]:
@@ -442,12 +446,12 @@ def evidence(directory: str) -> tuple[str, bool]:
     batch = runfacts.whole_run(directory)
     closing, wait = _CLOSING.fullmatch(ending[-1]), ci_wait(ending, directory)
     facts = merged_facts(closing, status, directory) if closing else ci_facts(*wait, status) if wait else []
-    against = against_lines(directory, where)
+    against, told = against_lines(directory, where)
     inner, batches = list[tuple[str, bool]](), 0
     if batch is not None:
-        facts += [*batch_facts(batch, status, directory, bool(against)), where]
+        facts += [*batch_facts(batch, status, directory, told > 0), where]
     else:
-        inner, batches = inner_lines(directory, status, where, bool(against))
+        inner, batches = inner_lines(directory, status, where, told > 0)
         if wait:
             facts.append(where)
     if not facts and not batches:

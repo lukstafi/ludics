@@ -433,10 +433,11 @@ in_run() {
   done
   return 1
 }
-# closing <status>: prints THE CLOSING LINE, and leaves it in the run directory.
+# closing <status>: prints THE CLOSING LINE, and leaves it in the run directory. Appended to the file just made,
+# which `>` would refuse under noclobber.
 closing() {
   local line="ran: $CALL; on commit $ran_on; working tree at $tree; exit $1" to
-  if in_run && to=$(mktemp "$RUN_DIR/against.XXXXXX" 2>/dev/null); then { say "$line" >"$to"; } 2>/dev/null; fi
+  if in_run && to=$(mktemp "$RUN_DIR/against.XXXXXX" 2>/dev/null); then { say "$line" >>"$to"; } 2>/dev/null; fi
   say "$line"
 }
 # mutants <dir> <verb> [args...]: the batch's mutants.py on the plan in <dir> (its `main`).
@@ -1807,7 +1808,7 @@ until wt_err=$(LANGUAGE=C git -C "$TOP" worktree add --quiet --detach "$WT" "$sh
   fi
   sleep 0.5
 done
-if [ -n "$BATCH_RUN" ]; then : >"${0%/*}/made"; elif [ -z "$CHECK_ONLY" ]; then : >"$SCRATCH/made"; fi
+if [ -n "$BATCH_RUN" ]; then : >>"${0%/*}/made"; elif [ -z "$CHECK_ONLY" ]; then : >>"$SCRATCH/made"; fi
 ADMIN=$(git -C "$WT" rev-parse --absolute-git-dir 2>/dev/null) || ADMIN=
 case "$ADMIN" in "$(git -C "$TOP" rev-parse --path-format=absolute --git-common-dir)"/worktrees/?*) ;; *) ADMIN= ;; esac
 # A sparse checkout is copied into the new worktree, and files outside its patterns would be

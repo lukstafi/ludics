@@ -433,6 +433,19 @@ class SlotBatch(treestate.Fixture):
         against.unlink()
         self.assertIn("MISSING the commit run-against-base.sh ran on: ", runevidence.evidence(self.run_dir)[0])
 
+    def test_a_run_directory_that_cannot_be_listed_keeps_its_other_facts(self) -> None:
+        line, whole = self.ran(*self.slot("true", "run-against-base.sh"))
+        self.assertFalse(whole)
+        self.addCleanup(os.chmod, self.run_dir, 0o700)
+        os.chmod(self.run_dir, 0o300)
+        if os.access(self.run_dir, os.R_OK):
+            self.skipTest("this user reads a directory of mode 300")
+        told, whole = runevidence.evidence(self.run_dir)
+        first, second = told.split("\n")
+        self.assertEqual(first, line)
+        self.assertTrue(second.startswith("MISSING whether run-against-base.sh ran: the run directory's files cannot be listed (Permission denied); "), second)
+        self.assertFalse(whole)
+
     def test_a_batch_a_script_takes_a_slot_for_is_stated_as_one_inside_the_run(self) -> None:
         # Detached from the script's own process, as a runner's supervisor is.
         batch = shlex.join(self.slot("sh", "-c", "touch new; exit 3", own=False))
