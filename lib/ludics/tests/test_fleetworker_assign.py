@@ -3266,10 +3266,12 @@ class InputDrift(AssignHarness):
         self.session.side_effect = self.adapter
         row = {**gh.pr(ref="w/2"), "state": "open", "number": 2}
         pull = "repos/o/r/pulls/2"
-        routes: dict[str, Any] = {gh.OPEN: [row], pull: row, pull + "/files?per_page=100": [{"filename": "run"}], gh.COMPARE: {"n": 0, "r": []}}
+        routes: dict[str, Any] = {gh.OPEN: [row], pull: row, pull + "/files?per_page=100": [{"filename": "run"}],
+                                  gh.COMPARE: {"n": 0, "r": [], "m": gh.BASE}}
         with FakeTool("gh") as fake, mock.patch.dict(os.environ, {"GH_HOST": "ghe.example.com"}):
             fake.route(*((When(prefix=("api", "--hostname", "github.com"), has=(path,)), Answer(stdout=json.dumps(doc)))
                          for path, doc in routes.items()),
+                       (When(prefix=("api", "--hostname", "github.com"), has=(gh.TIP,)), Answer(stdout=gh.BASE + "\n")),
                        otherwise=Answer(stdout="[]"))
             rc, _, err = self.ask(self.request("run"))
             self.assertEqual(rc, 0, err)
