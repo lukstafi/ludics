@@ -503,7 +503,47 @@ class HoldRequestKind(unittest.TestCase):
                 self.assertEqual(hold.call_args.args[5:7], (6, ["true"]))
                 self.assertEqual(out.getvalue(), "")
                 self.assertEqual(warning.getvalue(), f"EXECUTION HOLD WARNING testbox: registry unread ({reason}); kind of m"
-                                 " not checked; proceeding with hold\n")
+                                 " not checked; proceeding with hold without a release mark; check this box before concluding not-launched\n")
+
+
+class DirectRelease(unittest.TestCase):
+    def test_direct_release_precedes_launch_and_failure_only_warns(self) -> None:
+        for kind, verb in (("measurement", slot.cmd_hold), ("correctness", slot.cmd_slot)):
+            record = {"request_id": "local", "state": "launching", "request": {"kind": kind, "execution_host": "testbox"}}
+            for status in (0, 1, UNREACHABLE, OSError("transport could not start")):
+                with self.subTest(kind=kind, status=status), tempfile.TemporaryDirectory() as state:
+                    cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {
+                        "FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox", "FLEET_SLOT_STATE": state,
+                        "FLEET_BOX_CORRECTNESS_SLOTS": "testbox=1"}, host="testbox")
+                    events = mock.Mock()
+                    err = io.StringIO()
+                    options = ["--wait-window"] if kind == "correctness" else []
+                    with (mock.patch.dict(os.environ), mock.patch.object(slot, "bind_run", return_value=None),
+                          mock.patch.object(slot, "read_registry", return_value=[record]), mock.patch.object(slot, "release_waiter"),
+                          mock.patch.object(slot, "inhibitor_path"), mock.patch.object(slot, "open_hold") as opened,
+                          mock.patch.object(slot, "release_run", create=True, side_effect=[status]) as release,
+                          mock.patch.object(slot, "run_command", side_effect=cli.Exit(17)) as run,
+                          contextlib.redirect_stderr(err), self.assertRaises(cli.Exit) as caught):
+                        os.environ.pop("FLEET_SLOT_HELD", None)
+                        os.environ.pop("FLEET_MEASUREMENT_HELD", None)
+                        events.attach_mock(release, "release")
+                        events.attach_mock(run, "run")
+                        verb(cfg, ["--request", "local", *options, "--", "true"])
+                    self.assertEqual(caught.exception.rc, 17)
+                    self.assertEqual([call[0] for call in events.mock_calls], ["release", "run"])
+                    release.assert_called_once_with(cfg, "local", "testbox", slot.WINDOW_OPEN_CHECK)
+                    opened.assert_not_called()
+                    self.assertEqual("check this box before concluding not-launched" in err.getvalue(), bool(status))
+
+    def test_only_a_matching_dispatch_eligible_for_unreached_recovery_needs_a_mark(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {}, host="testbox")
+        request = {"kind": "correctness", "execution_host": "testbox"}
+        record = {"request_id": "r", "state": "launching", "request": request}
+        for over in ({"request_id": "other"}, {"state": "running"}, {"released_at": "then"}, {"window": True},
+                     {"request": dict(request, standing=True)}, {"request": dict(request, execution_host="elsewhere")},
+                     {"request": dict(request, kind="measurement")}):
+            with self.subTest(over=over):
+                self.assertIsNone(slot.direct_release(cfg, "testbox", "r", [dict(record, **over)], slot.SLOT_PREFIX))
 
 
 class ExclusiveHold(unittest.TestCase):
@@ -2498,7 +2538,7 @@ class RegistryUnread(unittest.TestCase):
                 self.assertEqual((status, slept), (4, [slot.LOOKUP_POLL]))
                 self.assertEqual(again[:-1], out)
                 self.assertIn("tried for 12s (2 reads)", again[-1])
-                self.assertEqual(out[-1] if last else out[0], last or self.DOWN)
+                self.assertEqual(out[0], last or self.DOWN)
 
     def test_a_far_side_failure_is_not_given_the_wake_hint(self) -> None:
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
@@ -2506,7 +2546,7 @@ class RegistryUnread(unittest.TestCase):
         with mock.patch.object(slot, "listing", mock.Mock(return_value=Done(1, ""))):
             unread = read_registry(cfg, "testbox")
         assert isinstance(unread, Unread)
-        self.assertNotIn("woken", " ".join(unread.lines))
+        self.assertEqual(unread.lines, ("EXECUTION SLOT REFUSED testbox: the anchor's registry could not be read",))
 
     def test_a_registry_the_anchor_could_not_read_is_exit_4_and_never_a_busy_slots(self) -> None:
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {
@@ -2516,8 +2556,8 @@ class RegistryUnread(unittest.TestCase):
             with self.subTest(why=why), mock.patch.object(slot, "listing", return_value=answer), \
                     mock.patch.object(slot, "registry_source"), contextlib.redirect_stdout(out):
                 self.assertEqual(slot.cmd_slot(cfg, ["--", "true"]), 4)
-                self.assertEqual(out.getvalue().splitlines()[-1],
-                                 f"EXECUTION SLOT REFUSED testbox: the anchor's registry {why}")
+                self.assertEqual(out.getvalue().splitlines(), [f"EXECUTION SLOT REFUSED testbox: the anchor's registry {why}",
+                                                               *(["registry error"] if answer.rc else [])])
 
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))

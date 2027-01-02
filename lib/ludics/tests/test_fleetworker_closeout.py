@@ -239,6 +239,14 @@ class NoPR(Refusing):
                     self.refuses(1, "matches 0 standing records", closeout.no_pr_payloads,
                                  CFG, "w", "t", self.records, ["a"], ["/bg"], "evidence")
 
+    def test_an_ambiguous_four_is_not_a_host_outage(self) -> None:
+        facts = ex.bg_run_facts(bg_text(said="rc=4", request=":a"))
+        with (mock.patch.object(ex, "read_run", return_value=ex.Refusal("absent", 1)),
+              mock.patch.object(ex, "read_bg_run", return_value=facts),
+              mock.patch.object(ex, "observed_sha_of", return_value=OID)):
+            self.refuses(1, "a runner may still be live on box", closeout.no_pr_payloads,
+                         CFG, "w", "t", self.records, ["a"], ["/bg"], "evidence")
+
     def test_request_bound_admission_refusal_and_its_retry_need_no_checkout_in_the_payload(self) -> None:
         self.records[0]["request"]["agent_host"] = "testbox"
         facts = ex.bg_run_facts(bg_text(said="rc=1", request=":a", refusal="EXECUTION SLOT REFUSED box: busy"))

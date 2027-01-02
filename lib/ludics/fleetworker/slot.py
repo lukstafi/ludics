@@ -211,8 +211,14 @@ brief:
   nothing and leaves the status alone. Asking for the binding makes it a condition: no such
   directory, anything already at its ``request`` (a file, a link or whatever else, the same id
   included), or a write the filesystem refuses, refuses the batch, exit 1, the command never run.
-  The boundary: the id's shape is checked and the id is not looked up here; the close-out compares
-  it with the record it concludes.
+  Binding checks the id's shape alone; the close-out compares it with the record it concludes.
+- THE DIRECT RELEASE (ludics#1636). On the execution host a slot with --request (including
+  --wait-window) after acquisition and its final check, or a non-window hold with --request
+  after drain, asks the anchor for registry.py's lease-free release before starting the command.
+  Only for its own kind and box and a dispatch the admission read still allows an unreached leg
+  to conclude. A window keeps hold-open and its leg attempt. No inference from checkout, no mark
+  for nested commands or anonymous runs. A failed write warns and proceeds, as does an ordinary
+  hold whose admission read failed: check the box before assuming such a request never ran.
 - THE GUARD (ludics-lite#317): a logind ``block`` inhibitor on sleep:idle, held by a HELPER beside
   the command (systemd-inhibit closes the descriptors of the process it runs, SIGTERMs it, and
   rewrites its exit status, so it must never wrap the batch), alive for as long as anything in the
@@ -491,10 +497,10 @@ from ludics.fleetworker import batchlog, cotenants, graces, group, holders, idle
 # HOLDER_READ is re-exported for the tests; ``read_holder`` is called by its name here, so a test
 # patching ``slot.read_holder`` reaches the drain.
 from ludics.fleetworker.slotrecord import HOLDER_READ as HOLDER_READ, Holder, read_holder, record_holder
-from ludics.fleetworker.execution import BATCH_SLOT_WAIT, field, jq_text, listing, open_hold, records_of, registry_source, same_checkout
+from ludics.fleetworker.execution import BATCH_SLOT_WAIT, field, jq_text, listing, open_hold, record_of, records_of, registry_source, release_run, same_checkout
 from ludics.fleetworker.holdrecord import RunRecord
 from ludics.fleetworker.identity import die
-from ludics.fleetworker.registry import WINDOW_START_WAIT, holder_facts, one_line
+from ludics.fleetworker.registry import WINDOW_START_WAIT, holder_facts, one_line, unreached_refusal
 from ludics.fleetworker.sshlog import not_reached, unresolved
 from ludics.fleetworker.transport import bg_run_path, substitution
 from ludics.shellquote import shell_line
@@ -1366,7 +1372,7 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
     None: no lane), ``short`` whether this batch declared ``--short``, ``cpu_on_tokens`` whether the
     box is under THE SHARED TOKENS. ``logged`` is THE BATCH LOG's, told when the slot is taken.
     ``words`` is what this process was called with, for THE RUN'S FACTS, and ``around`` the open directory of the run it is an inner batch of.
-    ``confirm`` (THE CHECK BEFORE THE HOLD) is asked once, with the slot in hand: a status and lines
+    ``confirm`` (THE CHECK BEFORE THE HOLD and THE DIRECT RELEASE) is asked once, with the slot in hand: a status and lines
     it returns give the slot back and refuse the batch."""
     order = slot_order(cap, tokens, cpu, reservation, lane, short, cpu_on_tokens)
     # The lane as this batch's class sees it: an ordinary batch kept out of a slot of its legal order.
@@ -1916,8 +1922,10 @@ def read_registry(cfg: Config, box: str, voice: Voice = SLOT_VOICE,
                       f"anchor {shlex.quote(cfg.anchor)} {'unresolved' if done.unresolved else 'unreachable'}",
                       retry_for=LOOKUP_WAIT if getattr(done, "lookup_failed", False) else 0.0)  # an older transport's has none
     if done.rc != 0:
-        return Unread(voice.unread, (substitution(done.out), f"{voice.prefix} REFUSED {box}: the anchor's registry could not be read"),
-                      f"registry read failed (exit {done.rc})")
+        # Only the first line can prove that a bg-run never launched its batch.
+        line = f"{voice.prefix} REFUSED {box}: the anchor's registry could not be read"
+        detail = substitution(done.out)
+        return Unread(voice.unread, (line, detail) if detail else (line,), f"registry read failed (exit {done.rc})")
     records = records_of(done.out)
     if records is None:
         return Unread(voice.unread, (f"{voice.prefix} REFUSED {box}: the anchor's registry did not parse",),
@@ -2587,6 +2595,28 @@ def bind_run(cfg: Config, box: str, request: str) -> str | None:
     return None
 
 
+def direct_release(cfg: Config, box: str, request: str, records: list[dict[str, Any]], prefix: str) -> Callable[[], None] | None:
+    """THE DIRECT RELEASE. Only a record still eligible for unreached recovery needs the mark."""
+    record = record_of(records, request) if request else None
+    kind = "correctness" if prefix == SLOT_PREFIX else "measurement"
+    if (record is None or record.get("window") is True or field(record, "request", "execution_host") != box
+            or field(record, "request", "kind") != kind or unreached_refusal(record)):
+        return None
+
+    def publish() -> None:
+        try:
+            rc = release_run(cfg, request, box, WINDOW_OPEN_CHECK)
+            if not rc:
+                return
+            why = f"exit {rc}"
+        except (OSError, cli.Exit) as exc:
+            why = one_line(str(exc))
+        errline(f"{prefix} WARNING {box}: release of {shlex.quote(request)} unconfirmed ({why}); proceeding;"
+                " check this box before concluding not-launched")
+
+    return publish
+
+
 def cmd_slot(cfg: Config, args: list[str], *, leg_read: LegRead | None = None) -> int:
     batch: list[batchlog.BatchLine] = []
     try:
@@ -2849,6 +2879,16 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
         read = read_registry(cfg, box, timeout=WINDOW_OPEN_CHECK, owned=True)
         return "" if isinstance(read, Unread) else outstanding_at_timeout(read, box)
 
+    publish = direct_release(cfg, box, parsed.request, records, SLOT_PREFIX) if leg_read is None else None
+    check = mine if mine is not None and mine.check else None
+
+    def confirm() -> tuple[int, Sequence[str]] | None:
+        if check is not None and (stop := hold_opened(check)) is not None:
+            return stop
+        if publish is not None:
+            publish()
+        return None
+
     # The marker as it stands now: a stale one inherited from a finished hold was cleared above.
     inside = bool(os.environ.get("FLEET_MEASUREMENT_HELD"))
     take_slot(box, directory, cap, tokens, cpu, parsed.wait, inhibitor_path(cfg), command, parsed.deadline, waiting,
@@ -2857,7 +2897,7 @@ def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: li
               own_checkout=os.path.realpath(own) if own else "",
               lane=lane_slot(cap, tokens, reservation, cpu_on_tokens), short=parsed.short, cpu_on_tokens=cpu_on_tokens,
               logged=logged, words=[cfg.script, "execution", "slot", *args], around=around,
-              confirm=functools.partial(hold_opened, mine) if mine is not None and mine.check else None)
+              confirm=confirm if check is not None or publish is not None else None)
 
 
 def outstanding_at_timeout(records: list[dict[str, Any]], box: str) -> str:
@@ -2952,7 +2992,7 @@ def cmd_hold(cfg: Config, args: list[str]) -> int:
                         f" window of {request} is known; no hold taken")
                 return records.rc
             errline(f"{HOLD_PREFIX} WARNING {box}: registry unread ({records.reason}); kind of {shlex.quote(request)} not checked;"
-                " proceeding with hold")
+                " proceeding with hold without a release mark; check this box before concluding not-launched")
         elif any(r.get("request_id") == request and field(r, "request", "kind") == "correctness" for r in records):
             cli.say(f"{HOLD_PREFIX} REFUSED {box}: {shlex.quote(request)} is a correctness request;"
                     f" run it as: execution slot --cpu --wait {BATCH_SLOT_WAIT} --wait-window -- <command>; no hold taken")
@@ -2971,6 +3011,8 @@ def cmd_hold(cfg: Config, args: list[str]) -> int:
                 if done.rc != 0:
                     raise cli.Exit(1, f"{HOLD_PREFIX} REFUSED {box}: the window's opening is not confirmed; nothing started")
             opened = publish_opening
+        elif not isinstance(records, Unread):
+            opened = direct_release(cfg, box, request, records, HOLD_PREFIX)
         directory = os.path.join(cfg.path(cfg.slot_state), box)
         try:
             os.makedirs(directory, exist_ok=True)

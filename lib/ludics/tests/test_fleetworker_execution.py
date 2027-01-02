@@ -33,6 +33,7 @@ from ludics.fleetworker.execution import (
 )
 from ludics.fleetworker.gate import integration_rows
 from ludics.fleetworker.transport import PAYLOAD_ON_FD, UNREACHABLE, Done, carried_bg_run
+from ludics.tests import test_fleetworker_leg
 from ludics.tests.fake import Answer, FakeTool, git_warning_once
 
 SHA = "a" * 40
@@ -218,7 +219,7 @@ def run_record(**over: str) -> dict[str, str]:
 
 def bg_text(**over: str) -> str:
     """FROM_BG_RUN's output for a run whose command returned 0, ``over`` replacing facts."""
-    base = {"wait": "0", "log": "1", "sentinel": "", "refusal": "", "request": "", "hold": "", "made": "1", "said": "rc=0"}
+    base = {"wait": "0", "log": "1", "sentinel": "", "refusal": "", "request": "", "hold": "", "made": "1", "end": "", "said": "rc=0"}
     base.update(over)
     return "dir=1\n" + "\n".join(f"{k}={v}" for k, v in base.items())
 
@@ -251,7 +252,7 @@ class FromBgRunFacts(unittest.TestCase):
     def test_the_facts_read_key_by_key(self) -> None:
         facts = execution.bg_run_facts(bg_text(sentinel="tests: exit: 3", said="rc=3 (finished earlier, at T)"))
         self.assertEqual(facts, {"dir": "1", "wait": "0", "log": "1", "sentinel": "tests: exit: 3", "refusal": "",
-                                 "request": "", "hold": "", "made": "1", "said": "rc=3 (finished earlier, at T)"})
+                                 "request": "", "hold": "", "made": "1", "end": "", "said": "rc=3 (finished earlier, at T)"})
         self.assertEqual(execution.bg_run_facts("dir=0"), {"dir": "0"})
         self.assertEqual(execution.bg_run_facts("dir=1\nscratch=0"), {"dir": "1", "scratch": "0"})
         # said is last and whole: what follows its `=` is the line, a `said=` inside it included.
@@ -268,7 +269,7 @@ class FromBgRunFacts(unittest.TestCase):
         for over in ({"wait": "x"}, {"wait": "03"}, {"wait": ""}, {"log": "2"}, {"sentinel": "exit: 256"},
                      {"sentinel": "exit: 01"}, {"sentinel": "a b: exit: 1"}, {"sentinel": "exit: 1 tail"},
                      {"wait": "7", "sentinel": "exit: 0"}, {"log": "0", "sentinel": "exit: 0"},
-                     {"request": ":"}, {"request": "req-1"}, {"request": "!!"}, {"request": "none"}, {"made": ""}, {"made": "2"}):
+                     {"request": ":"}, {"request": "req-1"}, {"request": "!!"}, {"request": "none"}, {"end": "yes"}, {"end": "slot", "log": "0"}, {"made": ""}, {"made": "2"}):
             self.assertIsNone(execution.bg_run_facts(bg_text(**over)), over)
         # #1063: THE RUN'S REQUEST's four readings are its whole vocabulary.
         for value in ("", "!", "?", ":req-1", ":!"):
@@ -661,6 +662,7 @@ class UnreachedLeg(unittest.TestCase):
             ("request file of another id", Done(0, bg_text(request=":leg-2", said="rc=4")), None, "has no request file naming leg-1"),
             ("no request file", Done(0, bg_text(said="rc=4")), None, "has no request file naming leg-1"),
             ("another status", Done(0, bg_text(request=":leg-1", said="rc=3")), None, "not rc=4"),
+            ("a dropped leg", Done(0, bg_text(request=":leg-1", said="rc=4", end="dropped")), None, "a runner may have started"),
             ("a runner sentinel", Done(0, bg_text(request=":leg-1", said="rc=4", sentinel="execution-leg: exit: 4")), None,
              "carries a runner sentinel"),
             ("still running", Done(0, bg_text(request=":leg-1", wait="3", said="RUNNING")), None, "RUNNING"),
@@ -887,9 +889,9 @@ class FromBgRunFarSide(unittest.TestCase):
         return self.far_at(root)
 
     def far_at(self, root: str) -> str:
-        script = "BOX=testbox\n" + execution.FROM_BG_RUN_HEAD + carried_bg_run(self.BG_RUN) + execution.FROM_BG_RUN_TAIL
+        script = "BOX=testbox\nexpand_tilde() { printf %s \"$1\"; }\n" + execution.FROM_BG_RUN_HEAD + carried_bg_run(self.BG_RUN) + execution.FROM_BG_RUN_TAIL
         done = subprocess.run(["bash", "-c", script, "far", root], capture_output=True, text=True, check=False,
-                              env={**os.environ, "BG_RUN_HEARTBEAT": "0"})
+                              env={**os.environ, "BG_RUN_HEARTBEAT": "0", "SKILLS_REPO": str(Path(self.BG_RUN).parents[2])})
         self.assertEqual(done.returncode, 0, done)  # the far side refuses nothing
         return done.stdout
 
@@ -924,6 +926,51 @@ class FromBgRunFarSide(unittest.TestCase):
                        "ordinary test output\n"):
             self.assertEqual(bg_payload(self.far(rc="1\n", log=prefix + line + "\n"))["verdict"], "fail")
         self.assertEqual(bg_payload(self.far(rc="0\n", log=line + "\n"))["verdict"], "pass")
+
+    def test_four_without_an_end_is_attention_even_after_far_slot_admission(self) -> None:
+        for log in ("", "EXECUTION SLOT testbox: slot 1 held for: test\nEXECUTION LEG UNREACHABLE testbox: dropped\n",
+                    "ssh: down\nEXECUTION SLOT UNREACHABLE hub: down\n", "runner: exit: 4 (unfinished)\n"):
+            with self.subTest(log=log):
+                reason = bg_refusal(self.far(rc="4\n", log=log))
+                self.assertIn("a runner may still be live on testbox", reason)
+                self.assertIn("--unreached-leg /runs/run-3 --request req-1 --box testbox", reason)
+                self.assertIn("conclude by JSON", reason)
+        for sentinel, verdict in (("execution-leg: exit: 4", "fail"), ("exit: 0", "fail"), ("runner: exit: 142", "timeout")):
+            self.assertEqual(bg_payload(self.far(rc="4\n", log=sentinel + "\n"))["verdict"], verdict)
+
+    def test_a_dropped_leg_cannot_borrow_its_main_or_nested_runners_sentinel(self) -> None:
+        for inner in ("exit: 0", "execution-leg: exit: 4"):
+            rc, output, diagnostic = test_fleetworker_leg.Stream().run_far(
+                f"echo '{inner}'; printf partial; exit 255\n", local=False)
+            self.assertEqual(rc, 4)
+            log = output + diagnostic
+            self.assertIn("may still be live", bg_refusal(self.far(rc="4\n", log=log)))
+            self.assertEqual(bg_payload(self.far(rc="4\n", log=log + "execution-leg: exit: 4\n"))["verdict"], "fail")
+            self.assertEqual(bg_payload(self.far(rc="1\n", log=log))["verdict"], "fail")
+
+    def test_immediate_anchor_refusals_need_four(self) -> None:
+        for word in ("UNREACHABLE", "UNRESOLVED"):
+            log = f"EXECUTION SLOT {word} hub: registry unread, no slot taken\n"
+            payload = bg_payload(self.far(rc="4\n", log=log))
+            self.assertEqual(payload["verdict"], "not-launched")
+            self.assertIn(log.strip(), payload["evidence"])
+            self.assertEqual(bg_payload(self.far(rc="1\n", log=log))["verdict"], "fail")
+            self.assertIn("rc=4", bg_refusal(self.far(rc="4\n", log=log.replace(word, word + "X"))))
+
+    def test_a_completed_slot_can_report_four_without_a_sentinel(self) -> None:
+        words = ["/fw/fleet-worker.sh", "execution", "slot", "--", "build"]
+        batch = dict(words=words, kind="slot", box="testbox", command=["build"])
+        argv = "\0".join(words) + "\0"
+        result = self.far(rc="4\n", log="", argv=argv, batch=json.dumps(batch))
+        self.assertEqual(bg_payload(result)["verdict"], "fail")
+        self.assertIn("completed slot receipt", bg_payload(result)["evidence"])
+        for content in ("", json.dumps(dict(batch, words=words[:-1])), json.dumps(dict(batch, box="other"))):
+            self.assertIn("rc=4", bg_refusal(self.far(rc="4\n", log="", argv=argv, batch=content)))
+        with tempfile.TemporaryDirectory() as root:
+            for name, value in (("rc", "4\n"), ("log", ""), ("argv", argv), ("other", json.dumps(batch))):
+                Path(root, name).write_text(value)
+            Path(root, "batch").symlink_to("other")
+            self.assertIn("rc=4", bg_refusal(self.far_at(root)))
 
     def test_the_request_file_is_read_by_its_allowlist(self) -> None:
         """#1063, THE RUN'S REQUEST: what the far side makes of ``<dir>/request``."""

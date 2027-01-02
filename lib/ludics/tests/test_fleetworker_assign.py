@@ -380,6 +380,8 @@ class Composition(unittest.TestCase):
                 text = assign.assignment_text(block("a", kind=kind), "true", SHA)
                 expected = ("run it as: an execution leg command runs as written; for a bare batch on rog, "
                             f"{form}; when <command> is the project's test runner, its own record is the run")
+                if kind == "correctness":
+                    expected += ". When the slot is bg-run.sh's direct command, add --request a before -- to mark its release"
                 self.assertEqual([line for line in text.splitlines() if line.startswith("run it as:")], [expected])
                 text = assign.assignment_text(block("a", kind=kind, checkout="/srv/a b"), "true", SHA)
                 # A slot batch that names no checkout has no commit in its record (#2402); a hold records it unasked.

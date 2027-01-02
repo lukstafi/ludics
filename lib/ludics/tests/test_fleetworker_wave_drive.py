@@ -23,7 +23,7 @@ from ludics.fleetworker.transport import Done
 from ludics.peerplan import plan
 from ludics.tests.fake import Answer, FakeTool, When
 from ludics.tests.test_fleetworker_assign import check_real_steps_refused
-from ludics.tests.test_fleetworker_execution import bg_text, run_record
+from ludics.tests.test_fleetworker_execution import bg_conclude, bg_text, run_record
 from ludics.tests.test_fleetworker_registry import registry_call, request
 from ludics.tests.wave_harness import (
     A, B, C, DriveCase, MIXED, NO_SCOPE, REVIEW_TEXT, SCRIPT, captured, git, row, wave_data,
@@ -1277,6 +1277,18 @@ class Drive(DriveCase):
         key = f"execution conclude {form}"
         self.rc[key], self.out[key] = refusal.rc, refusal.text + "\n"
         self.out[key + " stderr"] = execution.NO_RECORD + "\n" if refusal.no_record else ""
+
+    def test_four_with_a_sha_and_no_end_leaves_the_worker_at_attention(self) -> None:
+        self.message = f'EXECUTION_RESULT {{"request_id":"req-1","run":"/runs/run-3","exit":4,"observed_sha":"{A}"}}\n'
+        self.refuse("--from-run", execution.Refusal("no test record", 1, True))
+        refusal = bg_conclude(bg_text(said="rc=4"))
+        assert isinstance(refusal, execution.Refusal)
+        self.refuse("--from-bg-run", refusal)
+        with self.world():
+            out = self.once()[1]
+            self.assertIn(refusal.text, out)
+            self.assertIn("worker was NOT resumed", out)
+            self.assertNotIn("unstick", [c[0] for c in self.calls])
 
     def test_a_refused_record_keeps_its_reason_and_no_directory_is_blamed(self) -> None:
         """#2299, the sighting: the worker named the hold's record, sound but for its dirty tree."""

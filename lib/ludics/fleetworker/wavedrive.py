@@ -466,7 +466,9 @@ commit), and the worker is resumed with ``EXECUTION_CONCLUDED <id> not-launched`
 it to request again under a new id if it still needs the run -- only when the answer names that id
 and ``not-launched``. Any other answer is attention, quoting its last line: whether that leg's far
 side started is the coordinator's to find out and conclude. A result with an observed_sha, a string
-exit or another status is read as before, whatever its leg printed.
+exit or another status still takes the ordinary record readers. For a finished bg-run at rc 4,
+``--from-bg-run`` now needs an immediate slot refusal, a runner sentinel or proof the slot command
+ended (execution.py's EXIT 4). Otherwise its refusal sends the result to attention even with a SHA.
 
 THE CONFIRM, read off ``wave review``'s records of the PR that were posted (a record with no
 comment, a dry run's, is no review), the rounds ``--again`` set aside included (``<stem>.r<n>.json``:

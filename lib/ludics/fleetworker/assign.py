@@ -123,7 +123,7 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
   wrapper as ``BATCH_FORM``, the brief's batch form: ``execution slot --cpu --wait <seconds>
   --wait-window``, the seconds ``execution.BATCH_SLOT_WAIT``, the value the brief renders too, then
   ``--own-checkout`` and the block's ``checkout`` where it names one, without which the batch's record has no
-  commit (ludics#2402).
+  commit (ludics#2402). Only a slot directly under bg-run can add --request (slot.py's THE RUN'S BINDING).
 
 THE MEASUREMENT'S DEADLINE (ludics#1755). Every window this verb opens records a deadline, since a
 worker blocked on a measurement with none reads as stalled (wavedrive.py's A STALL) and a batch
@@ -1163,6 +1163,9 @@ def assignment_text(block: dict[str, Any], command: str, revision: str, placed: 
         form = ("run it as: an execution leg command runs as written; for a bare batch on "
                 f"{shlex.quote(block['execution_host'])}, {wrapper}; when <command> is the project's test runner, its own"
                 " record is the run")
+        if block["kind"] == "correctness":
+            form += (f". When the slot is bg-run.sh's direct command, add --request {shlex.quote(block['request_id'])}"
+                     " before -- to mark its release")
     return "\n".join((
         f"EXECUTION_ASSIGNED {block['request_id']}",
         f"command: {command}",

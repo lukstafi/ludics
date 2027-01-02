@@ -229,11 +229,12 @@ not a coordinator request (`transport: coordinator`, or a tip-run's mark: tip-ru
 windows-witness run their command with no leg), holding no `observed_sha`, `handle`,
 `remote_checkout` or `log`, no opened measurement hold (`hold_opened_at`), and never released; the
 payload itself carries nothing but request_id, verdict, log and evidence beside its mark. So a release and that conclusion exclude each other for the
-whole request, whichever leg, box or retry asks. The boundary: only a leg releases. A leg whose code
+whole request, whichever leg, box or retry asks. A direct slot or non-window hold with --request can also mark a
+release (slot.py's THE DIRECT RELEASE). The boundary: a leg whose code
 predates this sends its body unreleased and marks nothing; the receipt that conclusion requires
 (execution.py's THE UNREACHED LEG) keeps such a leg's own report out, and a box still serving that
-code is refreshed at close-out. A run started on the execution host itself, with no leg (an
-`execution slot`, or an `execution hold` that opens no window), marks nothing either. A plain
+code is refreshed at close-out. A direct run without a binding or whose advisory release was not confirmed may
+leave no mark. A plain
 `not-launched` is not checked. A second mark, `never_started: true` (`execution conclude <id>
 --never-started`, ludics#1752), is held to the same clauses under the same lock, but for one: the record
 may also be `reserved`, never dispatched. It rests on no leg's receipt, so it is the coordinator's word
@@ -1879,8 +1880,7 @@ def unreached_refusal(record: Record, mark: str = "unreached_leg") -> str:
     if record.get("hold_opened_at") is not None:
         return f"{identity}'s measurement hold opened at {record['hold_opened_at']}: its runner may run"
     if "released_at" in record:
-        return (f"a leg of {identity} was released to its box at {record['released_at']}: its body was sent,"
-                " so a runner may have started")
+        return f"a run of {identity} was released to its box at {record['released_at']}: a runner may have started"
     return ""
 
 
