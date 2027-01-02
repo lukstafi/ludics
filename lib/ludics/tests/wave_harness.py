@@ -253,6 +253,8 @@ class DriveCase(WaveDirCase):
         if key == "bg-run.sh spawn":
             self.review_gated = "--lease-status" in args
             return rc, self.runs + "\n", ""
+        if key == "bg-run.sh new":
+            return rc, self.runs + "\n", ""
         if key == "bg-run.sh wait":
             return rc, self.out.get(key, "rc=0\n"), ""
         if key == "execution assign" and "--status" in args and self.assign_status is not None:
@@ -288,6 +290,21 @@ class DriveCase(WaveDirCase):
     def listing(self, _cfg: Any, _waiter: Any, options: Any, *, timeout: float | None = None) -> Done:
         """The registry's read, the round's snapshot or its plain list of records: nothing in it unless a case says otherwise."""
         return Done(0, '{"records":[],"pending":[]}' if "pending" in options else "[]")
+
+    def review_log(self, decision: str, kind: str = "at-open") -> str:
+        message = f"{self.wavedir}/reviews/7-{kind}-{A[:12]}.message.md"
+        os.makedirs(self.runs, exist_ok=True)
+        with open(os.path.join(self.runs, "log"), "w") as f:
+            f.write(f"note\nWAVE REVIEW t42: o/staging#7 {kind} at {A[:8]}: verdict=x blocking=1 suggestions=0 decision={decision}"
+                    f" comment=https://x/1 message={message}\n")
+        return message
+
+    def reviewed(self, kind: str, decision: str = "confirm", text: str = f"REVIEW_POSTED 7 {A}\nVERDICT: blocking\n") -> None:
+        """A review ended, with the message ``wave review`` writes for the worker."""
+        message = self.review_log(decision, kind)
+        os.makedirs(os.path.dirname(message), exist_ok=True)
+        with open(message, "w", encoding="utf-8") as f:
+            f.write(text)
 
     def once(self) -> tuple[int, str]:
         self.calls.clear()

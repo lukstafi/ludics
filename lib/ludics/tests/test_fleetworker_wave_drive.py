@@ -31,6 +31,9 @@ from ludics.tests.wave_harness import (
 from ludics.tests.wave_harness import setUpModule as setUpModule
 
 
+REAL_EXECUTE = wavedrive.execute
+
+
 class Execute(unittest.TestCase):
     """The driver's one way to run a command, on real processes."""
 
@@ -1204,6 +1207,17 @@ class Drive(DriveCase):
                         self.assertIn("released to its box", out)
                     self.assertNotIn("unstick", [c[0] for c in self.calls])
 
+    def test_an_unreached_leg_beside_a_review_request_keeps_its_advice(self) -> None:
+        self.message = f'EXECUTION_RESULT {{"request_id":"r","run":"/runs/7","exit":4,"observed_sha":null}}\nREVIEW_REQUEST 7 {A}\n'
+        self.out["execution conclude --unreached-leg"] = '{"request_id": "r", "verdict": "not-launched"}'
+        with self.world():
+            self.once()
+            self.reviewed("at-open", text="the review\n")
+            self.once()
+            with open(self.calls[-1][4]) as f:
+                self.assertEqual(f.read(), "EXECUTION_CONCLUDED r not-launched\n\nA not-launched request ran nothing: if you still need its run,"
+                                           " send a new EXECUTION_REQUEST under a new request id.\n\nthe review\n")
+
     def test_only_an_integer_exit_4_with_no_observed_sha_is_read_as_unreached(self) -> None:
         # A runner that really exited 4 reports its SHA and is concluded off its run, as before; a
         # string exit, another status with a null SHA, and a malformed SHA keep today's readings.
@@ -1361,14 +1375,6 @@ class Drive(DriveCase):
             self.assertIn("report that record's directory as run", out)
             self.assertIn("tools/test-run.sh paths run last when the assignment itself is the project runner", out)
             self.assertNotIn("unstick", [c[0] for c in self.calls])
-
-    def review_log(self, decision: str, kind: str = "at-open") -> str:
-        message = f"{self.wavedir}/reviews/7-{kind}-{A[:12]}.message.md"
-        os.makedirs(self.runs, exist_ok=True)
-        with open(os.path.join(self.runs, "log"), "w") as f:
-            f.write(f"note\nWAVE REVIEW t42: o/staging#7 {kind} at {A[:8]}: verdict=x blocking=1 suggestions=0 decision={decision}"
-                    f" comment=https://x/1 message={message}\n")
-        return message
 
     def test_a_review_runs_beside_the_driver_and_its_message_resumes_the_worker(self) -> None:
         self.message = f"The PR is open.\n\nREVIEW_REQUEST 7 {A}\n"
@@ -1978,7 +1984,7 @@ class DriveConcluded(DriveCase):
             if form == "--from-bg-run":
                 return 1, "FROM-BG-RUN REFUSED: a test-run record\n", ""
             return self.anchor("conclude", self.reading(name, sha))
-        if call[:1] == ["unstick"] and "unstick" in argv and self.kill == "unstick":
+        if call[:1] == ["unstick"] and "unstick" in argv and self.kill == "unstick" or call[:2] == ["bg-run.sh", "spawn"] and self.kill == "spawn":
             self.kill = ""
             raise self.Killed
         return got
@@ -2111,6 +2117,177 @@ class DriveConcluded(DriveCase):
                     self.once()
                     self.assertEqual(self.calls, [], "answered: read no more")
         self.assertEqual(self.attention(), [])
+
+    # THE PAIR (the header, ludics#2415): results, then one review request.
+    ASKS = (("REVIEW", "review", "at-open"), ("CONFIRM", "confirm", "confirm"))
+
+    def verbs(self) -> list[str]:
+        return [" ".join(c[:2]) if c[0] in ("execution", "bg-run.sh") else c[0] for c in self.calls]
+
+    def test_results_then_a_review_request_are_answered_in_order_by_one_message(self) -> None:
+        answer = f"REVIEW_POSTED 7 {A}\nVERDICT: blocking\n"
+        with self.world():
+            for word, name, kind in self.ASKS:
+                with self.subTest(word=word):
+                    self.resumes += 1
+                    one, two = f"one{self.resumes}", f"two{self.resumes}"
+                    self.outstanding(one, two)
+                    self.found[two] = "fail"  # a run's verdict stops nothing
+                    self.message = f"Both ended.\n{self.result(one)}{self.result(two, '"exit":1,')}\nThe PR cites them.\n{word}_REQUEST 7 {A}\n\n"
+                    out = self.once()[1]
+                    self.assertEqual(self.verbs(), ["log", "execution conclude", "execution conclude", "bg-run.sh new", "bg-run.sh spawn"])
+                    self.assertEqual(self.calls[-1][2:7], ["--in", self.runs, "--", wavedrive.shim(self.cfg), "--lease-status"])
+                    self.assertEqual(self.calls[-1][7:], ["wave", "review", self.path, "t42", "7", A, "--kind", kind, "--issue", "42", *ASKED])
+                    self.assertEqual(self.ledger()[-2:], [(self.resumes, name, "concluded"), (self.resumes, name, "concluded-reviewing")], out)
+                    self.out["bg-run.sh wait"], self.rc["bg-run.sh wait"] = "RUNNING after 1 s of --within 1\n", 3
+                    self.assertEqual((self.once()[1], self.verbs()), ("", ["bg-run.sh wait"]))
+                    del self.out["bg-run.sh wait"], self.rc["bg-run.sh wait"]
+                    self.reviewed(kind)
+                    self.assertIn(f"{name} answered: decision=confirm, resumed with", self.once()[1])
+                    self.assertEqual(self.told(), [f"EXECUTION_CONCLUDED {one} pass\nEXECUTION_CONCLUDED {two} fail\n\n{answer}"])
+                    self.assertEqual(tally.classify(self.told()[0])[0], "routine_answers")
+                    self.assertEqual((self.once()[1], self.calls), ("", []), "answered: read no more")
+        self.assertEqual(self.attention(), [])
+
+    def test_a_pair_not_dated_yet_is_the_next_ticks_with_nothing_concluded(self) -> None:
+        self.outstanding("r")
+        self.message = f"{self.result('r')}REVIEW_REQUEST 7 {A}\n"
+        with self.world():
+            self.statuses = [self.status_line(), self.status_line().replace("3s quiet", "? quiet")]
+            self.once()
+            self.assertEqual((self.verbs(), self.state_of("r")[0]), (["log"], "launching"))
+            self.once()
+            self.assertEqual((self.verbs()[-1], self.state_of("r")[0]), ("bg-run.sh spawn", "concluded"))
+
+    def test_a_driver_stopped_inside_the_pair_concludes_nothing_twice_and_still_reviews(self) -> None:
+        """Killed between the results, and between the last conclusion and the review's start."""
+        with self.world():
+            for (word, name, kind), at in itertools.product(self.ASKS, ("two", "spawn")):
+                with self.subTest(word=word, at=at):
+                    self.resumes += 1
+                    one, two = f"one{self.resumes}", f"two{self.resumes}"
+                    self.outstanding(one, two)
+                    if at == "spawn":
+                        self.found[two] = "fail"  # against the answer's exit 0: read again, it would be attention
+                    self.message, self.kill = f"{self.result(one)}{self.result(two)}{word}_REQUEST 7 {A}\n", two if at == "two" else at
+                    with self.assertRaises(self.Killed):
+                        self.once()
+                    self.assertEqual(self.state_of(two)[0], "launching" if at == "two" else "concluded")
+                    self.once()
+                    self.assertEqual(self.verbs(), [*(["log", "execution conclude", "execution conclude", "bg-run.sh new"] if at == "two" else []),
+                                                    "bg-run.sh spawn"])
+                    self.assertEqual(self.calls[-1][2:4], ["--in", self.runs], "the directory on record")
+                    self.assertEqual(self.ledger()[-1], (self.resumes, name, "concluded-reviewing"))
+                    self.reviewed(kind, text="the review\n")
+                    self.once()
+                    self.assertEqual(self.told(), [f"EXECUTION_CONCLUDED {one} pass\nEXECUTION_CONCLUDED {two} {self.found.get(two, 'pass')}\n\nthe review\n"])
+        self.assertEqual(self.attention(), [])
+
+    def test_a_review_started_by_a_driver_that_died_before_recording_it_is_the_one_collected(self) -> None:
+        """The real bg-run.sh: the review outlives its driver, and the restart neither starts a second nor loses its answer."""
+        helper = os.path.join(self.cfg.here, "bg-run.sh")
+        for ended in (False, True):
+            with self.subTest(ended=ended), self.world():
+                self.resumes += 1
+                name, ran, go = f"r{self.resumes}", os.path.join(self.dir, f"ran{self.resumes}"), os.path.join(self.dir, f"go{self.resumes}")
+                self.outstanding(name)
+                self.message, self.kill = f"{self.result(name)}CONFIRM_REQUEST 7 {A}\n", "spawn"
+                self.reviewed("confirm", text="the review\n")
+                with open(os.path.join(self.runs, "log"), encoding="utf-8") as f:
+                    line = f.read()
+                review = ["sh", "-c", 'echo ran >> "$1"; n=0; while [ ! -e "$2" ] && [ "$n" -lt 300 ]; do sleep 0.1; n=$((n + 1)); done; printf "%s" "$3"',
+                          "sh", ran, go, line]
+
+                def real(argv: list[str], timeout: float | None = None) -> tuple[int, str, str]:
+                    if argv[0] != helper:
+                        return self.execute(argv, timeout)
+                    got = REAL_EXECUTE([*argv[:argv.index(wavedrive.shim(self.cfg))], *review] if argv[1] == "spawn" else argv)
+                    self.calls.append(["bg-run.sh", *argv[1:]])
+                    if argv[1] == "spawn" and self.kill:
+                        self.kill = ""
+                        if ended:
+                            open(go, "w").close()
+                            REAL_EXECUTE([helper, "wait", argv[3], "--within", "30"])
+                        raise self.Killed
+                    return got
+
+                with mock.patch.object(wavedrive, "execute", side_effect=real):
+                    with self.assertRaises(self.Killed):
+                        self.once()
+                    self.assertEqual(self.ledger()[-1], (self.resumes, "confirm", "concluded"))
+                    self.once()
+                    self.assertEqual((self.verbs(), self.ledger()[-1]), (["bg-run.sh spawn"], (self.resumes, "confirm", "concluded-reviewing")))
+                    self.once()
+                    self.assertEqual(self.verbs(), ["bg-run.sh wait", *(["unstick"] if ended else [])])
+                    if not ended:
+                        open(go, "w").close()
+                        for _ in range(30):
+                            if "unstick" in self.verbs():
+                                break
+                            self.once()
+                self.assertEqual(self.told(), [f"EXECUTION_CONCLUDED {name} pass\n\nthe review\n"])
+                with open(ran) as f:
+                    self.assertEqual(f.read(), "ran\n", "one review ran")
+        self.assertEqual(self.attention(), [])
+
+    def test_a_pairs_review_that_loses_the_lease_is_replayed_with_its_conclusions(self) -> None:
+        self.outstanding("r")
+        self.message = f"{self.result('r')}REVIEW_REQUEST 7 {A}\n"
+        with self.world():
+            self.once()
+            self.out["bg-run.sh wait"] = "rc=6\n"
+            self.clock += 60
+            self.assertEqual(self.once()[0], 1)
+            self.assertEqual(self.ledger()[-1], (0, "review", "concluded-review-interrupted"))
+            self.once()
+            self.assertEqual(self.verbs(), ["bg-run.sh new", "bg-run.sh spawn"], "a directory of its own")
+            self.assertEqual(self.calls[-1][-2:], ASKED, "the same request")
+            del self.out["bg-run.sh wait"]
+            self.reviewed("at-open", text="the review\n")
+            self.once()
+            self.assertEqual(self.told(), ["EXECUTION_CONCLUDED r pass\n\nthe review\n"])
+
+    def test_a_result_that_is_not_concluded_starts_no_review(self) -> None:
+        with self.world():
+            for first, done in ((True, "nothing"), (False, "EXECUTION_CONCLUDED good2 pass")):
+                with self.subTest(first=first):
+                    self.resumes += 1
+                    good, bad = f"good{self.resumes}", f"bad{self.resumes}"
+                    self.outstanding(good, bad)
+                    self.by_hand(bad, "fail")  # against the answer's exit 0
+                    self.message = "".join(map(self.result, (bad, good) if first else (good, bad))) + f"CONFIRM_REQUEST 7 {A}\n"
+                    self.once()
+                    self.assertEqual({"bg-run.sh spawn", "unstick"} & set(self.verbs()), set())
+                    self.assertIn(f"{bad} could not be concluded off /runs/{bad}", self.attention()[-1])
+                    self.assertTrue(self.attention()[-1].endswith(f"; concluded before it: {done}; the confirm the same message asks for, of #7 at {A},"
+                                                                  " was NOT started"), self.attention()[-1])
+                    self.assertEqual(self.ledger()[-1], (self.resumes, "result", "attention"))
+                    self.assertEqual((self.once()[1], self.calls), ("", []))
+
+    def test_a_pairs_review_with_no_answer_tells_the_coordinator_what_was_concluded(self) -> None:
+        link = "https://github.com/o/other/pull/"
+        with self.world():
+            for why, ask in (("links pull request 7 of o/other", link), ("could not be started (bg-run.sh spawn exit 1)", ""),
+                             ("did not end with a verdict", ""), ("and its message does not read", "")):
+                with self.subTest(why=why):
+                    self.resumes += 1
+                    name = f"r{self.resumes}"
+                    self.outstanding(name)
+                    self.message = f"{self.result(name)}REVIEW_REQUEST {ask}7 {A}\n"
+                    self.rc["bg-run.sh spawn"] = int("spawn" in why)
+                    self.once()
+                    if "verdict" in why:
+                        self.out["bg-run.sh wait"] = "rc=4\n"
+                        self.once()
+                        del self.out["bg-run.sh wait"]
+                    elif "read" in why:
+                        self.review_log("merge")  # its message file never written
+                        self.once()
+                    self.assertEqual(len(self.attention()), self.resumes)
+                    self.assertIn(why, self.attention()[-1])
+                    self.assertTrue(self.attention()[-1].endswith("; its results are concluded, and the worker has not been told:"
+                                                                  f" EXECUTION_CONCLUDED {name} pass"), self.attention()[-1])
+                    self.assertEqual((self.told(), self.ledger()[-1]), ([], (self.resumes, "review", "attention")))
 
     def test_a_driver_stopped_after_its_resume_does_not_send_it_again(self) -> None:
         """The message went out and no ledger line says so: the worker's status shows it, by A TURN's count."""
@@ -2267,6 +2444,41 @@ class DriveClaude(DriveCase):
             self.assertEqual((self.once()[1], self.calls), ("", []))
         self.assertEqual(self.tagged(), [(1, "results", "review", "reviewing"), (2, "results", "turn", "attention"),
                                          (1, "results", "review", "answered")])
+
+    def test_a_pair_stopped_before_its_review_and_outrun_still_starts_it(self) -> None:
+        """ludics#2415: the concluded line is an open review, so a newer turn does not hide it."""
+        self.message = f'EXECUTION_RESULT {{"request_id":"x","run":"/r","exit":0,"observed_sha":"{A}"}}\nREVIEW_REQUEST 7 {A}\n'
+        self.out["execution conclude --from-run"] = '{"verdict":"pass"}'
+        with self.world():
+            with mock.patch.object(wavedrive.Driver, "review", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                self.once()
+            self.assertEqual(self.tagged(), [(1, "results", "review", "concluded")])
+            self.results, self.message = 2, "A leftover notice.\n"
+            self.assertIn("turn 2 ended while the review turn 1 asked for still runs", self.once()[1])
+            self.assertEqual([c[:2] for c in self.calls if c[0] != "log"], [["bg-run.sh", "spawn"]])
+            self.assertEqual(self.tagged()[-1], (1, "results", "review", "concluded-reviewing"))
+
+    def test_a_pairs_answer_that_may_have_been_sent_is_never_sent_again(self) -> None:
+        """Killed after the unstick's append and before its ledger line; the worker has ended its next turn, or none."""
+        for results, said in ((2, True), (1, False)):
+            with self.subTest(results=results), self.world():
+                self.session, self.results = f"0199-{results}", 1
+                self.message = (f'EXECUTION_RESULT {{"request_id":"x","run":"/r","exit":0,"observed_sha":"{A}"}}\nCONFIRM_REQUEST 7 {A}\n')
+                self.out["execution conclude --from-run"] = '{"verdict":"pass"}'
+                self.once()
+                self.reviewed("confirm", "findings")
+                with mock.patch.object(wavedrive.Driver, "resume", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                    self.once()
+                self.assertEqual(self.tagged()[-1], (1, "results", "confirm", "concluded-relaying"))
+                self.clock = 1060.0
+                self.results, self.message = results, f"Rebutted.\nCONFIRM_REQUEST 7 {A}\n"
+                out = self.once()[1]
+                self.assertIn(f"DRIVE ATTENTION t42 turn 1 session={self.session}: the one message with the results' conclusions", out)
+                self.assertIn(".1.answered.md)", out)
+                self.assertNotIn("unstick", [c[0] for c in self.calls])
+                # The newer turn is a turn as any, its request its own.
+                self.assertEqual([c[-1] for c in self.calls if c[:2] == ["bg-run.sh", "spawn"]], ["1970-01-01T00:17:37Z"] if said else [])
+                self.assertEqual(len(self.attention()), 1 if said else 2)
 
     # THE BURIED MARKER (the header, ludics#2311).
     LATE = "That notification was a leftover wait on `run-1`.\n\nNothing changes: the `PLAN_READY` block in my previous message is my handoff.\n"

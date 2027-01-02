@@ -151,8 +151,10 @@ You will be resumed with one of:
   Alternatively, when the assigned command itself is the project's test runner, name the record
   returned by `tools/test-run.sh paths run last`. `run` below is that record's absolute directory,
   never the `runs/` parent, a plain log directory or a nested run with a different verdict.
-  As soon as it ends, before any other work, end your turn with one line:
+  As soon as it ends, before any other work, end your turn with one line for each result:
   `EXECUTION_RESULT {"request_id":"<id>","run":"<run dir>","exit":<n>,"observed_sha":"<40-hex sha that ran>"}`.
+  If a review or confirm request is already due then, a CLI worker may send it in the same message,
+  below the results, as its last line.
   For an `EXECUTION LEG UNREACHABLE` or `UNRESOLVED` leg (exit 4), give the `observed_sha=` its log printed, or
   `null` when it printed none.
   An unreported finished run holds the box's reservation and blocks a sibling.

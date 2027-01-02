@@ -8,7 +8,8 @@ The coordinator then resumes the same session with its answer. Your agent host a
 host of your own batches are both `@@HOST@@` unless your task section names a leg elsewhere.
 
 - Start every final message with its handoff marker on the first line. Send `REVIEW_REQUEST` and
-  `CONFIRM_REQUEST` as single-line messages so the marker is also the last line. Start every
+  `CONFIRM_REQUEST` as single-line messages so the marker is also the last line (only the
+  `EXECUTION_RESULT` lines of runs you still owe a report may stand before it). Start every
   hand-back turn's final message with `HANDBACK @@T@@` on its first line, with nothing before it —
   no status summary, heading, or prose — and report every `EXECUTION_RESULT` in the single-line
   JSON form from *Requests*.
