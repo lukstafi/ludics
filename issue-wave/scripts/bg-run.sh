@@ -514,8 +514,9 @@ cmd_spawn() {
   if [ -n "$made" ]; then
     dir=$parent
     need_absolute "$dir"
-    # `.new` goes only once `pid` is there (cmd_start), so in this order one of them is always seen.
-    [ -f "$dir/.new" ] || [ -e "$dir/pid" ] \
+    # `.made` is new's alone; a `pid` is not (an `execution hold --record` directory has one). `.new` goes
+    # only once `pid` is there (cmd_start), so in this order one of them is always seen.
+    [ -f "$dir/.made" ] && { [ -f "$dir/.new" ] || [ -e "$dir/pid" ]; } \
       || { say "refused: $(printf '%q' "$dir") was not allocated by new; nothing was run"; exit 2; }
   fi
   # The start runs detached, its refusals unseen: the input is settled here, and handed to it.

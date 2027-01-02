@@ -882,7 +882,9 @@ sleep 1 # a start that wrongly ran would have written its word by now
 mkdir "$TMP/in/other"
 expect "spawn --in refuses a directory new did not allocate" 2 'was not allocated by new' -- "$BG" spawn --in "$TMP/in/other" -- true
 expect "...and an absent one" 2 'was not allocated by new' -- "$BG" spawn --in "$TMP/in/absent" -- true
-[ ! -e "$TMP/in/absent" ] && [ -z "$(ls -A "$TMP/in/other")" ] && ok "...writing nothing" || ko "a refused spawn --in wrote: $(ls -A "$TMP/in" "$TMP/in/other")"
+mkdir "$TMP/in/hold"; echo 4242 > "$TMP/in/hold/pid"
+expect "...and another tool's record that holds a pid" 2 'was not allocated by new' -- "$BG" spawn --in "$TMP/in/hold" -- true
+[ "$(ls -A "$TMP/in/hold"):$(cat "$TMP/in/hold/pid")" = pid:4242 ] && [ ! -e "$TMP/in/absent" ] && [ -z "$(ls -A "$TMP/in/other")" ] && ok "...writing nothing" || ko "a refused spawn --in wrote: $(ls -A "$TMP/in" "$TMP/in/other")"
 expect "usage: spawn --in refuses a relative directory" 2 'absolute' -- "$BG" spawn --in rel/dir -- true
 expect "usage: spawn --in without -- is refused" 2 'usage:' -- "$BG" spawn --in "$d" true
 : > "$TMP/spawn-file"
