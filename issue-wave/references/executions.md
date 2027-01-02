@@ -37,9 +37,9 @@ fleet-worker.sh execution slot [--wait <seconds>] [--wait-window[=<seconds>]] [-
 ```
 
 It holds one of the box's slots for exactly as long as the command runs, and returns the
-command's own status. A waiting batch keeps its place (`slot.py`'s THE QUEUE). A refusal is a
-line beginning `EXECUTION SLOT REFUSED` that says why: exit 1, or 4 when the anchor's registry
-cannot be read. A busy one names each recorded holder, its liveness, age and `--deadline` left.
+command's status. Waiters keep their place (`slot.py`'s THE QUEUE). `EXECUTION SLOT REFUSED`
+explains exit 1 or 4 (registry unread). An unreachable anchor gives `EXECUTION SLOT UNREACHABLE`
+or `UNRESOLVED` and 4. Busy slots name holders, liveness, age and `--deadline` left.
 What the caller decides:
 
 - **`--cpu` or not.** Every batch is a GPU batch unless it declares `--cpu` (a CPU backend such as
@@ -74,9 +74,7 @@ bounds how many may be outstanding on a box, never how many runs the box carries
   bg-run.sh wait <dir>                                                                               # re-issued until rc=
   ```
 
-  `rc=<n>` is the batch's status and `<dir>/log` its output. The slot's own refusal arrives the
-  same way, as an `EXECUTION SLOT REFUSED` line in the log with its 1 or 4 in `rc=`, and nothing
-  ran. A detached batch can afford a slot's long wait, hence `<batch-wait>`, the brief's
+  `rc=<n>` records the status and `<dir>/log` the output. A slot refusal (above) means nothing ran. A detached batch can afford a slot's long wait, hence `<batch-wait>`, the brief's
   (`execution.py`'s `BATCH_SLOT_WAIT`), where the default's 600 s would fail a batch behind busy
   siblings. A [leg](#a-leg-on-another-box) or an `execution
   hold` is the same pair with `bg-run.sh spawn <parent> -- <the command>`: a leg's slot is the
@@ -446,9 +444,9 @@ unfinished run:
   from the one whose `request` file names this request, and is refused when that does not
   decide it; a box that does not answer concludes nothing. Give `--box` to read one box. `RUNNING`, `STARTING` and `DIED` are
   refused: for a `DIED` run, check that no process of it remains and conclude it by JSON
-  (`cancelled`). `STOPPED` is `cancelled`. An immediate slot refusal (`rc` 1 or 4, and the log's first line
-  `EXECUTION SLOT REFUSED ...`) concludes `not-launched`; one that comes later, or under
-  another status, needs a `not-launched` conclusion by hand.
+  (`cancelled`). `STOPPED` is `cancelled`. First-line `EXECUTION SLOT REFUSED` (1 or 4),
+  `UNREACHABLE` or `UNRESOLVED` (4) proves `not-launched`. Otherwise 4 requires a runner
+  sentinel or completed slot receipt. On refusal check the host before concluding by hand.
 
 **An integration run** (the integration loop's: [integration-loop.md](integration-loop.md)) adds
 `"integration": true` to an ordinary

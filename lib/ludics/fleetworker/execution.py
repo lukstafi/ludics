@@ -20,9 +20,18 @@ one far side for both forms that read it, ``FROM_RUN``, which prints its facts a
 each form's refusals are Python's (ludics-lite#657). A bg-run.sh directory's far side,
 ``FROM_BG_RUN_HEAD``/``_TAIL``, is the same: it prints bg-run.sh wait's exit and line and the log's
 sentinel, and ``bg_run_verdict`` refuses or maps them (ludics-lite#713). Immediate slot refusals
-are read only from the first log line's exact ``EXECUTION SLOT REFUSED `` prefix beside rc 1 or 4;
+are read only from the first log line's exact SLOT_REFUSALS prefixes: REFUSED beside rc 1 or 4,
+UNREACHABLE or UNRESOLVED beside 4;
 no scan crosses admission, progress or warning output into the batch's own text. This boundary
 covers slot-generated logs, not arbitrary unwrapped commands impersonating the slot protocol.
+
+EXIT 4 (ludics#1636). Otherwise a finished bg-run with rc 4 needs a runner sentinel or the
+completed slot's receipt: runfacts.whole_run on the execution host, matching regular, non-link
+argv and batch for that box's slot. The slot writes batch only after its command ended. As with
+run-evidence we trust the run directory and its command. An inner batch, a leg's admission text
+or a reported revision cannot vouch that a leg ended. Without that proof -- including a late
+slot refusal after ssh or wait diagnostics -- refuse to attention. Only THE UNREACHED LEG below
+can use an unsent receipt, with the registry check. A test-run or hold record keeps its own verdict.
 
 Every commit a payload names is checked before the anchor is asked (ludics-lite#561): what is read,
 where, and the outcomes are ``ludics.fleetworker.revision``'s header.
@@ -537,6 +546,9 @@ printf 'launched=%s\n' "$rhead"
 # for `bg_run_facts`, which takes no other line.
 SENTINEL = "([A-Za-z0-9._-]+: )?exit: (0|[1-9][0-9]?|1[0-9][0-9]|2[0-4][0-9]|25[0-5])"
 
+SLOT_REFUSALS = {"EXECUTION SLOT REFUSED ": (1, 4), "EXECUTION SLOT UNREACHABLE ": (4,), "EXECUTION SLOT UNRESOLVED ": (4,)}
+SLOT_PATTERNS = "|".join(shlex.quote(prefix) + "*" for prefix in SLOT_REFUSALS)
+
 # Far side of `conclude --from-bg-run`, on the box that holds the directory. It prints facts and
 # refuses nothing, as FROM_RUN does for a test-run.sh record (ludics-lite#713, after #657): every
 # refusal and the verdict are `conclude_from_bg_run`'s. bg-run.sh's own `wait <dir> --within 0`
@@ -550,17 +562,18 @@ SENTINEL = "([A-Za-z0-9._-]+: )?exit: (0|[1-9][0-9]?|1[0-9][0-9]|2[0-4][0-9]|25[
 #   log       1 when `log` is a regular file, else 0;
 #   sentinel  the LAST line of `log` that is a whole SENTINEL, or empty -- read only when wait
 #             exits 0, the one verdict whose conclusion reads it (STOPPED's does not);
-#   refusal   the first log line only, when it begins exactly EXECUTION SLOT REFUSED .
+#   refusal   the first log line only, when it begins with one of SLOT_REFUSALS.
 #             Boundary: immediate slot refusals only; never scan past progress, admission or
 #             warning lines into command output. A slot-wrapped test's own text is after its
 #             admission line. Arbitrary unwrapped programs impersonating this protocol are not
-#             authenticated here. Delayed refusals remain the wrapper's nonzero status.
+#             authenticated here. Delayed refusals are not evidence of non-launch.
 #   request   THE RUN'S REQUEST (header): empty when nothing is at `request`; `!` when something
 #             is there but is a link or no regular file; `:<line>` when it is a readable regular
 #             file of exactly one non-empty line and its newline; else `?`. Read on every verdict.
 #   hold      THE HOLD RECORD UNDER IT (header): `self` when the directory is itself a hold's record;
 #             `<count>:<name>` for the first one directly in it whose `dirty` lists a path; else empty.
 #   made      1 when `.made` is there, `bg-run.sh new`'s claim, left for the directory's life; else 0.
+#   slot      1 for EXIT 4's completed local slot, 0 otherwise (also when its reader is unavailable).
 #   said      LAST, the first line of wait's output (stdout and stderr together), as `head -n1`
 #             reads it: one line, its grammar ludics.bgrun's, read on the near side.
 FROM_BG_RUN_HEAD = r"""dir="$1"
@@ -577,7 +590,7 @@ refusal=
 if [ "$wrc" = 0 ] && [ "$log" = 1 ]; then
   sentinel=$(LC_ALL=C grep -a -E '^""" + SENTINEL + r"""$' "$dir/log" | tail -n 1)
   first=$(head -n1 "$dir/log")
-  case "$first" in 'EXECUTION SLOT REFUSED '*) refusal=$first ;; esac
+  case "$first" in """ + SLOT_PATTERNS + r""") refusal=$first ;; esac
 fi
 printf 'wait=%s\nlog=%s\nsentinel=%s\nrefusal=%s\n' "$wrc" "$log" "$sentinel" "$refusal"
 f="$dir/request"
@@ -610,7 +623,18 @@ else
 fi
 made=0; [ -e "$dir/.made" ] && made=1
 printf 'hold=%s\nmade=%s\n' "$hold" "$made"
-printf 'said=%s\n' "$said"
+slot=0
+if [ "$wrc" = 0 ] && [ "${said%% *}" = rc=4 ] && [ -z "$sentinel$refusal" ] &&
+   [ -f "$dir/batch" ] && [ ! -L "$dir/batch" ] && [ -f "$dir/argv" ] && [ ! -L "$dir/argv" ] &&
+   "$(expand_tilde "$SKILLS_REPO")/scripts/py" -c '
+import sys
+from ludics.fleetworker.runfacts import whole_run
+batch = whole_run(sys.argv[1])
+sys.exit(0 if batch and batch["kind"] == "slot" and batch.get("box") == sys.argv[2] else 1)
+' "$dir" "$BOX" </dev/null; then
+  slot=1
+fi
+printf 'slot=%s\nsaid=%s\n' "$slot" "$said"
 """
 
 
@@ -925,7 +949,7 @@ def conclude_from_run(cfg: Config, run_dir: str, request: str, box: str, sha: st
     )
 
 
-BG_RUN_KEYS = ("wait", "log", "sentinel", "refusal", "request", "hold", "made")
+BG_RUN_KEYS = ("wait", "log", "sentinel", "refusal", "request", "hold", "made", "slot")
 
 
 def bg_run_facts(text: str) -> dict[str, str] | None:
@@ -945,11 +969,12 @@ def bg_run_facts(text: str) -> dict[str, str] | None:
     facts = {key: row[len(key) + 1 :] for key, row in zip(BG_RUN_KEYS, rows[1:])}
     sentinel = facts["sentinel"]
     if not (re.fullmatch(r"0|[1-9][0-9]*", facts["wait"]) and facts["log"] in ("0", "1") and facts["made"] in ("0", "1")
+            and facts["slot"] in ("0", "1")
             and (sentinel == "" or (facts["wait"] == "0" and facts["log"] == "1"
                                     and re.fullmatch(SENTINEL, sentinel) is not None))):  # fmt: skip
         return None
     if facts["refusal"] and not (facts["wait"] == "0" and facts["log"] == "1"
-                                 and facts["refusal"].startswith("EXECUTION SLOT REFUSED ")):
+                                 and facts["refusal"].startswith(tuple(SLOT_REFUSALS))):
         return None
     if facts["request"] not in ("", "!", "?") and not re.fullmatch(r":.+", facts["request"]):
         return None
@@ -1147,6 +1172,7 @@ def conclude_from_bg_run(
     record: dict[str, Any] | None = None,
 ) -> Conclusion:
     """The conclude payload read off a bg-run.sh directory. The verdict mapping:
+      - immediate slot refusals prove non-launch; other sentinel-less fours need EXIT 4's slot receipt;
       - the code is the runner's own sentinel when the log carries one and it is nonzero, else rc --
         so a pass needs BOTH rc 0 and no nonzero sentinel;
       - 0 pass; 124 (timeout(1)) and 142 (test-run.sh's cap) timeout; 129/130/137/143 (a signal)
@@ -1177,12 +1203,19 @@ def conclude_from_bg_run(
     read = bg_run_verdict(facts, run_dir, box)
     if isinstance(read, Refusal):
         return read
-    if read.word is bgrun.Word.RC and facts["refusal"] and read.status in (1, 4):  # slot.py's THE STATUSES
+    if read.word is bgrun.Word.RC and any(
+            read.status in statuses and facts["refusal"].startswith(prefix) for prefix, statuses in SLOT_REFUSALS.items()):
         # No revision ran. Keep user evidence, but never let it erase why nothing launched.
         note = f"bg-run {run_dir} on {box}: {facts['refusal']}; batch not launched"
         return Payload(compact({"request_id": request, "verdict": "not-launched",
                                 "log": f"{box}:{run_dir}/log",
                                 "evidence": f"{evidence}; {note}" if evidence else note}))
+    if read.word is bgrun.Word.RC and read.status == 4 and not facts["sentinel"] and (box != host or facts["slot"] != "1"):
+        return Refusal(f"FROM-BG-RUN REFUSED: {shown(run_dir)} on {box}: rc=4 without a runner sentinel or completed slot"
+                       f" receipt; a runner may still be live on {host}. For an unsent leg try execution conclude"
+                       f" --unreached-leg {shown(run_dir)} --request {shown(request)} --box {box}. Otherwise check {host}"
+                       " for the run before retrying; once it ends, conclude by JSON from the log and actual revision"
+                       " (not-launched only if nothing ran)", 1)
     if read.word is bgrun.Word.STOPPED:
         verdict = "cancelled"
         note = f"bg-run {run_dir} on {box}: STOPPED by bg-run.sh stop before the command returned, no process of it left"
@@ -1190,6 +1223,8 @@ def conclude_from_bg_run(
         # rc's status as the line spells it (a leading zero is no pass), and the sentinel beside it.
         code, sentinel = facts["said"].partition(" ")[0].removeprefix("rc="), facts["sentinel"]
         note = f"bg-run {run_dir} on {box}: rc={code}"
+        if facts["slot"] == "1":
+            note += ", completed slot receipt"
         if sentinel:
             scode = sentinel.rsplit("exit: ", 1)[-1]
             note += f", runner sentinel '{sentinel}'"

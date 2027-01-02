@@ -1916,8 +1916,10 @@ def read_registry(cfg: Config, box: str, voice: Voice = SLOT_VOICE,
                       f"anchor {shlex.quote(cfg.anchor)} {'unresolved' if done.unresolved else 'unreachable'}",
                       retry_for=LOOKUP_WAIT if getattr(done, "lookup_failed", False) else 0.0)  # an older transport's has none
     if done.rc != 0:
-        return Unread(voice.unread, (substitution(done.out), f"{voice.prefix} REFUSED {box}: the anchor's registry could not be read"),
-                      f"registry read failed (exit {done.rc})")
+        # Only the first line can prove that a bg-run never launched its batch.
+        line = f"{voice.prefix} REFUSED {box}: the anchor's registry could not be read"
+        detail = substitution(done.out)
+        return Unread(voice.unread, (line, detail) if detail else (line,), f"registry read failed (exit {done.rc})")
     records = records_of(done.out)
     if records is None:
         return Unread(voice.unread, (f"{voice.prefix} REFUSED {box}: the anchor's registry did not parse",),

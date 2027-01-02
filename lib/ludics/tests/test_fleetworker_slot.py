@@ -2498,7 +2498,7 @@ class RegistryUnread(unittest.TestCase):
                 self.assertEqual((status, slept), (4, [slot.LOOKUP_POLL]))
                 self.assertEqual(again[:-1], out)
                 self.assertIn("tried for 12s (2 reads)", again[-1])
-                self.assertEqual(out[-1] if last else out[0], last or self.DOWN)
+                self.assertEqual(out[0], last or self.DOWN)
 
     def test_a_far_side_failure_is_not_given_the_wake_hint(self) -> None:
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
@@ -2506,7 +2506,7 @@ class RegistryUnread(unittest.TestCase):
         with mock.patch.object(slot, "listing", mock.Mock(return_value=Done(1, ""))):
             unread = read_registry(cfg, "testbox")
         assert isinstance(unread, Unread)
-        self.assertNotIn("woken", " ".join(unread.lines))
+        self.assertEqual(unread.lines, ("EXECUTION SLOT REFUSED testbox: the anchor's registry could not be read",))
 
     def test_a_registry_the_anchor_could_not_read_is_exit_4_and_never_a_busy_slots(self) -> None:
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {
@@ -2516,8 +2516,8 @@ class RegistryUnread(unittest.TestCase):
             with self.subTest(why=why), mock.patch.object(slot, "listing", return_value=answer), \
                     mock.patch.object(slot, "registry_source"), contextlib.redirect_stdout(out):
                 self.assertEqual(slot.cmd_slot(cfg, ["--", "true"]), 4)
-                self.assertEqual(out.getvalue().splitlines()[-1],
-                                 f"EXECUTION SLOT REFUSED testbox: the anchor's registry {why}")
+                self.assertEqual(out.getvalue().splitlines(), [f"EXECUTION SLOT REFUSED testbox: the anchor's registry {why}",
+                                                               *(["registry error"] if answer.rc else [])])
 
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))

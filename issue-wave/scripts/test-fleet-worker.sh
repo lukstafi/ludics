@@ -5500,6 +5500,13 @@ expect "the admitted batch finishes with its own failure" 0 '^rc=1' -- bash "$BG
   ok "the admitted piped batch keeps one warning" || ko "missing or repeated pipeline warning"
 grep -q '^pipeline-ran$' "$printed_dir/log" && ok "the admitted pipeline ran" || ko "the admitted pipeline did not run"
 expect "a warned pipeline printing refusal text still concludes fail" 0 '"verdict": "fail"' -- bgc bg-printed-refusal "$printed_dir"
+expect "an exit 4 without proof of completion needs attention" 1 "^FROM-BG-RUN REFUSED: .*a runner may still be live on testbox" -- \
+  bgc bg-no-end "$(bgdir dropped sh -c 'exit 4')"
+fixture_done bg-no-end
+bgreq bg-slot-four
+d=$(bgdir four "$FW" execution slot --request bg-slot-four --wait-window -- sh -c 'exit 4')
+expect "a completed slot command exiting 4 concludes fail" 0 '"verdict": "fail"' -- \
+  env FLEET_SKILLS_REPO="$TMP/dispatcher" "${FWB[@]}" execution conclude --from-bg-run "$d" --request bg-slot-four --sha "$sha"
 ok_dir=$(bgdir pass sh -c 'echo building; echo "exit: 1 (a test named exit)"; echo "x: ssh exit: 5"')
 expect "a bg-run that returned 0 concludes as pass" 0 '"verdict": "pass"' -- bgc bg-pass "$ok_dir"
 for want in "\"observed_sha\": \"$sha\"" "\"handle\": \"bg-run:testbox:$ok_dir\"" "\"log\": \"testbox:$ok_dir/log\"" \
