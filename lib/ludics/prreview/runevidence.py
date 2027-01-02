@@ -110,9 +110,9 @@ from typing import Any, cast
 from ludics import cli, proc
 from ludics.fleetworker import holdrecord, runfacts
 from ludics.fleetworker.config import DEFAULT_HOSTNAME_MAP, detect_local_box, short_hostname
+from ludics.fleetworker.farside import clear_git_repo_vars
 from ludics.prreview.core import GhSession, die, parse_ref, shell_quote
 from ludics.shellquote import shell_line
-from ludics.trackedfiles import git_env
 
 SHA = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
 TAIL = 1 << 16  # bytes of a log's end, far over THE CLOSING LINE's length
@@ -477,7 +477,10 @@ def joined(facts: list[str]) -> tuple[str, bool]:
 
 
 def carry(tested: str, current: str, base: str) -> None:
-    env = {**git_env(), "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+    env = {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+    clear_git_repo_vars(env)
+    env.pop("GIT_SHALLOW_FILE", None)
+    env.pop("GIT_GRAFT_FILE", None)
 
     def commit(label: str, ref: str) -> str:
         # Git can pick a tag over a branch and still exit 0. Require a quiet resolution even in
