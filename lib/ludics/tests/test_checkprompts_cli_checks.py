@@ -1494,6 +1494,7 @@ def brief_tree(root: str) -> None:
     write(os.path.join(root, "ship-pr", "scripts", "pr-review.sh"), "")
     write(os.path.join(root, "scripts", "run-against-base.sh"), "")
     write(os.path.join(root, "scripts", "run-bash32.sh"), "")
+    write(os.path.join(root, "scripts", "py"), "")
     write(os.path.join(root, "lib", "ludics", "README.md"), "# lib\n\n## Which suites drive each module\n")
     write(os.path.join(root, "lib", "ludics", "fleetworker", "waveprep.py"), "")
     template = os.path.join(root, "issue-wave", "templates", "native-claude")
