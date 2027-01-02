@@ -775,10 +775,11 @@ by hand past the capacities put 8 workers on a box of 4.
               coordinator's own checkout (preflight.py's THE COORDINATOR'S CHECKOUT, ludics#2179): it
               says nothing of the box, which was not asked. It shuts none and is told once for all
               tasks, until its reason changes or a launch ends otherwise (in memory).
-THE CODEX LOGIN (ludics#2446). A launch whose preflight found the box's Codex login ended says so on a stderr
-line of its own (``farside.CODEX_ENDED``) and goes on. That is attention, non-final, once per box and wave: its
-attention record names the box in ``codex_login``, which a restarted driver reads. A launch without the line
-proves no login renewed, so none re-arms it: a login that ends a second time in the wave is on launch's stderr alone.
+THE CODEX LOGIN (ludics#2446). A launch whose preflight found the box's Codex login ended goes on, and its
+``--status`` says ``codex_login: ended``. That is attention, non-final, once per box and wave: its
+attention record names the box in ``codex_login``, which a restarted driver reads. Nothing launch prints is read for
+it, and a status that does not read raises none. No later answer re-arms it: a login that ends a second time in the
+wave is on launch's stderr alone.
 A WAKE FOR A LAUNCH (ludics#1862). Only after every awake place fails, try one box with
 room whose probe exited 4 for want of an answer, in THE CHOICE's order.
 Use THE WAKE's endpoint, roster, lease,
@@ -1166,7 +1167,6 @@ def read_text(path: str) -> str:
         return ""
 
 
-CODEX_ENDED_LINE = re.compile(rf"^{CODEX_ENDED} .*$", re.M)  # THE CODEX LOGIN (the header), on a launch's stderr
 LANDED = ("merged", "done")  # the row states of an ``after`` task that let its dependents start
 # A launch its own gates refused before anything started, which may clear (THE QUEUE): the launch
 # verb's refusal, or the base gate's, which is on stderr.
@@ -3615,11 +3615,11 @@ class Driver:
         self.tell_drift(slot, queued, drift)
         return True
 
-    def codex_login(self, slot: Worker, host: str, done: Answer) -> None:
+    def codex_login(self, slot: Worker, host: str, status: dict[str, Any] | None) -> None:
         """THE CODEX LOGIN (the header)."""
-        line = CODEX_ENDED_LINE.search(done.err)
-        if line and not any(r.get("codex_login") == host for r in self.attention_records()):
-            self.tell(slot, LAUNCH, f"{line.group(0)} (said once for the box; launches there go on)", codex_login=host)
+        ended = status is not None and status.get("codex_login") == "ended"
+        if ended and not any(r.get("codex_login") == host for r in self.attention_records()):
+            self.tell(slot, LAUNCH, f"{CODEX_ENDED.format(box=host)} (said once for the box; launches there go on)", codex_login=host)
 
     def tell_drift(self, slot: Worker, queued: Queued, drift: str) -> None:
         """THE DRIVER'S CONFIG's one non-final line, said once per difference: a wave-level key's edit, the same for
@@ -3862,7 +3862,7 @@ class Driver:
                 raise
             status = read_wave_launch_status(status_file, done.rc, self.wave.wave, queued.task, host, launch_id)
         said = (substitution(done.out).splitlines() or [f"wave launch exit {done.rc}"])[-1]
-        self.codex_login(slot, host, done)
+        self.codex_login(slot, host, status)
         own_told, self.own_told = self.own_told, ""  # kept by the same refusal alone: after any other end it is told again
         if done.rc == 0:
             # PAIRED PLANNING (the header): the planner reads the tree the worker launched from. A driver

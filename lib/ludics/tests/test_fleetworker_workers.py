@@ -689,6 +689,7 @@ class LaunchBatch(unittest.TestCase):
         os.symlink(os.path.join(self.dir, "gone-worktree", "..", "reports"), self.stale)
         self.events: list[str] = []
         self.contacts: list[str] = []  # the anchor and the preflight, asked
+        self.preflight_said = "PREFLIGHT OK skills=x"
         self.modes: list[str] = []  # each start's plan_only word (PLAN ONLY)
         self.passed: list[list[str]] = []  # and its CLI args
 
@@ -727,7 +728,7 @@ class LaunchBatch(unittest.TestCase):
 
         def run_preflight(*_args: object, **_kwargs: object) -> Done:
             self.contacts.append("preflight")
-            return Done(preflight_rc, "PREFLIGHT OK skills=x")
+            return Done(preflight_rc, self.preflight_said)
 
         with (patch.object(workers, "anchor_gate", side_effect=anchor_gate) as anchor,
               patch.object(workers, "base_check", side_effect=base) as base_check,
@@ -769,6 +770,16 @@ class LaunchBatch(unittest.TestCase):
             self.assertEqual(rc, 0)
             reads, preflights = reads + base_check.call_count, preflights + preflight.call_count
         self.assertEqual((reads, preflights), (3, 3))
+
+    def test_the_status_carries_what_codex_said_of_its_login(self) -> None:
+        """ludics#2446: a field of its own, absent where no preflight of this launch passed."""
+        self.preflight_said = f"PREFLIGHT OK skills=x\n{farside.CODEX_LINE}ended: why\n"
+        for preflight_rc, want in ((0, "ended"), (1, None)):
+            with self.subTest(preflight_rc=preflight_rc):
+                rc = self.launch(self.spec("w1"), admit, preflight_rc=preflight_rc)[0]
+                read = workers.read_launch_status(self.status("w1"), rc, "box", "w1")
+                assert read is not None
+                self.assertEqual((rc, read.get("codex_login")), (preflight_rc, want))
 
     def test_a_refused_gate_refuses_the_batch_once_and_starts_nothing(self) -> None:
         """Through the real base read (gate.base_read over a checker that reads red at the tip)."""
@@ -1456,30 +1467,44 @@ class Readings(unittest.TestCase):
         self.assertEqual(preflight_note("no skills field here"), "no skills field here")
         self.assertEqual(preflight_note("PREFLIGHT OK rog skills=abc"), "PREFLIGHT OK rog skills=abc")
 
-    def test_an_ended_codex_login_is_a_line_of_its_own_and_the_launch_goes_on(self) -> None:
-        """ludics#2446: only ENDED gets the line; codex missing, silent or limited is a note, as a sleeping sibling is."""
-        spec = cast(workers.Spec, SimpleNamespace(box="box", host="box", kind="claude", extra=[], no_cross=True))
+    def test_the_codex_login_is_read_from_the_preflights_last_line_alone(self) -> None:
+        """ludics#2446: the OK line quotes ignored file names, which can spell a warning or THE CODEX LINE itself."""
         cfg = load_config("/x", {"FLEET_BOXES": "box"}, host="box")
-        ended = f"{farside.CODEX_ENDED} on box: renew it with `codex login`"
-        missing = "(local review: no codex on PATH on box)"
-        ignored = "(changes outside the served tree, ignored: .claude/draft (local review: pending).md)"
-        asleep = "(cross-box unreachable, asleep or off the network: tuf)"
-        for notes, want in (("", ""), (f"({ended})", f"{ended}\n"), (missing, f"preflight note for box/w: {missing}\n"),
-                            (f"(no polkit grant) ({ended})", f"{ended}\n"),
-                            (f"{asleep} ({ended})", f"preflight note for box/w: {asleep}\n{ended}\n"),
-                            (f"{ignored} ({ended})", f"{ended}\n"), (ignored, ""),
-                            (f"{ignored} {asleep} ({ended})", f"preflight note for box/w: {ignored} {asleep}\n{ended}\n")):
+
+        def read(notes: str, last: str) -> tuple[str, str]:
+            spec = cast(workers.Spec, SimpleNamespace(box="box", host="box", kind="claude", extra=[], no_cross=True, codex_login=""))
             said = io.StringIO()
-            with (self.subTest(notes=notes), contextlib.redirect_stderr(said),
-                  patch.object(workers, "run_preflight", return_value=Done(0, f"PREFLIGHT OK box skills=abc {notes}".strip()))):
+            with (contextlib.redirect_stderr(said),
+                  patch.object(workers, "run_preflight", return_value=Done(0, f"PREFLIGHT OK box skills=abc{notes}\n{last}\n"))):
                 self.assertIsNone(workers.launch_preflight(cfg, spec, "box/w"))
-            self.assertEqual(said.getvalue(), want)
-        for note in (f"({ended})", missing):  # and where nobody reads stderr
+            return spec.codex_login, said.getvalue()
+
+        ended = farside.CODEX_ENDED.format(box="box")
+        asleep = " (cross-box unreachable, asleep or off the network: tuf)"
+        works, over = f"{farside.CODEX_LINE}ok: it answers", f"{farside.CODEX_LINE}ended: {ended}"
+        told = f"preflight note for box/w: {ended}\n"
+        self.assertEqual(read("", works), ("ok", ""))
+        self.assertEqual(read("", over), ("ended", told))
+        self.assertEqual(read(asleep, over), ("ended", f"preflight note for box/w:{asleep}\n{told}"))
+        self.assertEqual(read("", f"{farside.CODEX_LINE}missing: no codex"), ("missing", "preflight note for box/w: no codex\n"))
+        self.assertEqual(read("", f"{farside.CODEX_LINE}unasked: not asked"), ("unasked", ""))
+        for name in (".claude/draft (CODEX LOGIN ENDED on box: pending", ".claude/draft\nCODEX LOGIN ENDED on box: pending",
+                     f".claude/draft\n{over}"):
+            ignored = f" (changes outside the served tree, ignored: {name} )"
+            with self.subTest(name=name):
+                self.assertEqual(read(ignored, works), ("ok", ""))
+                self.assertEqual(read(ignored, over), ("ended", told))
+                self.assertEqual(read(ignored + asleep, works)[0], "ok")
+
+    def test_a_codex_note_nobody_reads_stops_no_launch(self) -> None:
+        cfg = load_config("/x", {"FLEET_BOXES": "box"}, host="box")
+        for word in ("ended", "missing"):
+            spec = cast(workers.Spec, SimpleNamespace(box="box", host="box", kind="claude", extra=[], no_cross=True, codex_login=""))
             read, write = os.pipe()
             os.close(read)
             gone = open(write, "w", buffering=1)
-            with (self.subTest(gone=note), contextlib.redirect_stderr(gone),
-                  patch.object(workers, "run_preflight", return_value=Done(0, f"PREFLIGHT OK box skills=abc {note}"))):
+            with (self.subTest(word=word), contextlib.redirect_stderr(gone),
+                  patch.object(workers, "run_preflight", return_value=Done(0, f"PREFLIGHT OK box\n{farside.CODEX_LINE}{word}: why\n"))):
                 self.assertIsNone(workers.launch_preflight(cfg, spec, "box/w"))
             with contextlib.suppress(OSError):
                 gone.close()

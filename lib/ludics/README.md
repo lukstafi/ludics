@@ -1218,6 +1218,7 @@ fleetworker/farside.py:REFRESH fleetworker/farside.py:REFRESH_ARGS
     lib/ludics/tests/test_fleetworker_farargs.py
 
 fleetworker/farside.py:CODEX_ASK fleetworker/farside.py:CODEX_LOGIN fleetworker/farside.py:CODEX_ENDED
+fleetworker/farside.py:CODEX_LINE
     issue-wave/scripts/test-fleet-worker.sh preflight "launch /"
     issue-wave/scripts/test-cache-misses.py
     lib/ludics/tests/test_bash_fragments.py

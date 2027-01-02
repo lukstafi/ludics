@@ -1297,30 +1297,38 @@ except OSError:
 print(word or "unknown")
 """
 
-# The note preflight's OK line carries for a worker that is no Codex one: "" when Codex answers for the login.
-# CODEX_ENDED opens the one note that reaches the coordinator as a line of its own (workers.py, wavedrive.py).
+# What the word means, for a box. CODEX_ENDED is also the driver's attention (wavedrive.py's THE CODEX LOGIN).
+CODEX_ENDED = ("CODEX LOGIN ENDED on {box}: the local review of every worker there fails until someone renews the login on"
+               " that box with `codex login`, or over ssh with `codex login --device-auth`")
+# THE CODEX LINE: the last line of every preflight that passes, ``PREFLIGHT CODEX <word>: <text>``, where the word is
+# CODEX_ASK's, missing (no codex on PATH) or unasked. `launch` reads the word there and nowhere else: the OK line
+# before it quotes file names and other tools' answers, and nothing quoted comes after.
 # 45 s bounds the 30 s of CODEX_ASK with its two stops.
-CODEX_ENDED = "CODEX LOGIN ENDED"
+CODEX_LINE = "PREFLIGHT CODEX "
+CODEX_WORDS = ("ok", "ended", "limited", "none", "missing", "unknown", "unasked")
 CODEX_LOGIN = (
     "codex_ask=" + shlex.quote(CODEX_ASK) + r"""
-codex_login_note() {
-  tmux_run command -v codex >/dev/null 2>&1 || { printf '%s' "local review: no codex on PATH on $BOX"; return; }
-  case "$(tmux_run bounded 45 "$1" -c "$codex_ask" 30 | tail -n1)" in
-    ok) ;;
-    ended) printf '%s' """
-    + f'"{CODEX_ENDED} on $BOX: '
-    + r"""the local review of every worker there fails until someone renews the login on that box with \`codex login\`, or over ssh with \`codex login --device-auth\`" ;;
-    limited) printf '%s' "local review: codex on $BOX is over its usage limit" ;;
-    none) printf '%s' "local review: codex on $BOX has no ChatGPT login to ask about" ;;
-    *) printf '%s' "local review: codex on $BOX did not say whether its login works" ;;
-  esac
+codex_line() {
+  local word=unasked text="codex was not asked about its login"
+  if [ "$1" = ask ]; then
+    if tmux_run command -v codex >/dev/null 2>&1; then word=$(tmux_run bounded 45 "$2" -c "$codex_ask" 30 | tail -n1); else word=missing; fi
+    case "$word" in
+      ok) text="codex on $BOX answers for its login" ;;
+      ended) text=""" + '"' + CODEX_ENDED.format(box="$BOX").replace("`", "\\`") + '"' + r""" ;;
+      limited) text="no local review: codex on $BOX is over its usage limit" ;;
+      none) text="no local review: codex on $BOX has no ChatGPT login to ask about" ;;
+      missing) text="no local review: no codex on PATH on $BOX" ;;
+      *) word=unknown; text="codex on $BOX did not say whether its login works for the local review" ;;
+    esac
+  fi
+  printf '%s\n' """ + '"' + CODEX_LINE + r"""$word: $text"
 }
 """
 )
 
 # Far-side skill-freshness preflight (ludics-lite#3), after FRESHNESS, ghprobe and FLEET_PYTHON.
 # Args: PREFLIGHT_ARGS, then the CLI args. Exit 0 with a
-# PREFLIGHT OK line, 1 with the refusal. `launch` runs it on the box before every worker, so the
+# PREFLIGHT OK line and THE CODEX LINE after it, 1 with the refusal. `launch` runs it on the box before every worker, so the
 # per-launch refusal the skill promises is enforced here rather than remembered.
 PREFLIGHT_ARGS = NamedArgs("preflight", "codex probe probe_timeout fetch_timeout cross cross_timeout gh_timeout", rest=True)
 PREFLIGHT = SSH_REFUSED + CODEX_LOGIN + PREFLIGHT_ARGS.take + r"""# "$@" is now the CLI args the worker will run with (launch's `-- <args>`; ludics#539).
@@ -1680,9 +1688,8 @@ fi
 # The lock guards the checkout, and everything read from it is read. A `refresh` waits only its own fetch
 # bound for it, so a codex that hangs must not hold it.
 release_lock "$plock"; trap - EXIT
-codex_login=""
-if [ "$probe" = 1 ]; then case "$codex" in 0|gemini) codex_login=$(codex_login_note "$py") ;; esac; fi
-printf '%s\n' "PREFLIGHT OK $BOX skills=$(echo "$head" | cut -c1-9)${other:+ (changes outside the served tree, ignored: $other)}${cross_down:+ (cross-box unreachable, asleep or off the network:$cross_down)}${cross_unnamed:+ (cross-box unresolved, check the name, its ssh config entry and the name resolution on $BOX:$cross_unnamed)}${gh_down:+ (GitHub unreachable from $BOX: $gh_down)}${sleep_guard:+ ($sleep_guard)}${codex_seen:+ ($codex_seen)}${codex_login:+ ($codex_login)}"
+printf '%s\n' "PREFLIGHT OK $BOX skills=$(echo "$head" | cut -c1-9)${other:+ (changes outside the served tree, ignored: $other)}${cross_down:+ (cross-box unreachable, asleep or off the network:$cross_down)}${cross_unnamed:+ (cross-box unresolved, check the name, its ssh config entry and the name resolution on $BOX:$cross_unnamed)}${gh_down:+ (GitHub unreachable from $BOX: $gh_down)}${sleep_guard:+ ($sleep_guard)}${codex_seen:+ ($codex_seen)}"
+case "$probe:$codex" in 1:0|1:gemini) codex_line ask "$py" ;; *) codex_line no ;; esac
 """
 
 

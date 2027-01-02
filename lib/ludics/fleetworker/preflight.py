@@ -40,9 +40,9 @@ still works. It never refuses: the worker can go on, and its PR has its other re
   - A 401 alone is not taken for an ended login, since a turn may still renew the token. It is followed by
     one short ``codex exec`` turn, and only codex's own "could not be refreshed" or "sign in again" there is
     ENDED. So a model turn is spent only where a 401 was the token's alone.
-  - ENDED is a ``farside.CODEX_ENDED`` note with the box and the repair, which ``launch`` repeats as a stderr
-    line of its own and ``wave drive`` as attention. Every other answer that is not "works" (codex missing, no
-    ChatGPT login, over its limit, no answer in 30 s) is a ``local review:`` note.
+  - The answer is a word on a line of its own after the OK line (farside.py's THE CODEX LINE). ``launch`` repeats
+    its text on stderr where codex does not simply work, and puts the word in ``--status``, where ``wave drive``
+    makes ENDED attention. Codex missing, no ChatGPT login, over its limit and no answer in 30 s are notes alone.
   - It is asked last, once the checkout's lock is released: no launch or ``refresh`` waits for a slow codex.
   - Every launch asks afresh and no answer is kept, so none can be old.
   - NOT ASKED: a Codex worker's box (its live turn refuses already), the ``--native-*`` modes and
@@ -174,7 +174,7 @@ def preflight_args(cfg: Config, box: str, codex: str, probe: str, cross: str, cl
 def run_preflight(
     cfg: Config, box: str, codex: str, probe: str, cross: str, *, capture: bool = False, cli_args: list[str] | None = None
 ) -> Done:
-    """The far-side preflight on the box: exit 0 with a PREFLIGHT OK line, 1 with the refusal."""
+    """The far-side preflight on the box: exit 0 with a PREFLIGHT OK line and THE CODEX LINE, 1 with the refusal."""
     words = preflight_args(cfg, box, codex, probe, cross, cli_args or [])
     return run_on(cfg, box, preflight_script(cfg, box), words, capture=capture)
 
