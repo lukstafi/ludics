@@ -247,7 +247,6 @@ from ludics.fleetworker.execution import field, listing, records_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.inputs import DIFF, FETCH_TIMEOUT, FILES
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate
-from ludics.fleetworker.loopstatement import is_utc
 from ludics.fleetworker.takeover import gh_json
 from ludics.fleetworker.transport import run, substitution
 from ludics.fleetworker.wave import REVIEW_NAME, USAGE, Review, Wave, load_wave, utc_now
@@ -542,6 +541,7 @@ def parse(args: list[str]) -> Call:
         die("wave review: --again starts a new round, to be reviewed and posted; it takes no --dry-run and no --posted")
     if opts["--asked"] and (again or dry_run or opts["--posted"]):
         die("wave review: --asked decides itself whether the request is a new round; it takes no --again, no --dry-run and no --posted")
+    from ludics.fleetworker.loopstatement import is_utc  # here: every fleet verb imports this module as it starts
     if opts["--asked"] and not is_utc(opts["--asked"]):
         die(f"wave review: --asked is a UTC time as YYYY-MM-DDThh:mm:ssZ, not {opts['--asked']!r}")
     launch, task_section, manifest_acceptance, owed = task_manifest(wave, task)
