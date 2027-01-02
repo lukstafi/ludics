@@ -81,8 +81,8 @@ each local check, Pyright included. A `CONFIRM_REQUEST`, or the merge where ther
 the table that `scripts/py -m ludics.bash5 lukstafi/ludics#<pr>` prints once CI is green.
 
 - The local checks are preflight, Pyright, the unit modules, the controls and the Bash 3.2 runs (or
-  the words that these follow the review). A green CI job does not stand for one. Start each with
-  `execution slot --bg` or as a leg: a check with no run directory has no line.
-- The table gives each owed suite its job and link. Where it names suites with no record instead, cite
-  a green job for each (README's Tests section says how to find it). A link to the green run alone is
-  no record: its jobs may have been skipped.
+  the words that these follow the review). A green CI job does not stand for one. Run each as *Running
+  tests* says, with a run directory: a check without one has no line.
+- The table gives each owed suite its job and link, or is not printed while any suite has no record.
+  Get each suite it then names a green job (README's Tests section) and run it again, or cite a job for
+  every owed suite by hand. A link to the green run alone is no record: its jobs may have been skipped.
