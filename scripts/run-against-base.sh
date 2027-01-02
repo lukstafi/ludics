@@ -51,7 +51,7 @@
 # so a stray `--` never reaches unittest or a shell suite and exits nonzero while testing nothing
 # (#1296, #1338). So is --mutants or --check-mutants anywhere among the suite's arguments (#2325): there it
 # would be the suite's word, and the suite would run once on the base in place of the batch. No other word
-# there is looked at. BOUNDARY: the corrected command is printed only where no `--` stands before the suite's
+# there is looked at, but for A LIVE PATH below. BOUNDARY: the corrected command is printed only where no `--` stands before the suite's
 # words; beside one, the refusal says what to change. The word is refused as the value of another of the
 # suite's options too (`-k --mutants`): with no option of a batch given, the message has the `--command` form
 # that runs it. A repeated --base or --timeout: the later one wins; every --red counts.
@@ -82,6 +82,21 @@
 # batch can be told the line, A FAILED BUILD below), so the caller reads the output and shows the
 # head passing too. A runner whose last line is a trace row rather than a verdict names its
 # verdict line with --tally (below). The *.py rules below are the suite form's only.
+#
+# A LIVE PATH (#2431). An argument that is an absolute path to a tracked file of this checkout would have the
+# suite read the live working tree's file, so the run would say nothing about the base or the mutant. It is
+# refused (125) before anything runs, with the spelling from the root of the checkout, which in the run names
+# its tree's own file. So in a plain run, --mutate, --revert and a batch, and in both forms: the words after
+# the suite path and the options, those after the command's program, and those of a mutant's `args`.
+# BOUNDARY, closed: a word is read in two ways and no other,
+#   - the whole word, when it begins with `/`;
+#   - else what follows its first `=`, when that begins with `/` (`--data=/...`, `DATA=/...`).
+# The path is refused when it is, through any symlink and in whatever case the file system takes, the same
+# file (`-ef`, so a hard link too) as a regular file in this checkout's index (`git ls-files`). Accepted, and
+# the caller's to know: a file git does not track (a build output, a new file), a directory, a submodule's
+# file, another checkout's. Not looked at: a relative path, a path inside a longer word (`sh -c '... /...'`,
+# which is how a command names a live file on purpose), and what the suite itself opens. --check-mutants reads
+# the command line's words, not a mutant's `args`.
 #
 # Examples (run from the checkout root):
 #   # Targeted Python unittest (suite form; no `--` before unittest args; repeat `-k` for OR):
@@ -165,8 +180,8 @@
 # all those after the program. Each distinct list, the command line's among them when a mutant has it,
 # gets a run with no mutant, all of them before the first mutant; a mutant's cap and the lines that were
 # red already are those of its own list's run. The table then has a column more, `arguments`, before
-# `against`. The helper reads none of these words: one spelled like an option of its own, or `--`, is the
-# suite's. In the suite form a batch, of either form of file, says as it starts for which mutants the
+# `against`. The helper takes none of these words for its own: one spelled like an option of it, or `--`, is
+# the suite's. In the suite form a batch, of either form of file, says as it starts for which mutants the
 # suite has no arguments, so that all of it runs.
 # THE CAP (#2027): with no timeout given, by the flag or the variable, each mutant of a spec is
 # stopped after 5 times what the run with no mutant took, and never before 60 s
@@ -799,6 +814,31 @@ refuse_external_abs() {
   esac
   die "--command: $(printf '%q' "$prog") is not inside this checkout ($TOP); in --command mode a program with a / names a file of this checkout -- to run an external program, run it $how: $(shell_join "${fixed[@]}")"
 }
+# refuse_live_words [word...]: dies for the first word that is A LIVE PATH (header). Identity is the file's, not
+# its spelling's, which a symlink or a file system blind to case changes. A tracked symlink is passed over: the
+# file it leads to is in the list itself, or is not git's. The empty name after the list says git wrote it all.
+refuse_live_words() {
+  local word path file found whole
+  for word in "$@"; do
+    path=$word
+    [ "${path#/}" != "$path" ] || path=${word#*=}
+    [ "${path#/}" != "$path" ] && [ -f "$path" ] || continue
+    found=
+    whole=
+    while IFS= read -r -d '' file; do
+      [ -n "$file" ] || whole=1
+      [ ! -L "$TOP/$file" ] && [ "$TOP/$file" -ef "$path" ] || continue
+      # Of two hard links, the one that was named.
+      [ -n "$found" ] && [ "$TOP/$file" != "$path" ] || found=$file
+    done < <(git -C "$TOP" ls-files -z && printf '\0')
+    [ -n "$whole" ] || die "cannot list the tracked files of $(printf '%q' "$TOP"), to tell whether $(printf '%q' "$path") is one"
+    [ -n "$found" ] || continue
+    file=$found
+    # A whole word that would begin with `-` would be read as an option.
+    [ "$path" != "$word" ] || [ "${file#-}" = "$file" ] || file=./$file
+    die "the argument $(printf '%q' "$word") is a tracked file of this checkout ($(printf '%q' "$TOP")), so the run would read the live working tree's copy, not its own tree's; spell it from the root of the checkout: $(printf '%q' "${word%"$path"}$file") (where the working tree's version is meant, --also $(printf '%q' "$TOP/$found") carries it there)"
+  done
+}
 # RUN: the words before the suite's own arguments (RUN_SHOWN, when set, how the run names them).
 # A `lib/` module's runner is settled once the base worktree exists (it is the base's scripts/py,
 # when the base has one), so `interp` is left empty for it and its shebang is not read.
@@ -951,6 +991,8 @@ else
     esac
   fi
 fi
+# A batch's own run is not looked at: the batch has read its words.
+[ "$SUITE_WORDS" -gt 0 ] || refuse_live_words "$@"
 # A batch's heading names the checkout's commit in full, and whether everything in it was committed as
 # the batch started: untracked files count, whatever status.showUntrackedFiles says, and a status git
 # cannot read is never called clean. BOUNDARY: an edit made while the batch runs is the caller's own
@@ -1462,6 +1504,14 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
   BM_CAP=()
   names=$(mutants "$SCRATCH" lists) || die "cannot read the batch's plan"
   while IFS= read -r line; do BM_LIST+=("$line"); done <<<"$names"
+  for l in "${BM_LIST[@]}"; do
+    [ -e "$SCRATCH/args.$l" ] || continue
+    words=()
+    while IFS= read -r -d '' word; do words+=("$word"); done <"$SCRATCH/args.$l"
+    DIE_CTX="--mutants: mutant [$l]: "
+    refuse_live_words ${words[@]+"${words[@]}"}
+  done
+  DIE_CTX=
   [ ! -e "$SCRATCH/args.1" ] || [ -z "$CMD_MODE" ] || what="the command $(printf '%q' "$cmd_word")"
   say "batch: $nm mutant(s) of $what against $base ($short), one run each; the report follows the last"
   [ -z "$SNAP_NOTE" ] || say "batch: $SNAP_NOTE"
