@@ -218,7 +218,7 @@ def run_record(**over: str) -> dict[str, str]:
 
 def bg_text(**over: str) -> str:
     """FROM_BG_RUN's output for a run whose command returned 0, ``over`` replacing facts."""
-    base = {"wait": "0", "log": "1", "sentinel": "", "refusal": "", "request": "", "hold": "", "made": "1", "slot": "0", "said": "rc=0"}
+    base = {"wait": "0", "log": "1", "sentinel": "", "refusal": "", "request": "", "hold": "", "made": "1", "end": "", "said": "rc=0"}
     base.update(over)
     return "dir=1\n" + "\n".join(f"{k}={v}" for k, v in base.items())
 
@@ -251,7 +251,7 @@ class FromBgRunFacts(unittest.TestCase):
     def test_the_facts_read_key_by_key(self) -> None:
         facts = execution.bg_run_facts(bg_text(sentinel="tests: exit: 3", said="rc=3 (finished earlier, at T)"))
         self.assertEqual(facts, {"dir": "1", "wait": "0", "log": "1", "sentinel": "tests: exit: 3", "refusal": "",
-                                 "request": "", "hold": "", "made": "1", "slot": "0", "said": "rc=3 (finished earlier, at T)"})
+                                 "request": "", "hold": "", "made": "1", "end": "", "said": "rc=3 (finished earlier, at T)"})
         self.assertEqual(execution.bg_run_facts("dir=0"), {"dir": "0"})
         self.assertEqual(execution.bg_run_facts("dir=1\nscratch=0"), {"dir": "1", "scratch": "0"})
         # said is last and whole: what follows its `=` is the line, a `said=` inside it included.
@@ -268,7 +268,7 @@ class FromBgRunFacts(unittest.TestCase):
         for over in ({"wait": "x"}, {"wait": "03"}, {"wait": ""}, {"log": "2"}, {"sentinel": "exit: 256"},
                      {"sentinel": "exit: 01"}, {"sentinel": "a b: exit: 1"}, {"sentinel": "exit: 1 tail"},
                      {"wait": "7", "sentinel": "exit: 0"}, {"log": "0", "sentinel": "exit: 0"},
-                     {"request": ":"}, {"request": "req-1"}, {"request": "!!"}, {"request": "none"}, {"slot": "yes"}, {"made": ""}, {"made": "2"}):
+                     {"request": ":"}, {"request": "req-1"}, {"request": "!!"}, {"request": "none"}, {"end": "yes"}, {"made": ""}, {"made": "2"}):
             self.assertIsNone(execution.bg_run_facts(bg_text(**over)), over)
         # #1063: THE RUN'S REQUEST's four readings are its whole vocabulary.
         for value in ("", "!", "?", ":req-1", ":!"):
@@ -935,6 +935,15 @@ class FromBgRunFarSide(unittest.TestCase):
                 self.assertIn("conclude by JSON", reason)
         for sentinel, verdict in (("execution-leg: exit: 4", "fail"), ("exit: 0", "fail"), ("runner: exit: 142", "timeout")):
             self.assertEqual(bg_payload(self.far(rc="4\n", log=sentinel + "\n"))["verdict"], verdict)
+
+    def test_a_dropped_leg_cannot_borrow_its_main_or_nested_runners_sentinel(self) -> None:
+        drop = ("EXECUTION LEG UNREACHABLE testbox: ssh failed or the connection dropped before the leg reported;"
+                " the runner may have started there -- check the box before running the leg again\n")
+        for inner in ("exit: 0", "execution-leg: exit: 4"):
+            log = f"{inner}\npartial{drop}"
+            self.assertIn("may still be live", bg_refusal(self.far(rc="4\n", log=log)))
+            self.assertEqual(bg_payload(self.far(rc="4\n", log=log + "execution-leg: exit: 4\n"))["verdict"], "fail")
+            self.assertEqual(bg_payload(self.far(rc="1\n", log=log))["verdict"], "fail")
 
     def test_immediate_anchor_refusals_need_four(self) -> None:
         for word in ("UNREACHABLE", "UNRESOLVED"):

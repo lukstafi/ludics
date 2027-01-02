@@ -29,7 +29,10 @@ EXIT 4 (ludics#1636). Otherwise a finished bg-run with rc 4 needs a runner senti
 completed slot's receipt: runfacts.whole_run on the execution host, matching regular, non-link
 argv and batch for that box's slot. The slot writes batch only after its command ended. As with
 run-evidence we trust the run directory and its command. An inner batch, a leg's admission text
-or a reported revision cannot vouch that a leg ended. Without that proof -- including a late
+or a reported revision cannot vouch that a leg ended. A later EXECUTION LEG UNREACHABLE
+connection-loss report (leg.stream, even after unterminated output) disqualifies any preceding
+sentinel: a main runner may have ended before a control lost contact. This check can only
+withhold a verdict, never supply one. Without proof of completion -- including a late
 slot refusal after ssh or wait diagnostics -- refuse to attention. Only THE UNREACHED LEG below
 can use an unsent receipt, with the registry check. A test-run or hold record keeps its own verdict.
 
@@ -582,7 +585,7 @@ SLOT_PATTERNS = "|".join(shlex.quote(prefix) + "*" for prefix in SLOT_REFUSALS)
 #   hold      THE HOLD RECORD UNDER IT (header): `self` when the directory is itself a hold's record;
 #             `<count>:<name>` for the first one directly in it whose `dirty` lists a path; else empty.
 #   made      1 when `.made` is there, `bg-run.sh new`'s claim, left for the directory's life; else 0.
-#   slot      1 for EXIT 4's completed local slot, 0 otherwise (also when its reader is unavailable).
+#   end       EXIT 4's slot receipt, a dropped leg after any sentinel, or empty.
 #   said      LAST, the first line of wait's output (stdout and stderr together), as `head -n1`
 #             reads it: one line, its grammar ludics.bgrun's, read on the near side.
 FROM_BG_RUN_HEAD = r"""dir="$1"
@@ -596,8 +599,14 @@ said=$(head -n1 "$tmp"); rm -f "$tmp"
 log=0; [ -f "$dir/log" ] && log=1
 sentinel=
 refusal=
+end=
 if [ "$wrc" = 0 ] && [ "$log" = 1 ]; then
-  sentinel=$(LC_ALL=C grep -a -E '^""" + SENTINEL + r"""$' "$dir/log" | tail -n 1)
+  pattern='^""" + SENTINEL + r"""$'
+  if [ "${said%% *}" = rc=4 ]; then
+    pattern="$pattern|EXECUTION LEG UNREACHABLE .*: ssh failed or the connection dropped before the leg reported;"
+  fi
+  sentinel=$(LC_ALL=C grep -a -E "$pattern" "$dir/log" | tail -n 1)
+  case "$sentinel" in *'EXECUTION LEG UNREACHABLE '*) end=dropped; sentinel= ;; esac
   first=$(head -n1 "$dir/log")
   case "$first" in """ + SLOT_PATTERNS + r""") refusal=$first ;; esac
 fi
@@ -632,8 +641,7 @@ else
 fi
 made=0; [ -e "$dir/.made" ] && made=1
 printf 'hold=%s\nmade=%s\n' "$hold" "$made"
-slot=0
-if [ "$wrc" = 0 ] && [ "${said%% *}" = rc=4 ] && [ -z "$sentinel$refusal" ] &&
+if [ "$wrc" = 0 ] && [ "${said%% *}" = rc=4 ] && [ -z "$sentinel$refusal$end" ] &&
    [ -f "$dir/batch" ] && [ ! -L "$dir/batch" ] && [ -f "$dir/argv" ] && [ ! -L "$dir/argv" ] &&
    "$(expand_tilde "$SKILLS_REPO")/scripts/py" -c '
 import sys
@@ -641,9 +649,9 @@ from ludics.fleetworker.runfacts import whole_run
 batch = whole_run(sys.argv[1])
 sys.exit(0 if batch and batch["kind"] == "slot" and batch.get("box") == sys.argv[2] else 1)
 ' "$dir" "$BOX" </dev/null; then
-  slot=1
+  end=slot
 fi
-printf 'slot=%s\nsaid=%s\n' "$slot" "$said"
+printf 'end=%s\nsaid=%s\n' "$end" "$said"
 """
 
 
@@ -958,7 +966,7 @@ def conclude_from_run(cfg: Config, run_dir: str, request: str, box: str, sha: st
     )
 
 
-BG_RUN_KEYS = ("wait", "log", "sentinel", "refusal", "request", "hold", "made", "slot")
+BG_RUN_KEYS = ("wait", "log", "sentinel", "refusal", "request", "hold", "made", "end")
 
 
 def bg_run_facts(text: str) -> dict[str, str] | None:
@@ -978,7 +986,7 @@ def bg_run_facts(text: str) -> dict[str, str] | None:
     facts = {key: row[len(key) + 1 :] for key, row in zip(BG_RUN_KEYS, rows[1:])}
     sentinel = facts["sentinel"]
     if not (re.fullmatch(r"0|[1-9][0-9]*", facts["wait"]) and facts["log"] in ("0", "1") and facts["made"] in ("0", "1")
-            and facts["slot"] in ("0", "1")
+            and facts["end"] in ("", "slot", "dropped")
             and (sentinel == "" or (facts["wait"] == "0" and facts["log"] == "1"
                                     and re.fullmatch(SENTINEL, sentinel) is not None))):  # fmt: skip
         return None
@@ -1219,8 +1227,8 @@ def conclude_from_bg_run(
         return Payload(compact({"request_id": request, "verdict": "not-launched",
                                 "log": f"{box}:{run_dir}/log",
                                 "evidence": f"{evidence}; {note}" if evidence else note}))
-    if read.word is bgrun.Word.RC and read.status == 4 and not facts["sentinel"] and (box != host or facts["slot"] != "1"):
-        return Refusal(f"FROM-BG-RUN REFUSED: {shown(run_dir)} on {box}: rc=4 without a runner sentinel or completed slot"
+    if read.word is bgrun.Word.RC and read.status == 4 and not facts["sentinel"] and (box != host or facts["end"] != "slot"):
+        return Refusal(f"FROM-BG-RUN REFUSED: {shown(run_dir)} on {box}: rc=4 without a final runner sentinel or completed slot"
                        f" receipt; a runner may still be live on {host}. For an unsent leg try execution conclude"
                        f" --unreached-leg {shown(run_dir)} --request {shown(request)} --box {box}. Otherwise check {host}"
                        " for the run before retrying; once it ends, conclude by JSON from the log and actual revision"
@@ -1232,7 +1240,7 @@ def conclude_from_bg_run(
         # rc's status as the line spells it (a leading zero is no pass), and the sentinel beside it.
         code, sentinel = facts["said"].partition(" ")[0].removeprefix("rc="), facts["sentinel"]
         note = f"bg-run {run_dir} on {box}: rc={code}"
-        if facts["slot"] == "1":
+        if facts["end"] == "slot":
             note += ", completed slot receipt"
         if sentinel:
             scode = sentinel.rsplit("exit: ", 1)[-1]
@@ -1388,6 +1396,8 @@ def conclude_unreached_leg(
         return read
     if read.word is not bgrun.Word.RC or read.status != 4:
         return refused(f"{shown(run_dir)} on {box} reads {facts['said']}, not rc=4")
+    if facts["end"]:
+        return refused(f"{shown(run_dir)} on {box} records a completed slot or a dropped leg: a runner may have started")
     if facts["sentinel"]:
         return refused(f"{shown(run_dir)} on {box} carries a runner sentinel ({facts['sentinel']}): a runner ran")
     lines = [f"{RECEIPT_VERSION} {request} {host} {stage}" for stage in RECEIPT_STAGES]
