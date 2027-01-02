@@ -1693,7 +1693,9 @@ def asked_at(read: re.Match[str] | None, polled: float) -> str:
     """When a returned turn ended, for ``--asked`` (THE ANSWERS, review): ``polled``, this box's clock
     before the status read, less the stream's quiet time. The read's own delay makes that early rather
     than late, so a review of this request does not look older than it. With no quiet time it is ``polled``:
-    that may buy a review, where no time at all could pass an old verdict off as this request's."""
+    that may buy a review, where no time at all could pass an old verdict off as this request's.
+    BOUNDARY: a review begun in the last moments of the turn, within that delay, is taken as this request's; and
+    THE BURIED MARKER's request is dated by the later turn, so one made by hand between the two is made again."""
     stream = STREAM.search(read.string) if read is not None else None
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(polled - (int(stream.group(2)) if stream is not None else 0)))
 
