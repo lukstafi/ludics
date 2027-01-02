@@ -793,12 +793,11 @@ tmux_restart_advice() {
 FRESHNESS = WHOLE_STATUS + FETCH_ORIGIN + r"""# preflight_lock_wait <fetch> <probe> <gh> <cross-box> <siblings>: the seconds to wait for the lock where
 # its holder may be a preflight. It covers everything one may legitimately spend: the fetch, the live probe, one
 # cross-box timeout per sibling, since the reach probes run serially under this lock, and every
-# bounded gh call: gh's stored token, the probe (3) and the tmux server's probe (3). The constant holds
-# the 45 s of codex_login_note.
+# bounded gh call: gh's stored token, the probe (3) and the tmux server's probe (3).
 preflight_lock_wait() {
   local n=0 _s
   for _s in $5; do n=$((n + 1)); done
-  echo $(($1 + $2 + 7 * $3 + 135 + $4 * n))
+  echo $(($1 + $2 + 7 * $3 + 90 + $4 * n))
 }
 checkout_lock() {
   local gitdir
@@ -1300,7 +1299,7 @@ print(word or "unknown")
 
 # The note preflight's OK line carries for a worker that is no Codex one: "" when Codex answers for the login.
 # CODEX_ENDED opens the one note that reaches the coordinator as a line of its own (workers.py, wavedrive.py).
-# 45 s bounds the 30 s of CODEX_ASK with its two stops; preflight_lock_wait counts it.
+# 45 s bounds the 30 s of CODEX_ASK with its two stops.
 CODEX_ENDED = "CODEX LOGIN ENDED"
 CODEX_LOGIN = (
     "codex_ask=" + shlex.quote(CODEX_ASK) + r"""
@@ -1678,6 +1677,9 @@ if [ -n "$refuse" ]; then
   printf '%s\n' "PREFLIGHT REFUSED $BOX: ${refuse#; }${other:+ (changes outside the served tree, ignored: $other)}"
   exit 1
 fi
+# The lock guards the checkout, and everything read from it is read. A `refresh` waits only its own fetch
+# bound for it, so a codex that hangs must not hold it.
+release_lock "$plock"; trap - EXIT
 codex_login=""
 if [ "$probe" = 1 ]; then case "$codex" in 0|gemini) codex_login=$(codex_login_note "$py") ;; esac; fi
 printf '%s\n' "PREFLIGHT OK $BOX skills=$(echo "$head" | cut -c1-9)${other:+ (changes outside the served tree, ignored: $other)}${cross_down:+ (cross-box unreachable, asleep or off the network:$cross_down)}${cross_unnamed:+ (cross-box unresolved, check the name, its ssh config entry and the name resolution on $BOX:$cross_unnamed)}${gh_down:+ (GitHub unreachable from $BOX: $gh_down)}${sleep_guard:+ ($sleep_guard)}${codex_seen:+ ($codex_seen)}${codex_login:+ ($codex_login)}"

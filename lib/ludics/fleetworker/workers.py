@@ -103,7 +103,7 @@ from ludics.fleetworker.outputs import resolve_outputs
 from ludics.fleetworker.preflight import knob, own_checkout, run_preflight, siblings_of
 from ludics.fleetworker.revision import REPOSITORY
 from ludics.fleetworker.sshlog import no_answer, not_reached, refusal_note
-from ludics.fleetworker.transport import Done, check_box, err, fleet_name, is_local, prelude, put_file, run_on, substitution
+from ludics.fleetworker.transport import Done, aside, check_box, err, fleet_name, is_local, prelude, put_file, run_on, substitution
 from ludics.fleetworker.wavebrief import write_atomically
 
 _NAME = re.compile(r"[A-Za-z0-9._-]+")
@@ -193,7 +193,7 @@ def _unreachable(done: Done, verb: str, what: str, tail: str = "") -> int:
     return 4
 
 
-CODEX_ENDED_NOTE = re.compile(rf"\(({farside.CODEX_ENDED} [^()]*)\)")
+CODEX_NOTE = re.compile(rf" \((local review: [^()]*|{farside.CODEX_ENDED} [^()]*)\)")  # farside.CODEX_LOGIN's
 
 
 def preflight_note(pf: str) -> str:
@@ -472,11 +472,12 @@ def launch_preflight(cfg: Config, spec: Spec, label: str) -> int | None:
     # cross-box leg: a sibling that did not answer, or whose name ssh refused. Said on stderr, so
     # the LAUNCHED line stays the
     # one thing on stdout.
-    if any(note in pf for note in ("cross-box unreachable", "cross-box unresolved", "GitHub unreachable", "(local review: ")):
+    codex = CODEX_NOTE.search(pf)
+    pf = CODEX_NOTE.sub("", pf)
+    if "cross-box unreachable" in pf or "cross-box unresolved" in pf or "GitHub unreachable" in pf:
         err(f"preflight note for {label}: {preflight_note(pf)}")
-    ended = CODEX_ENDED_NOTE.search(pf)
-    if ended:
-        err(ended[1])  # a line of its own, which wavedrive.py reads (its THE CODEX LOGIN)
+    if codex:  # an ended login opens its line, which wavedrive.py reads (its THE CODEX LOGIN)
+        aside(codex[1] if codex[1].startswith(farside.CODEX_ENDED) else f"preflight note for {label}: ({codex[1]})")
     return None
 
 

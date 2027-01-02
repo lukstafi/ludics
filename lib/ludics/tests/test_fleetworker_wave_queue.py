@@ -1342,7 +1342,7 @@ class Queue(DriveCase):
             self.assertTrue(told("t50", "2 local changes"), "...as after one that started a worker and left a NOTE")
 
     def test_an_ended_codex_login_is_attention_once_for_its_box_and_stops_no_launch(self) -> None:
-        """ludics#2446, each tick a driver of its own: what was told is read from the ledger."""
+        """ludics#2446, each tick a driver of its own: what was told is read from the attention records."""
         def ended(box: str) -> str:
             return f"preflight note\n{wavedrive.CODEX_ENDED} on {box}: renew it with `codex login`\n"
 
@@ -1362,10 +1362,8 @@ class Queue(DriveCase):
             self.assertIn("CODEX LOGIN ENDED on far: renew it with `codex login`", line)
             self.assertEqual(launch("t51", "far", ended("far")), [], "once for the box, not at every launch")
             self.assertEqual(len(launch("t52", "mac", ended("mac"))), 1, "another box is told")
-            self.assertEqual(launch("t53", "far", "", rc=1), [])
-            self.assertEqual(launch("t54", "far", ended("far")), [], "a refused launch without the line says nothing of the login")
-            self.assertEqual(launch("t55", "far", ""), [])
-            self.assertEqual(len(launch("t56", "far", ended("far"), rc=1)), 1, "a login that ends again is told again, by a refused launch too")
+            self.assertEqual(launch("t53", "far", "preflight note for far/w1: (local review: codex on far did not say)\n"), [])
+            self.assertEqual(launch("t54", "far", ended("far"), rc=1), [], "a launch without the line proves no login renewed")
 
     def test_an_own_checkout_refusal_names_the_whole_checkout_whatever_the_workers_name(self) -> None:
         self.queue({"task": "t50", "profile": "sol"})

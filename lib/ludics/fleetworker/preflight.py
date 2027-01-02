@@ -43,6 +43,7 @@ still works. It never refuses: the worker can go on, and its PR has its other re
   - ENDED is a ``farside.CODEX_ENDED`` note with the box and the repair, which ``launch`` repeats as a stderr
     line of its own and ``wave drive`` as attention. Every other answer that is not "works" (codex missing, no
     ChatGPT login, over its limit, no answer in 30 s) is a ``local review:`` note.
+  - It is asked last, once the checkout's lock is released: no launch or ``refresh`` waits for a slow codex.
   - Every launch asks afresh and no answer is kept, so none can be old.
   - NOT ASKED: a Codex worker's box (its live turn refuses already), the ``--native-*`` modes and
     ``--no-probe``. An API-key login cannot be asked this way and reads as no ChatGPT login.

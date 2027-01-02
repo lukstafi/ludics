@@ -223,7 +223,7 @@ class OwnCheckout(unittest.TestCase):
         stub = "checkout_lock() { echo \"wait $1\"; exit 0; }\n"
         preflight_words = words(farside.PREFLIGHT_ARGS, codex="0", probe="1", probe_timeout="11", fetch_timeout="13", cross="a b",
                                 cross_timeout="20", gh_timeout="30")
-        for script, argv, want in ((farside.REFRESH, refresh, 409), (farside.PREFLIGHT, preflight_words, 409),
+        for script, argv, want in ((farside.REFRESH, refresh, 364), (farside.PREFLIGHT, preflight_words, 364),
                                    (farside.REFRESH, words(farside.REFRESH_ARGS, fetch_timeout="13"), 13)):
             done = subprocess.run(["bash", "-s", "--", *argv], input="BOX=box\n" + NAMED_ARGS + farside.FRESHNESS + stub + script,
                                   capture_output=True, text=True)
@@ -1462,13 +1462,24 @@ class Readings(unittest.TestCase):
         cfg = load_config("/x", {"FLEET_BOXES": "box"}, host="box")
         ended = f"{farside.CODEX_ENDED} on box: renew it with `codex login`"
         missing = "(local review: no codex on PATH on box)"
+        asleep = "(cross-box unreachable, asleep or off the network: tuf)"
         for notes, want in (("", ""), (f"({ended})", f"{ended}\n"), (missing, f"preflight note for box/w: {missing}\n"),
-                            (f"(no polkit grant) ({ended}) (x)", f"{ended}\n")):
+                            (f"(no polkit grant) ({ended})", f"{ended}\n"),
+                            (f"{asleep} ({ended})", f"preflight note for box/w: {asleep}\n{ended}\n")):
             said = io.StringIO()
             with (self.subTest(notes=notes), contextlib.redirect_stderr(said),
                   patch.object(workers, "run_preflight", return_value=Done(0, f"PREFLIGHT OK box skills=abc {notes}".strip()))):
                 self.assertIsNone(workers.launch_preflight(cfg, spec, "box/w"))
             self.assertEqual(said.getvalue(), want)
+        for note in (f"({ended})", missing):  # and where nobody reads stderr
+            read, write = os.pipe()
+            os.close(read)
+            gone = open(write, "w", buffering=1)
+            with (self.subTest(gone=note), contextlib.redirect_stderr(gone),
+                  patch.object(workers, "run_preflight", return_value=Done(0, f"PREFLIGHT OK box skills=abc {note}"))):
+                self.assertIsNone(workers.launch_preflight(cfg, spec, "box/w"))
+            with contextlib.suppress(OSError):
+                gone.close()
 
     def test_usage_is_the_header_block_from_usage_through_exit(self) -> None:
         with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as f:

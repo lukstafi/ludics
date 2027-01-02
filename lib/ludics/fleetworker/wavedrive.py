@@ -776,9 +776,9 @@ by hand past the capacities put 8 workers on a box of 4.
               says nothing of the box, which was not asked. It shuts none and is told once for all
               tasks, until its reason changes or a launch ends otherwise (in memory).
 THE CODEX LOGIN (ludics#2446). A launch whose preflight found the box's Codex login ended says so on a stderr
-line of its own (``farside.CODEX_ENDED``) and goes on. That is attention, non-final, once per box: the ledger line of
-the launch carries ``codex_login`` (``{"box", "ended"}``), and a box is told again only after a launch that
-succeeded there without the line. A driver that stops between the two tells it again.
+line of its own (``farside.CODEX_ENDED``) and goes on. That is attention, non-final, once per box and wave: its
+attention record names the box in ``codex_login``, which a restarted driver reads. A launch without the line
+proves no login renewed, so none re-arms it: a login that ends a second time in the wave is on launch's stderr alone.
 A WAKE FOR A LAUNCH (ludics#1862). Only after every awake place fails, try one box with
 room whose probe exited 4 for want of an answer, in THE CHOICE's order.
 Use THE WAKE's endpoint, roster, lease,
@@ -1886,16 +1886,17 @@ class Driver:
         self.note(worker, turn, kind, "attention", why, file=file, **more)
 
     def tell(self, worker: Worker, turn: int, why: str, file: str = "", stall: str = "", *, launch_window: str = "",
-             plan_gate: str = "") -> None:
+             plan_gate: str = "", codex_login: str = "") -> None:
         """The attention line itself, with no ledger entry: what must reach the coordinator before a
         step that would stop this turn from being read again (a resume, a close). ``stall``: A
-        STALL's identity, kept on the record (STALL ONCE); ``plan_gate``: A PLAN GATE's."""
+        STALL's identity, kept on the record (STALL ONCE); ``plan_gate``: A PLAN GATE's; ``codex_login``:
+        THE CODEX LOGIN's box."""
         extra = {"session": worker.session} if worker.session else {}
         why = self.bounded(why)
         append_line(self.path("logs", "attention.jsonl"),
                     {"at": utc_now(), "task": worker.task, "turn": turn, **extra, "why": why, "file": file,
                      **({"stall": stall} if stall else {}), **({"launch_window": launch_window} if launch_window else {}),
-                     **({"plan_gate": plan_gate} if plan_gate else {})})
+                     **({"plan_gate": plan_gate} if plan_gate else {}), **({"codex_login": codex_login} if codex_login else {})})
         sid = f" session={worker.session}" if worker.session else ""
         self.say(f"DRIVE ATTENTION {worker.task} {label(turn)}{sid}: {why}" + (f" ({file})" if file else ""))
 
@@ -3614,15 +3615,11 @@ class Driver:
         self.tell_drift(slot, queued, drift)
         return True
 
-    def codex_login(self, slot: Worker, host: str, done: Answer) -> dict[str, Any]:
-        """THE CODEX LOGIN (the header): told when it is news, and the field this launch's ledger line keeps."""
-        known = next((e["codex_login"]["ended"] for e in reversed(self.ledger) if e.get("codex_login", {}).get("box") == host), False)
+    def codex_login(self, slot: Worker, host: str, done: Answer) -> None:
+        """THE CODEX LOGIN (the header)."""
         line = CODEX_ENDED_LINE.search(done.err)
-        if line and not known:
-            self.tell(slot, LAUNCH, f"{line.group(0)} (said once for the box; launches there go on)")
-        if line or (known and done.rc == 0):
-            return {"codex_login": {"box": host, "ended": line is not None}}
-        return {}
+        if line and not any(r.get("codex_login") == host for r in self.attention_records()):
+            self.tell(slot, LAUNCH, f"{line.group(0)} (said once for the box; launches there go on)", codex_login=host)
 
     def tell_drift(self, slot: Worker, queued: Queued, drift: str) -> None:
         """THE DRIVER'S CONFIG's one non-final line, said once per difference: a wave-level key's edit, the same for
@@ -3865,7 +3862,7 @@ class Driver:
                 raise
             status = read_wave_launch_status(status_file, done.rc, self.wave.wave, queued.task, host, launch_id)
         said = (substitution(done.out).splitlines() or [f"wave launch exit {done.rc}"])[-1]
-        login = self.codex_login(slot, host, done)
+        self.codex_login(slot, host, done)
         own_told, self.own_told = self.own_told, ""  # kept by the same refusal alone: after any other end it is told again
         if done.rc == 0:
             # PAIRED PLANNING (the header): the planner reads the tree the worker launched from. A driver
@@ -3873,7 +3870,7 @@ class Driver:
             # A task prepared before this tick launches the brief its row records, whatever the entry says.
             mode = row.get("planning", "") if row is not None else queued.mode
             planner = self.start_planner(slot, queued, mode, record.base if record is not None else sha.strip()) if mode in PAIRED else ""
-            return self.note(slot, LAUNCH, "launch", "answered", said + planner, launch_id=launch_id, **login)
+            return self.note(slot, LAUNCH, "launch", "answered", said + planner, launch_id=launch_id)
         # A launch refused past its reservation opens as one refused before it does, on either stream, and a retry
         # would find the reservation spent: the status decides. With none, only stdout's last line is a refusal's.
         outcome = status["outcome"] if status is not None else ""
@@ -3889,7 +3886,7 @@ class Driver:
                                             f" (each task is tried again every {RETRY} s): {why}")
                 self.own_told = why
                 # No try of the task's own: its first refusal past this one is still told.
-                return self.note(slot, LAUNCH, "launch", "retry", said, tries=0, next=until, launch_id=launch_id, **login)
+                return self.note(slot, LAUNCH, "launch", "retry", said, tries=0, next=until, launch_id=launch_id)
             tries = int(last.get("tries", 0)) + 1 if last is not None and last.get("status") == "retry" else 1
             if tries == 1:
                 self.tell(slot, LAUNCH, f"the queued launch was refused and is tried again every {RETRY} s: {said}")
@@ -3897,13 +3894,13 @@ class Driver:
                 self.shut[host] = until
                 self.asleep.discard(host)
             return self.note(slot, LAUNCH, "launch", "retry", said, tries=tries, next=until, launch_id=launch_id,
-                             **({"shut": host} if refusal else {}), **login)
+                             **({"shut": host} if refusal else {}))
         # A SLOT HELD (the header): only wave launch's own refusal is known to have started nothing.
         started_nothing = done.rc == 1 and said.startswith("WAVE LAUNCH REFUSED ")
         # Exit 3 is a worker started: stdout says so, and each NOTE why the rest is not confirmed.
         told = " ".join(filter(None, (refused(done.err), flat(done.out)))) if done.rc == 3 else refusal_of(done, said)
         self.attention(slot, LAUNCH, "launch", f"wave launch exit {done.rc}: {told}; the task is yours from here",
-                       launch_id=launch_id, **({} if started_nothing else {"holds": host}), **login)
+                       launch_id=launch_id, **({} if started_nothing else {"holds": host}))
 
     # --- the loop -----------------------------------------------------------------------------------
 

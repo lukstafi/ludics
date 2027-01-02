@@ -1088,7 +1088,9 @@ cat > "$TMP/bin/codex" <<'EOF'
 [ "$1" = login ] && { [ -z "${SHIM_CODEX_LOGIN_DOWN:-}" ]; exit $?; }
 [ "$1" = --version ] && { echo "codex-cli 0.0.0-shim"; exit 0; }
 # The preflight's question about the login (ludics#2446): SHIM_CODEX_DOWN and SHIM_CODEX_ENDED answer it 401.
+# SHIM_CODEX_HANG names a file made once it is asked, and it then answers nothing until that file is gone.
 if [ "$1" = app-server ]; then
+  if [ -n "${SHIM_CODEX_HANG:-}" ]; then : > "$SHIM_CODEX_HANG"; while [ -e "$SHIM_CODEX_HANG" ]; do sleep 0.1; done; exit 0; fi
   while IFS= read -r ask; do case "$ask" in *account/rateLimits/read*)
     if [ -n "${SHIM_CODEX_DOWN:-}${SHIM_CODEX_ENDED:-}" ]; then echo '{"id":1,"error":{"code":-32603,"message":"GET usage failed: 401 Unauthorized"}}'
     else echo '{"id":1,"result":{"ordinaryUsageAllowed":true}}'; fi ;;
@@ -2273,6 +2275,14 @@ expect "an ended codex login is noted with the box and the repair, and refuses n
 expect "...nor the preflight of a Gemini worker" 0 "PREFLIGHT OK.*(CODEX LOGIN ENDED on testbox: " -- env SHIM_CODEX_ENDED=1 "$FW" preflight testbox --gemini --no-cross
 expect "a codex whose turn fails otherwise is no ended login" 0 "PREFLIGHT OK.*(local review: codex on testbox did not say whether its login works)" -- \
   env SHIM_CODEX_DOWN=1 "$FW" preflight testbox --no-cross
+# A codex that hangs holds no lock that another driver's `refresh` of the box waits for.
+SHIM_CODEX_HANG="$TMP/codex-hangs" "$FW" preflight testbox --no-cross > "$TMP/hung-preflight" 2>&1 & hung=$!
+for ((i = 0; i < 300; i++)); do [ ! -e "$TMP/codex-hangs" ] || break; sleep 0.1; done
+[ -e "$TMP/codex-hangs" ] && kill -0 "$hung" && ok "a preflight is asking a codex that hangs" || ko "no codex was asked (setup): $(cat "$TMP/hung-preflight")"
+expect "a refresh beside it gets the checkout's lock" 0 "^REFRESH OK testbox" -- env FLEET_REFRESH_TIMEOUT=2 "$FW" refresh testbox
+rm -f "$TMP/codex-hangs"; wait "$hung"; hrc=$?
+[ "$hrc" -eq 0 ] && grep -q "^PREFLIGHT OK testbox .*(local review: codex on testbox did not say whether its login works)" "$TMP/hung-preflight" &&
+  ok "...and the preflight passes with a note" || ko "the preflight beside a hung codex: exit $hrc, $(cat "$TMP/hung-preflight")"
 expect "--no-probe asks codex nothing" 0 "PREFLIGHT OK testbox skills=[0-9a-f]*$" -- env SHIM_CODEX_ENDED=1 "$FW" preflight testbox --no-probe --no-cross
 expect "codex args go with --codex only" 2 "goes with --codex" -- "$FW" preflight testbox --no-cross -- -m gpt-6.1-sol
 # ludics#1490: zsh's unsplit `$a` made one box word of "<box> --codex"; ssh refused it as a host name and
