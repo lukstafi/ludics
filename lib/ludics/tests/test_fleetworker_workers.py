@@ -1462,10 +1462,13 @@ class Readings(unittest.TestCase):
         cfg = load_config("/x", {"FLEET_BOXES": "box"}, host="box")
         ended = f"{farside.CODEX_ENDED} on box: renew it with `codex login`"
         missing = "(local review: no codex on PATH on box)"
+        ignored = "(changes outside the served tree, ignored: .claude/draft (local review: pending).md)"
         asleep = "(cross-box unreachable, asleep or off the network: tuf)"
         for notes, want in (("", ""), (f"({ended})", f"{ended}\n"), (missing, f"preflight note for box/w: {missing}\n"),
                             (f"(no polkit grant) ({ended})", f"{ended}\n"),
-                            (f"{asleep} ({ended})", f"preflight note for box/w: {asleep}\n{ended}\n")):
+                            (f"{asleep} ({ended})", f"preflight note for box/w: {asleep}\n{ended}\n"),
+                            (f"{ignored} ({ended})", f"{ended}\n"), (ignored, ""),
+                            (f"{ignored} {asleep} ({ended})", f"preflight note for box/w: {ignored} {asleep}\n{ended}\n")):
             said = io.StringIO()
             with (self.subTest(notes=notes), contextlib.redirect_stderr(said),
                   patch.object(workers, "run_preflight", return_value=Done(0, f"PREFLIGHT OK box skills=abc {notes}".strip()))):

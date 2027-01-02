@@ -193,7 +193,9 @@ def _unreachable(done: Done, verb: str, what: str, tail: str = "") -> int:
     return 4
 
 
-CODEX_NOTE = re.compile(rf" \((local review: [^()]*|{farside.CODEX_ENDED} [^()]*)\)")  # farside.CODEX_LOGIN's
+# farside.CODEX_LOGIN's note. The far side writes it last on the OK line, and only there is it read: an
+# earlier note quotes file names, which may hold anything.
+CODEX_NOTE = re.compile(rf" \((local review: [^()]*|{farside.CODEX_ENDED} [^()]*)\)\Z")
 
 
 def preflight_note(pf: str) -> str:
