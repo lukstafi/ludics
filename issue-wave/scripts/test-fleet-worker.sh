@@ -5504,7 +5504,9 @@ expect "an exit 4 without proof of completion needs attention" 1 "^FROM-BG-RUN R
   bgc bg-no-end "$(bgdir dropped sh -c 'exit 4')"
 fixture_done bg-no-end
 bgreq bg-slot-four
-d=$(bgdir four "$FW" execution slot --request bg-slot-four --wait-window -- sh -c 'exit 4')
+d=$(FLEET_BOXES="testbox other" bgdir four "$FW" execution slot --request bg-slot-four --wait-window -- sh -c 'exit 4')
+expect "a direct slot release excludes never-started" 1 "^NEVER-STARTED REFUSED: a run of bg-slot-four was released" -- \
+  "${FWB[@]}" execution conclude bg-slot-four --never-started
 expect "a completed slot command exiting 4 concludes fail" 0 '"verdict": "fail"' -- \
   env FLEET_SKILLS_REPO="$TMP/dispatcher" "${FWB[@]}" execution conclude --from-bg-run "$d" --request bg-slot-four --sha "$sha"
 ok_dir=$(bgdir pass sh -c 'echo building; echo "exit: 1 (a test named exit)"; echo "x: ssh exit: 5"')
@@ -8318,7 +8320,7 @@ bash "$TMP/dispatcher/issue-wave/scripts/bg-run.sh" start "$lunr" -- "${FWL[@]}"
 [ "$(cat "$lunr/rc" 2>/dev/null)" = 4 ] && [ "$(cat "$lunr/unsent" 2>/dev/null)" = "v1 leg-o other ack" ] &&
   ok "a leg whose box never acknowledged exits 4 and leaves its receipt" || ko "no exit 4 and receipt: $(ls -A "$lunr"; cat "$lunr/log")"
 expect "...but a request another leg was released for is not concluded off it" 1 \
-  "^UNREACHED-LEG REFUSED: a leg of leg-o was released to its box at .*: its body was sent, so a runner may have started; nothing concluded$" -- \
+  "^UNREACHED-LEG REFUSED: a run of leg-o was released to its box at .*: a runner may have started; nothing concluded$" -- \
   "${FWL[@]}" execution conclude --unreached-leg "$lunr" --request leg-o --box testbox
 # Its control: a request with a single leg, which no box acknowledged, is concluded -- and the far
 # shell that starts late, given every byte that leg sent, runs nothing.
@@ -10406,6 +10408,8 @@ grep -q "^own-run$" <<<"$out" && ok "...and its command ran" || ko "the measurem
 grep -Eq "slot [0-9]+ of [0-9]+ held|REFUSED" <<<"$out" && ko "the measurement's own batch took a slot or was refused: $out" || ok "...taking no slot"
 [ "$(grep -c -- "--what=sleep:idle" "$INHIBIT_LOG")" -eq 1 ] && grep -Fq -- "--why=testbox measurement hold-measure hold: " "$INHIBIT_LOG" &&
   ok "...under the hold's one sleep guard, which names the measurement" || ko "the measurement's own batch took a second guard, or the hold's names no measurement: $(cat "$INHIBIT_LOG")"
+expect "a direct measurement release excludes never-started" 1 "^NEVER-STARTED REFUSED: a run of hold-measure was released" -- \
+  "${FWS[@]}" execution conclude hold-measure --never-started
 expect "...and the probe inside that hold reports it" 0 "^EXECUTION SLOT PROBE testbox 1 1 measurement hold-measure$" -- \
   "${FWS[@]}" execution hold --request hold-measure -- "$FW" execution slot --probe
 expect "...where a probe with no Python >= 3.12 to judge the marker still answers, naming none" 0 "^EXECUTION SLOT PROBE testbox 1 1$" -- \

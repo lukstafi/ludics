@@ -94,7 +94,8 @@ The receipt is the client's own word that this leg sent nothing that runs; the r
 that the whole request's, whichever leg, box or retry sent a body. A leg of code before #1530 writes
 no receipt and marks no release, so its own report is never concluded this way; another such leg
 of the same request (a box still serving that code) is the boundary's residue, ended by refreshing
-the fleet, and so is a run started on the execution host with no leg (THE RELEASE). Nothing is matched against a process list or a worktree path. The log is
+the fleet, as are direct runs without a confirmed mark
+(slot.py's THE DIRECT RELEASE). Nothing is matched against a process list or a worktree path. The log is
 ``<box>:<run-dir>/log`` under the box's fleet name; a call that matches what landed (that log, from
 ``--box`` or the box that was read) gets the landed payload back (THE RETRY RULE) with nothing read
 but the registry, and any other run, box or form meets a concluded record and is refused.
@@ -107,8 +108,8 @@ wrong, say) and reassigned under another id, or one reserved and never dispatche
 coordinator's word and what the record does not hold: ``registry.unreached_refusal`` under the
 ``never_started`` mark, checked here and again by the registry under its lock, refuses a record past
 ``launching``, one holding a run's field, an opened measurement hold or a released leg, a standing
-record (its batches are never written on it) and a coordinator request. The boundary: a batch started
-on the box with no leg (THE RELEASE) leaves nothing on the record, so is not seen. A leg released to its
+record (its batches are never written on it) and a coordinator request. A direct run without a confirmed release
+(slot.py's THE DIRECT RELEASE) may still leave no trace on the record. A leg released to its
 box and refused there ran nothing either, but only its log says so: that conclusion is the payload's,
 by hand. A retry gets the landed payload back (THE RETRY RULE).
 
@@ -363,6 +364,14 @@ def end_leg(cfg: Config, request: str, box: str, attempt: str) -> int:
     script, args = window_action(cfg, "leg-end", "leg", payload)
     argv = far_argv(cfg, cfg.anchor, args)
     return proc.run_tool(argv[0], argv[1:], stdin=script.encode("utf-8", "surrogateescape"), timeout=30).rc
+
+
+def release_run(cfg: Config, request: str, box: str, timeout: float) -> int:
+    """THE DIRECT RELEASE (slot.py). Like leg-end, a bounded advisory write without a lease."""
+    payload = json.dumps({"request_id": request, "execution_host": box, "evidence": "releasing a direct run on its box"})
+    script, args = window_action(cfg, "release", "run", payload)
+    argv = far_argv(cfg, cfg.anchor, args)
+    return proc.run_tool(argv[0], argv[1:], stdin=script.encode("utf-8", "surrogateescape"), timeout=timeout).rc
 
 
 def release_leg(cfg: Config, request: str, box: str, timeout: float, *, spawn: Spawn,
