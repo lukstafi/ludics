@@ -500,8 +500,8 @@ driver hands you as an attention line.
    not halted, the launch gate open. A task names a box (`host`, or `hosts` for several) only
    where it needs one; any other goes to the box with the most free places, its `capacity` less
    the wave's CLI workers there, so size it to the workers the box's slots carry. A box
-   whose tokens refuse CPU batches (default: `elite-nv-wsl`) takes only tasks that name it or are
-   prepared there; one not answering is passed over and told. It reads the gate before preparing
+   whose tokens refuse CPU batches (default: `elite-nv-wsl`) takes no more such tasks than its
+   ordinary CPU slots; one not answering is passed over and told. It reads the gate before preparing
    anything, with `gate --no-wait`, which holds no base observer; no verdict leaves the tasks for a later tick. Under a
    red base they wait unprepared (told once). Each is prepared at the main branch's tip as fetched then, so
    a dependent starts from its prerequisite's merge. A prep that
