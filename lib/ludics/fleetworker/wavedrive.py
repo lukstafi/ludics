@@ -90,7 +90,7 @@ characters and optional info (without backticks for a backtick fence), and ends 
 the same character and at least the opening length with only trailing whitespace, or at EOF.
 List-relative and indented code, lazy quote continuations, inline spans and HTML get no special
 handling. The first position still refers to the original message. Exactly one of these
-forms holds, or the turn goes to the re-prompt or attention path:
+forms holds, or THE PAIR below them, or the turn goes to the re-prompt or attention path:
   windows   a line that is exactly ``WINDOWS_WITNESS_REQUEST`` (coordinator attention,
             never assigned; its payload is kept verbatim, not parsed or executed)
   request   a line that is exactly ``EXECUTION_REQUEST``
@@ -105,7 +105,11 @@ forms holds, or the turn goes to the re-prompt or attention path:
             ``https://github.com/<owner>/<repo>/pull/<n>``
   confirm   likewise, ``CONFIRM_REQUEST <pr> <40-hex sha>``
   handback  the first line starts with the word ``HANDBACK``
-Two of them in one message (including a later ``HANDBACK`` line beside another marker) is attention. Unrecognised messages are named by the last
+THE PAIR (ludics#2415) is the one combination read: one or more ``result`` lines, then one ``review``
+or ``confirm`` line, which is the message's last non-blank line (an excluded block counts as a line
+here). No other line of the message starts with a handoff token; prose may stand before and between.
+Any other two forms in one message (a request before a result, a request with even prose after it,
+a later ``HANDBACK`` line beside another marker) are attention. Unrecognised messages are named by the last
 line's first word. A paired worker's PLAN ENVELOPE is read first: a
 message with a line that is exactly ``PLAN_READY`` from its first column, trailing blanks allowed,
 and a later such ``END_PLAN_READY`` (``peerplan/transcript.py``'s ``marker``, the rule ``save-plan``
@@ -258,6 +262,24 @@ THE ANSWERS:
             turn: a new request from the worker is a new round (wavereview.py). A link to a pull
             request outside the wave's ``repository`` (compared as GitHub does, without case) is
             attention, naming both repositories: ``wave review`` would read the number in the wave's.
+  the pair  ``result``, then ``review`` or ``confirm``, each as above, and one message for both: the
+            ``EXECUTION_CONCLUDED`` lines, then the review's own message. What a run's verdict is does
+            not matter (a ``fail`` is concluded, and its review starts); a step that fails does: the turn
+            is attention, the worker waits, and the line names what was concluded and the review that
+            was not started, or gave no verdict. By where a driver stops, the ledger's last line of
+            the turn, and what the next driver does:
+            - before every result is concluded: no line. The turn is read again, and A RECORD ALREADY
+              CONCLUDED covers the results already done.
+            - all concluded, no review started: ``concluded``, with the lines the worker is owed. The review
+              is started off that line, and nothing is concluded again. A driver stopped between the
+              start and its line starts it again, as for a review alone (wavereview.py's ONE CALL).
+            - the review started: ``concluded-reviewing`` (``concluded-review-interrupted`` after exit
+              6), which carry the same lines: collected, or replayed, as a review alone.
+            - a step that failed: ``attention``, final.
+            The three words are this answer's own, so a driver older than it, which would send the
+            review's message without the conclusions, reads no open review in them: it reads the turn
+            again and hands it up as two markers. While one stands, the turn is an open review to A
+            REVIEW OUTRUN and to ``wave deliver``.
   handback  the PR is the row's ``pr``, else the first ``/pull/<n>`` outside the excluded blocks. The message
             is saved as ``handbacks/<task>.md`` and the task closed with ``board close``, which
             verifies the merge on GitHub itself. Without a PR, each exact ``RUN /absolute/path``
@@ -1091,7 +1113,9 @@ FILL = 300.0  # THE FILL: a tick's launch pass starts no further task once it ha
 FINAL = ("answered", "attention")
 RECONCILED = re.compile(r"(?:PENDING\s+)?PLAN_RECONCILED(?![A-Za-z0-9_]).*")  # A PLAN GATE: a paired worker's handoff that waits for GO
 WAKING = "waking"  # THE WAKE's ledger status: not final
-OPEN_REVIEW = ("reviewing", "review-interrupted")
+REVIEWING, INTERRUPTED = "reviewing", "review-interrupted"
+CONCLUDED = "concluded"  # THE PAIR's ledger words: its results concluded, and with a suffix its review's own state
+OPEN_REVIEW = (REVIEWING, INTERRUPTED, CONCLUDED, f"{CONCLUDED}-{REVIEWING}", f"{CONCLUDED}-{INTERRUPTED}")
 PLANNING, CRITIQUING, EXPIRED = "planning", "critiquing", "expired"
 OPEN_PLAN = (PLANNING, CRITIQUING, EXPIRED)  # PAIRED PLANNING: a peer run the next answer waits on (expired: its attention)
 OPEN_RUNS = (*OPEN_REVIEW, *OPEN_PLAN)  # a turn whose answer a background run still owns
@@ -1544,7 +1568,8 @@ class Turn:
     pr: str = ""
     sha: str = ""
     repository: str = ""  # review, confirm: the <owner>/<repo> of a link; "" for a bare number, which is the wave's
-    results: tuple[str, ...] = ()
+    results: tuple[str, ...] = ()  # result, and THE PAIR's review or confirm: each line's JSON
+    concluded: str = ""  # THE PAIR: what the worker is owed of its results, once all are concluded
     markerless: bool = False
     request_text: str = ""  # the assign input when it differs from the saved final
 
@@ -1629,6 +1654,11 @@ def classify(message: str) -> Turn:
         if found[0].kind in ("review", "confirm") and after:
             return Turn("other", f"a {found[0].kind} marker with a later {after[0]} line")
         return found[0]
+    if len(found) == 2 and found[0].kind == "result" and found[1].kind in ("review", "confirm"):
+        # THE PAIR. The token list is the order and the exclusion at once: every handoff line, results first.
+        tokens = [token for line in lines if (token := handoff_token(line))]
+        if tokens[:-1] == ["EXECUTION_RESULT"] * len(results) and ASK.fullmatch(positioned[-1] or ""):
+            return replace(found[1], results=results)
     if found:
         return Turn("other", "a final message with more than one marker: " + ", ".join(t.kind for t in found))
     handoffs = [line for line in lines if handoff_token(line)]
@@ -2087,11 +2117,8 @@ class Driver:
                 self.assign(worker, turn, message, last)
             case "result":
                 self.conclude(worker, turn, message, what)
-            case "review" | "confirm" if what.repository and what.repository.casefold() != self.wave.repository.casefold():
-                self.attention(worker, turn, what.kind, f"the {what.kind} marker links pull request {what.pr} of {what.repository},"
-                                                        f" and this wave's repository is {self.wave.repository}: no review started", message)
             case "review" | "confirm":
-                self.review(worker, turn, what)
+                self.ask(worker, turn, message, what)
             case "handback":
                 self.handback(worker, turn, message, what)
             case "plan":
@@ -2615,8 +2642,24 @@ class Driver:
         return record if record is not None and record.get("state") == "concluded" else {}
 
     def conclude(self, worker: Worker, turn: int, message: str, what: Turn) -> None:
+        done = self.conclusions(worker, turn, message, what)
+        if done is None:
+            return
+        out = self.turn_file(worker, turn, "concluded.md")
+        write_atomically(out, done[1] + "\n\nContinue with your task.\n")
+        self.resume(worker, turn, "result", out, done[0])
+
+    def conclusions(self, worker: Worker, turn: int, message: str, what: Turn) -> tuple[str, str] | None:
+        """Every result of the turn concluded: the ledger's note and the worker's text; None when one was
+        not, which is told, with THE PAIR's review that waits on it."""
         lines: list[str] = []
         unreached = False
+
+        def stop(why: str) -> None:
+            pair = (f"; concluded before it: {'; '.join(lines) or 'nothing'}; the {what.kind} the same message asks for, of"
+                    f" #{what.pr} at {what.sha}, was NOT started" if what.kind != "result" else "")
+            self.attention(worker, turn, "result", why + pair, message)
+
         for raw in what.results:
             try:
                 data: Any = json.loads(raw)
@@ -2636,18 +2679,18 @@ class Driver:
                     answer = None
                 landed = cast(dict[str, Any], answer) if isinstance(answer, dict) else {}
                 if landed.get("request_id") != request or landed.get("verdict") != "not-launched":
-                    return self.attention(worker, turn, "result", f"{request}'s leg ended unreachable (exit 4, no observed_sha),"
-                                          " and `execution conclude --unreached-leg` did not conclude it not-launched"
-                                          f" (exit {done.rc}: {refusal_of(done, 'no answer')}); whether its far side"
-                                          " started is the coordinator's to find out, then conclude it by hand; worker"
-                                          " was NOT resumed", message)
+                    return stop(f"{request}'s leg ended unreachable (exit 4, no observed_sha),"
+                                " and `execution conclude --unreached-leg` did not conclude it not-launched"
+                                f" (exit {done.rc}: {refusal_of(done, 'no answer')}); whether its far side"
+                                " started is the coordinator's to find out, then conclude it by hand; worker"
+                                " was NOT resumed")
                 lines.append(f"EXECUTION_CONCLUDED {request} not-launched")
                 unreached = True
                 continue
             if not (isinstance(request, str) and request and isinstance(where, str) and where.startswith("/")
                     and isinstance(sha, str) and SHA40.fullmatch(sha)):
-                return self.attention(worker, turn, "result", "an EXECUTION_RESULT line names no request_id, absolute run and"
-                                                              " 40-hex observed_sha; nothing more concluded", message)
+                return stop("an EXECUTION_RESULT line names no request_id, absolute run and"
+                            " 40-hex observed_sha; nothing more concluded")
             verdict = ""
             held: dict[str, Any] | None = {}  # the request's record, where another conclusion came first
             refusals: list[str] = []
@@ -2691,15 +2734,34 @@ class Driver:
                                    f" (worker {field(held, 'request', 'worker')} of wave {field(held, 'request', 'wave')}),"
                                    f" and {answer};")
                     todo = f"a concluded record does not change, so find out which of the two holds, {rest}"
-                return self.attention(worker, turn, "result", f"{request} could not be concluded off {where} ({'; '.join(refusals)});"
-                                                              f"{record_says} worker was NOT resumed: {todo};"
-                                                              " do not rerun this completed command", message)
+                return stop(f"{request} could not be concluded off {where} ({'; '.join(refusals)});"
+                            f"{record_says} worker was NOT resumed: {todo};"
+                            " do not rerun this completed command")
             lines.append(f"EXECUTION_CONCLUDED {request} {verdict}")
-        out = self.turn_file(worker, turn, "concluded.md")
         again = ("\n\nA not-launched request ran nothing: if you still need its run, send a new EXECUTION_REQUEST"
                  " under a new request id." if unreached else "")
-        write_atomically(out, "\n".join(lines) + again + "\n\nContinue with your task.\n")
-        self.resume(worker, turn, "result", out, "; ".join(lines))
+        return "; ".join(lines), "\n".join(lines) + again
+
+    def ask(self, worker: Worker, turn: int, message: str, what: Turn) -> None:
+        """A turn that asks for a review, its results (THE PAIR) concluded first and put on record before the review starts."""
+        if what.results:
+            done = self.conclusions(worker, turn, message, what)
+            if done is None:
+                return
+            what = replace(what, concluded=done[1])
+        if what.repository and what.repository.casefold() != self.wave.repository.casefold():
+            return self.attention(worker, turn, what.kind, f"the {what.kind} marker links pull request {what.pr} of {what.repository},"
+                                                           f" and this wave's repository is {self.wave.repository}: no review started"
+                                                           f"{self.untold(what.concluded)}", message)
+        if what.concluded:
+            self.note(worker, turn, what.kind, CONCLUDED, f"{flat(what.concluded)}; the {what.kind} of #{what.pr} at {what.sha[:8]} is next",
+                      pr=what.pr, sha=what.sha, concluded=what.concluded)
+        self.review(worker, turn, what)
+
+    @staticmethod
+    def untold(concluded: str) -> str:
+        """What an attention line adds when THE PAIR's review gave the worker no message to carry its conclusions."""
+        return f"; its results are concluded, and the worker has not been told: {flat(concluded)}" if concluded else ""
 
     def review(self, worker: Worker, turn: int, what: Turn, *, replay: bool = False) -> None:
         mine = (worker.name, worker.session, turn, worker.count)
@@ -2720,16 +2782,20 @@ class Driver:
                               what.sha, "--kind", kind, *subject, *acceptance, *(["--again"] if again else [])])
         where = substitution(out).splitlines()[-1] if out.strip() else ""
         if rc != 0 or not where.startswith("/"):
-            return self.attention(worker, turn, what.kind, f"the review could not be started (bg-run.sh spawn exit {rc})")
-        self.note(worker, turn, what.kind, "reviewing", f"wave review {kind} of #{what.pr} at {what.sha[:8]} started in {where}",
-                  run=where, pr=what.pr, sha=what.sha)
+            return self.attention(worker, turn, what.kind, f"the review could not be started (bg-run.sh spawn exit {rc})"
+                                                           f"{self.untold(what.concluded)}")
+        pair = {"concluded": what.concluded} if what.concluded else {}
+        self.note(worker, turn, what.kind, f"{CONCLUDED}-{REVIEWING}" if pair else REVIEWING, f"wave review {kind} of #{what.pr} at {what.sha[:8]} started in {where}",
+                  run=where, pr=what.pr, sha=what.sha, **pair)
 
     def collect(self, worker: Worker, turn: int, last: dict[str, Any]) -> None:
         if last.get("status") in OPEN_PLAN:
             return self.collect_plan(worker, turn, last)
-        where, kind = str(last.get("run", "")), str(last.get("kind"))
-        if last.get("status") == "review-interrupted":
-            return self.review(worker, turn, Turn(kind, pr=last["pr"], sha=last["sha"]), replay=True)
+        where, kind, concluded = str(last.get("run", "")), str(last.get("kind")), str(last.get("concluded", ""))
+        interrupted = f"{CONCLUDED}-{INTERRUPTED}" if concluded else INTERRUPTED
+        if last.get("status") in (CONCLUDED, interrupted):
+            return self.review(worker, turn, Turn(kind, pr=last["pr"], sha=last["sha"], concluded=concluded),
+                               replay=last["status"] == interrupted)
         rc, out, _ = execute([os.path.join(self.cfg.here, "bg-run.sh"), "wait", where, "--within", "1"])
         line = substitution(out).splitlines()[-1] if out.strip() else ""
         verdict = bgrun.parse(line, rc)
@@ -2738,7 +2804,8 @@ class Driver:
         log = os.path.join(where, "log")
         if verdict is not None and verdict.status == LEASE_LOST_STATUS:
             reason = f"wave review exit {verdict.status}, log {log}"
-            self.note(worker, turn, kind, "review-interrupted", reason, run=where, pr=last["pr"], sha=last["sha"])
+            self.note(worker, turn, kind, interrupted, reason, run=where, pr=last["pr"], sha=last["sha"],
+                      **({"concluded": concluded} if concluded else {}))
             raise LeaseLost(reason)
         said: re.Match[str] | None = None
         if verdict is not None and verdict.word is bgrun.Word.RC and verdict.status == 0:
@@ -2750,8 +2817,15 @@ class Driver:
             said = found[-1] if found else None
         if said is None:
             return self.attention(worker, turn, kind, f"the review did not end with a verdict ({line or 'no wait line'}); its log"
-                                                      " says why, and the worker waits", log)
+                                                      f" says why, and the worker waits{self.untold(concluded)}", log)
         decision, message = said.group(1), said.group(2)
+        if concluded:
+            answer = read_text(message)
+            if not answer.strip():
+                return self.attention(worker, turn, kind, f"the review ended decision={decision}, and its message does not read: the"
+                                                          f" worker waits{self.untold(concluded)}", message)
+            message = self.turn_file(worker, turn, "answered.md")
+            write_atomically(message, f"{concluded}\n\n{answer}")
         if decision == "unreadable":
             # Told before the worker is resumed and the turn made final, so no crash in between loses it.
             self.tell(worker, turn, "the review ended on no verdict line: the worker is told to ask for a confirm; the review"

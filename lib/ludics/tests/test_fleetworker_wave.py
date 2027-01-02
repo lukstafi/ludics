@@ -707,6 +707,29 @@ class Markers(unittest.TestCase):
                     got = wavedrive.classify(message)
                     self.assertEqual((got.kind, got.pr, got.sha), (kind, "7", A), got.why)
 
+    def test_results_then_one_review_request_are_the_one_pair_read(self) -> None:
+        """ludics#2415: THE PAIR, and each message one step outside it, which stays the coordinator's."""
+        result = 'EXECUTION_RESULT {"request_id":"x"}'
+        for word, kind in (("REVIEW", "review"), ("CONFIRM", "confirm")):
+            ask, both = f"{word}_REQUEST 7 {A}", f"more than one marker: result, {kind}"
+            for message, count in ((f"{result}\n{ask}", 1), (f"Done.\n{result}\n{result}\n\nThe PR cites both.\n  {ask}  \n\n", 2),
+                                   (f"{result}\n```\nHANDBACK t42\n```\n> REVIEW_REQUEST 8 {A}\n{ask}\n", 1)):
+                with self.subTest(message=message):
+                    got = wavedrive.classify(message)
+                    self.assertEqual((got.kind, got.pr, got.sha, got.results), (kind, "7", A, ('{"request_id":"x"}',) * count), got.why)
+            for message, why in ((f"{ask}\n{result}", both), (f"{result}\n{ask}\n{result}", both), (f"{result}\n{ask}\nThanks!", both),
+                                 (f"{result}\n{ask}\n> Postscript", both), (f"{result}\n{ask}\n```\nx\n```", both),
+                                 (f"{result}\nNEEDS_DESIGN 7 the solver\n{ask}", both), (f"{result}\n{ask}\nNEEDS_DESIGN 7 the solver", both),
+                                 (f"{result}\nREVIEW_REQUEST 7 {A[:39]}\n{ask}", both),
+                                 (f"{result}\n{ask}\n{ask}", f"{both}, {kind}"), (f"{result}\n{ask}\nHANDBACK t42", f"{both}, handback"),
+                                 (f"HANDBACK t42\n{result}\n{ask}", f"{both}, handback"),
+                                 (f"EXECUTION_REQUEST\n{{}}\nEND_EXECUTION_REQUEST\n{result}\n{ask}", f"more than one marker: request, result, {kind}"),
+                                 (f"EXECUTION_RESULT cut\n{ask}", "an EXECUTION_RESULT line that is not")):
+                with self.subTest(message=message):
+                    got = wavedrive.classify(message)
+                    self.assertEqual((got.kind, got.results), ("other", ()))
+                    self.assertIn(why, got.why)
+
     def test_anything_else_is_other_and_says_what_it_saw(self) -> None:
         for message, why in (("", "an empty final message"), ("NEEDS_DESIGN the solver\n", "the last line starts 'NEEDS_DESIGN'"),
                              (f"REVIEW_REQUEST 7 {A[:39]}", "the last line starts 'REVIEW_REQUEST'"),
